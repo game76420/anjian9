@@ -1034,3 +1034,114 @@ if _s14_plugin_root is not None:
                                      if p in _s14_by_plugin]
 del _s14_find, _s14_my_lib, _s14_plugin_root
 del _S14_PLUGIN_ORDER, _S14_PLUGIN_CATS, _S14_PLUGIN_CATNAMES, _S14_INSERT_FIX
+
+
+# ================================================================
+# 清單10：插入模板對 command.ini / STRING 61933 / plugin/*.ini
+# 證據：evidence/original/QuickMacroPortable/doc/command.ini、
+# evidence/decompile/main_dialogs.txt STRING 61933、
+# evidence/original/QuickMacroPortable/plugin/*.ini 繁體右值簽名
+# （經 qm_plugins.PLUGIN_UI 核對）。不重複清單1-9 已修模板。
+# ================================================================
+
+def _s16_find(nodes, desc, parent_desc=None, parent=None):
+    for node in nodes:
+        if node["desc"] == desc and (parent_desc is None
+                                     or parent == parent_desc):
+            return node
+        found = _s16_find(node.get("children") or [], desc,
+                          parent_desc, node["desc"])
+        if found is not None:
+            return found
+    return None
+
+
+def _s16_set(desc, insert, parent_desc=None):
+    node = _s16_find(COMMAND_TREE, desc, parent_desc)
+    assert node is not None, (parent_desc, desc)
+    node["insert"] = insert
+
+
+# FindPicEx 返回變數名：原 intX/intY 與 FindColor/FindPic 已修的
+# 返回x坐標/返回y坐標不一致（command.ini [FindPic] 返回x坐標、
+# STRING 61933 FindPicEx 輸出找到的x/y坐標整型變數）
+_s16_set("FindPicEx 查找含透明色的圖形",
+         'Call FindPicEx(0,0,1024,768,"圖片.bmp",0.9,"",'
+         "返回x坐標,返回y坐標)", "顏色/圖形命令")
+# Function 語句：command.xml 此節點無 insertinfo、原 insert 為空
+# （雙擊插入不到文字）；command.ini [Function] 格式
+# Function {函數過程名}，範本照 command.xml 控制命令
+# 「Function 函數」insertinfo 原文
+_s16_set("Function 語句",
+         "Function 函數(參數列表)\n    //我是一個函數,被你調用了\n"
+         "End Function\n//定義一個函數,可以在腳本中調用這個函數，"
+         "支持參數和返回值", "語句")
+
+# 插件模板區域參數名：原縮寫左/上/右/下，與 plugin ini 簽名
+# 全名不符（使用者看不出是螢幕/區域/邊界座標），逐方法照
+# ini 繁體右值簽名展開；其餘參數與原模板相同
+_S16_PLUGIN_INSERTS = {
+    # Color.ini：區域多點找色/找形狀簽名為屏幕左上角X坐標等
+    ("Color 顏色插件", "FindMutiColor"):
+        '變量名=Plugin.Color.FindMutiColor(屏幕左上角X坐標,'
+        '屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,'
+        '"起點16進制顏色值","多點特徵串",相似度)',
+    ("Color 顏色插件", "FindShape"):
+        '變量名=Plugin.Color.FindShape(屏幕左上角X坐標,'
+        '屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,'
+        '"形狀特徵串",相似度)',
+    ("Color 顏色插件", "FindMutiColorEx"):
+        '變量名=Plugin.Color.FindMutiColorEx(屏幕左上角X坐標,'
+        '屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,'
+        '"起點16進制顏色值","多點特徵串",相似度,查找方向)',
+    # ColorEx.ini：截圖/多點/找圖為屏幕…坐標，區域找色為左上角…
+    ("ColorEx 顏色插件增強版", "PrintScreen"):
+        "變量名=Plugin.ColorEx.PrintScreen(屏幕左上角X坐標,"
+        "屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標)",
+    ("ColorEx 顏色插件增強版", "FindColor"):
+        '變量名=Plugin.ColorEx.FindColor(左上角X坐標,左上角Y坐標,'
+        '右下角X坐標,右下角Y坐標,"16進制顏色值",相似度,查找方式)',
+    ("ColorEx 顏色插件增強版", "FindMultiColor"):
+        '變量名=Plugin.ColorEx.FindMultiColor(屏幕左上角X坐標,'
+        '屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,'
+        '"起點16進制顏色值","多點特徵串",相似度,查找方式)',
+    ("ColorEx 顏色插件增強版", "FindShape"):
+        '變量名=Plugin.ColorEx.FindShape(屏幕左上角X坐標,'
+        '屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,'
+        '"形狀特徵串",相似度,查找方式)',
+    ("ColorEx 顏色插件增強版", "FindPic"):
+        '變量名=Plugin.ColorEx.FindPic(屏幕左上角X坐標,'
+        '屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,'
+        '"圖片路徑",相似度,查找方式)',
+    # Bkgnd.ini：區域找色/模糊找色為左上角…，中心找色右下為區域…
+    ("Bkgnd 後台插件", "FindColor"):
+        '變量名=Plugin.Bkgnd.FindColor(窗口句柄,左上角X坐標,'
+        '左上角Y坐標,右下角X坐標,右下角Y坐標,"16進制顏色值")',
+    ("Bkgnd 後台插件", "FindColorEx"):
+        '變量名=Plugin.Bkgnd.FindColorEx(窗口句柄,左上角X坐標,'
+        '左上角Y坐標,右下角X坐標,右下角Y坐標,"16進制顏色值",'
+        "查找類型,顏色相似度)",
+    ("Bkgnd 後台插件", "FindCenterColor"):
+        '變量名=Plugin.Bkgnd.FindCenterColor(窗口句柄,左上角X坐標,'
+        '左上角Y坐標,區域右下角X坐標,區域右下角Y坐標,'
+        '"16進制顏色值")',
+    # BkgndColor.ini：簽名為左邊界/上邊界/右邊界/下邊界
+    ("BkgndColor 後台取色找色(兼容老版本，不推薦使用)", "FindColor"):
+        '變量名=Plugin.BkgndColor.FindColor(窗口句柄,左邊界,'
+        '上邊界,右邊界,下邊界,"顏色")',
+    ("BkgndColor 後台取色找色(兼容老版本，不推薦使用)",
+     "FindCenterColor"):
+        '變量名=Plugin.BkgndColor.FindCenterColor(窗口句柄,左邊界,'
+        '上邊界,右邊界,下邊界,"顏色")',
+    ("BkgndColor 後台取色找色(兼容老版本，不推薦使用)",
+     "FindColorEx"):
+        '變量名=Plugin.BkgndColor.FindColorEx(窗口句柄,左邊界,'
+        '上邊界,右邊界,下邊界,"顏色",查找類型,相似度)',
+    # Pic.ini：屏幕範圍截圖簽名為屏幕左上角X坐標等
+    ("Pic 圖像插件", "PrintScreen"):
+        'Call Plugin.Pic.PrintScreen(屏幕左上角X坐標,屏幕左上角Y坐標,'
+        '屏幕右下角X坐標,屏幕右下角Y坐標,"保存文件路徑")',
+}
+for (_cat, _method), _insert in _S16_PLUGIN_INSERTS.items():
+    _s16_set(_method, _insert, _cat)
+del _s16_find, _s16_set, _S16_PLUGIN_INSERTS

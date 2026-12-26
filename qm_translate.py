@@ -17,13 +17,27 @@ CATEGORIES = ("loop", "condition", "keyboard", "mouse", "delay",
 
 
 def _split_args(text):
-    """依逗號切參數，尊重字串與括號巢狀。"""
+    """依逗號切參數，尊重字串與括號巢狀。
+
+    清單10：空參數保留位置（如 MsgBox "x",,"標題" 省略樣式、
+    Plugin.File.WriteINI("a",,"c","d")），原先濾掉空字串會使
+    後續參數前移、插件模板 $n 代入錯位。字串內 "" 為 VBS
+    跳脫引號，不結束字串。
+    """
     args, buf, depth, in_str = [], [], 0, False
-    for ch in text or "":
+    text = text or ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
         if in_str:
             buf.append(ch)
             if ch == '"':
-                in_str = False
+                if i + 1 < len(text) and text[i + 1] == '"':
+                    buf.append('"')
+                    i += 1
+                else:
+                    in_str = False
+            i += 1
             continue
         if ch == '"':
             in_str = True
@@ -39,9 +53,10 @@ def _split_args(text):
             buf = []
         else:
             buf.append(ch)
+        i += 1
     if buf or text:
         args.append("".join(buf).strip())
-    return [a for a in args if a != ""]
+    return args
 
 
 def _unquote(text):
@@ -73,7 +88,12 @@ def _strip_comment(line):
         ch = line[i]
         if in_str:
             if ch == '"':
-                in_str = False
+                # 清單10：VBS 字串內 "" 為跳脫引號（如 "a""//b"），
+                # 原先在此結束字串，// 被誤判為行尾註釋而截斷
+                if i + 1 < len(line) and line[i + 1] == '"':
+                    i += 1
+                else:
+                    in_str = False
         elif ch == '"':
             in_str = True
         elif line.startswith("//", i):
@@ -82,6 +102,68 @@ def _strip_comment(line):
             return line[:i].rstrip(), line[i + 1:].strip()
         i += 1
     return line, None
+
+
+def _mask_strings(text):
+    """字串內容以空白遮罩（保留長度），供關鍵字搜尋不誤中字串。"""
+    out, in_str, i = [], False, 0
+    while i < len(text or ""):
+        ch = text[i]
+        if in_str:
+            out.append(" ")
+            if ch == '"':
+                if i + 1 < len(text) and text[i + 1] == '"':
+                    out.append(" ")
+                    i += 1
+                else:
+                    in_str = False
+        elif ch == '"':
+            in_str = True
+            out.append(" ")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_statements(text):
+    """依頂層冒號拆多語句（VBS 語句分隔符），尊重字串與括號。
+
+    清單10：Delay 100 : LeftClick 1 原譯「延時 100 : LeftClick 1
+    毫秒」，第二語句被吞進延時參數。DropList{"a":"1"} 的冒號在
+    大括號內、字串內冒號（如 "12:30"）不拆。
+    """
+    parts, buf, depth, in_str = [], [], 0, False
+    i = 0
+    while i < len(text or ""):
+        ch = text[i]
+        if in_str:
+            buf.append(ch)
+            if ch == '"':
+                if i + 1 < len(text) and text[i + 1] == '"':
+                    buf.append('"')
+                    i += 1
+                else:
+                    in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            buf.append(ch)
+        elif ch in "([{":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            buf.append(ch)
+        elif ch == ":" and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    parts.append("".join(buf).strip())
+    return [p for p in parts if p]
 
 
 # 插件命令友善名稱（常見者；其餘用 Plugin.模組.方法 原名）
@@ -120,6 +202,93 @@ _MOUSE_ACTIONS = {
 }
 
 
+# 清單10：標準 VBS 函數普通檢視標籤。證據：doc/command.xml
+# 「標準VBS命令>函數」六分類節點與 insertinfo 參數名（數學14/
+# 字符串20/數組5/類型轉換10/時間日期16/其他16，Date/Now/Time/
+# ScriptEngine 四版號與 MsgBox/Eval 原已另譯）；原先裸呼叫與
+# 賦值右側一律誤譯「調用副程式 Abs（…）」/「設定變數 x=Len(s)」。
+# 中文標籤依 VBScript 標準語意，原版普通視圖實際用語無直接
+# 證據（STRING 108 無此表），屬推定顯示用語，不改執行行為。
+# LenB 等 Byte 版 7 個 command.xml 無節點，依 VBS 標準函數與
+# 清單7 引擎實作補標，同屬推定。
+_VBS_FUNCTIONS = {
+    "abs": "求絕對值", "atn": "求反正切值", "cos": "求餘弦值",
+    "exp": "求 e 的次方值", "fix": "取整數部分（向零截斷）",
+    "int": "取不大於數值的最大整數", "log": "求自然對數",
+    "oct": "轉八進制字串", "sgn": "取正負號", "sin": "求正弦值",
+    "rnd": "取隨機數", "round": "四捨五入", "sqr": "求平方根",
+    "tan": "求正切值",
+    "asc": "取字元代碼", "chr": "依代碼取字元",
+    "hex": "轉十六進制字串", "instr": "查找子字串位置",
+    "instrrev": "從尾查找子字串位置", "join": "連接陣列為字串",
+    "lcase": "轉小寫", "left": "取左側字元", "len": "取字串長度",
+    "ltrim": "去除左側空白", "mid": "取中間子字串",
+    "replace": "替換子字串", "right": "取右側字元",
+    "rtrim": "去除右側空白", "space": "產生空白字串",
+    "strcomp": "比較字串", "strreverse": "反轉字串",
+    "string": "產生重複字元字串", "trim": "去除兩端空白",
+    "ucase": "轉大寫",
+    "lenb": "取位元組長度", "leftb": "取左側位元組",
+    "rightb": "取右側位元組", "midb": "取中間位元組",
+    "instrb": "以位元組查找子字串位置", "ascb": "取首位元組",
+    "chrb": "依位元組取字元",
+    "array": "建立陣列", "filter": "篩選陣列元素",
+    "lbound": "取陣列最小下標", "split": "分割字串為陣列",
+    "ubound": "取陣列最大下標",
+    "cbool": "轉布林值", "cbyte": "轉 Byte 型", "ccur": "轉貨幣型",
+    "cdate": "轉日期", "cdbl": "轉雙精度數", "cint": "轉整數",
+    "clng": "轉長整數", "csng": "轉單精度數", "cstr": "轉字串",
+    "rgb": "合成 RGB 顏色值",
+    "dateadd": "日期加減", "datediff": "計算日期差",
+    "datepart": "取日期部分", "dateserial": "組合日期",
+    "datevalue": "取日期值", "day": "取日", "hour": "取時",
+    "minute": "取分", "month": "取月", "monthname": "取月份名稱",
+    "second": "取秒", "timeserial": "組合時間",
+    "timevalue": "取時間值", "weekday": "取星期幾",
+    "weekdayname": "取星期名稱", "year": "取年",
+    "createobject": "建立物件", "formatcurrency": "格式化貨幣",
+    "formatdatetime": "格式化日期時間", "formatnumber": "格式化數字",
+    "formatpercent": "格式化百分比", "getobject": "取得物件",
+    "inputbox": "彈出輸入框", "isarray": "判斷是否為陣列",
+    "isdate": "判斷是否為日期", "isempty": "判斷是否為空值",
+    "isnull": "判斷是否為 Null", "isnumeric": "判斷是否為數字",
+    "isobject": "判斷是否為物件", "loadpicture": "載入圖片",
+    "typename": "取型別名稱", "vartype": "取型別代碼",
+}
+
+
+def _single_call(text):
+    """整段為單一 Name(args) 呼叫回 (name, args)，否則 None。
+
+    清單10：Abs(-1)+Abs(2) 等複合運算式不可當單一函數標籤。
+    """
+    mm = re.match(r"([A-Za-z_][\w]*)\s*\(", text or "")
+    if not mm:
+        return None
+    masked = _mask_strings(text)
+    depth = 0
+    for i in range(mm.end() - 1, len(masked)):
+        if masked[i] == "(":
+            depth += 1
+        elif masked[i] == ")":
+            depth -= 1
+            if depth == 0:
+                if masked[i + 1:].strip():
+                    return None
+                return mm.group(1), text[mm.end():i]
+    return None
+
+
+def _vbs_function_label(name, args_text):
+    """VBS 函數標籤，如 Abs 求絕對值（-1）；非 VBS 函數回 None。"""
+    label = _VBS_FUNCTIONS.get((name or "").lower())
+    if label is None:
+        return None
+    if args_text:
+        return "%s %s（%s）" % (name, label, args_text)
+    return "%s %s" % (name, label)
+
+
 # syntax.xml 插件名（File/Pic/Msg/Sys/Net/Web/Office/Bkgnd/Color/Media/
 # Window/Memory/Encrypt/Console/BkgndColor/GetSysInfo）＋ ColorEx
 _PLUGIN_MODULES = frozenset((
@@ -153,7 +322,19 @@ def _plugin_template(module, method):
         alias = {("color", "rgbtocolor"): ("color", "getrgb"),
                  ("color", "getcolor"): ("color", "getrgb"),
                  ("file", "isfileexist"): ("file", "isfileexit"),
-                 ("file", "existfile"): ("file", "isfileexit")}
+                 ("file", "existfile"): ("file", "isfileexit"),
+                 # 清單10：Web.dll 靜態字串別名（Step15C 證據，
+                 # qm_plugins.PLUGIN_METHOD_ALIASES dispatch 接受，
+                 # Web.ini 無此五名、對映為推定）普通檢視原回
+                 # 「調用插件命令 Web.GoBack」等，改用 ini 正名模板
+                 ("web", "goback"): ("web", "back"),
+                 ("web", "goforward"): ("web", "forward"),
+                 ("web", "newtab"): ("web", "tabnew"),
+                 ("web", "gototab"): ("web", "tabgoto"),
+                 ("web", "closetab"): ("web", "tabclose"),
+                 # 清單10：Sys.GetPath 為 dispatch 接受別名
+                 # （qm_plugins 註明推定別名，Sys.ini 正名 GetDir）
+                 ("sys", "getpath"): ("sys", "getdir")}
         key = alias.get(key, key)
     return _PLUGIN_TEMPLATES.get(key)
 
@@ -168,7 +349,12 @@ def _translate_plugin(module, method, args_text):
 
         def _sub(match):
             idx = int(match.group(1)) - 1
-            return args[idx] if 0 <= idx < len(args) else match.group(0)
+            if 0 <= idx < len(args):
+                # 清單10：空參數（省略）顯示（未填），不留空白誤導
+                return args[idx] if args[idx] else "（未填）"
+            # 清單10：參數不足時原留 $3/$4 字面值在普通檢視，
+            # 改顯示（未填）（顯示用語為推定，無原版證據）
+            return "（未填）"
 
         label = re.sub(r"\$(\d+)", _sub, template)
     else:
@@ -209,6 +395,18 @@ def translate_line(line):
     if not s:
         return raw, "comment"
     low = s.lower()
+    # 清單10：冒號多語句逐句翻譯（範例 一鍵獲得當前系統時間.Q
+    # 「Y=Year(Date):Mon=Month(Date):…」、全面測試.Q
+    # 「X=Clng(...): Y=Clng(...)」原整行當單一賦值誤譯）。
+    # If/ElseIf 單行條件不拆（冒號語句歸屬條件語意不確定，
+    # 無證據不猜）；#日期# 字面值含冒號亦不拆。
+    if not re.match(r"(?i)(if|elseif)\b", s) and not re.search(
+            r"#[^#]*:[^#]*#", s):
+        _parts = _split_statements(s)
+        if len(_parts) > 1:
+            _labels = [translate_line(p) for p in _parts]
+            return ("；".join(t for t, _c in _labels),
+                    _labels[0][1])
 
     # 括號命令形式：Delay(100)、KeyPress("Tab",1)、MoveTo(10,20)、
     # LeftClick(1)、TracePrint("hi") 等（範例有 MessageBox(Var1)；
@@ -263,14 +461,21 @@ def translate_line(line):
         return "循環結束", "loop"
     mm = m(r"do\s+(while|until)\s+(.+)$")
     if mm:
-        kind = "當" if mm.group(1).lower() == "while" else "直到"
-        return "循環：%s %s" % (kind, mm.group(2)), "loop"
+        # 清單10：Do Until 原譯「循環：直到 x」語意不明；
+        # command.ini [Do]/[Until] 格式 Do While/Until {表達式}，
+        # Until 為條件成立才結束、While 為條件成立才繼續
+        if mm.group(1).lower() == "while":
+            return "循環：當 %s 為真時繼續" % mm.group(2), "loop"
+        return "循環：直到 %s 為真才結束" % mm.group(2), "loop"
     if m(r"do\s*$"):
         return "循環開始", "loop"
     mm = m(r"loop\s+(while|until)\s+(.+)$")
     if mm:
-        kind = "當" if mm.group(1).lower() == "while" else "直到"
-        return "循環結束（%s %s 時繼續）" % (kind, mm.group(2)), "loop"
+        # 清單10：Loop Until 原譯「直到 x 時繼續」語意相反
+        # （Until 條件成立是結束循環，不是繼續）
+        if mm.group(1).lower() == "while":
+            return "循環結束（當 %s 為真時繼續）" % mm.group(2), "loop"
+        return "循環結束（直到 %s 為真才結束）" % mm.group(2), "loop"
     if m(r"loop\s*$"):
         return "循環結束", "loop"
     mm = m(r"exit\s+(for|do|while|sub|function|event|property)\b")
@@ -305,7 +510,20 @@ def translate_line(line):
         return "否則如果(%s)為真,則" % mm.group(1), "condition"
     mm = m(r"if\s+(.+?)\s+then\s+(.+)$")
     if mm:
-        inner, _cat = translate_line(mm.group(2))
+        rest = mm.group(2).strip()
+        # 清單10：單行 If…Then…Else… 原把 Else 後半吞進 Then
+        # 語句參數（如 Delay 100 Else LeftClick 1 譯成延時參數）。
+        # 內層為 If 時 Else 歸內層，不拆（無證據不猜歸屬）；
+        # 字串內的 Else 不拆。
+        em = None
+        if not re.match(r"(?i)if\b", rest):
+            em = re.search(r"(?i)\s+else\s+", _mask_strings(rest))
+        if em:
+            inner, _cat = translate_line(rest[:em.start()].strip())
+            other, _cat2 = translate_line(rest[em.end():].strip())
+            return ("如果運算式 (%s) 為真,則 %s，否則 %s"
+                    % (mm.group(1), inner, other)), "condition"
+        inner, _cat = translate_line(rest)
         return "如果運算式 (%s) 為真,則 %s" % (mm.group(1), inner), "condition"
     mm = m(r"if\s+(.+?)(?:\s+then)?\s*$")
     if mm:
@@ -348,7 +566,15 @@ def translate_line(line):
             mm.group(2).lower()]
         scope = {"private": "私有", "public": "公開"}.get(
             (mm.group(1) or "").lower(), "")
-        return "%s%s %s" % (scope, kind, mm.group(3)), "other"
+        # 清單10：參數列表原丟棄（Sub Foo(a,b) 只譯「副程式 Foo」；
+        # command.ini [Sub]/[Function] 格式含過程名與參數）
+        params = (mm.group(4) or "").strip()
+        if params.startswith("(") and params.endswith(")"):
+            params = params[1:-1].strip()
+        label = "%s%s %s" % (scope, kind, mm.group(3))
+        if params:
+            label += "（參數 %s）" % params
+        return label, "other"
     mm = m(r"end\s*(sub|function|event|class|property|select|with)\b")
     if mm:
         kind = {"sub": "副程式", "function": "函數", "event": "事件",
@@ -365,11 +591,18 @@ def translate_line(line):
     if mm:
         return "類別 %s" % mm.group(1), "other"
     mm = m(r"(private|public)?\s*(?:default\s+)?property\s+"
-           r"(get|let|set)\s+([^\s(]+)")
+           r"(get|let|set)\s+([^\s(]+)\s*(\(.*\))?\s*$")
     if mm:
         kind = {"get": "讀取", "let": "寫入", "set": "物件寫入"}[
             mm.group(2).lower()]
-        return "屬性%s %s" % (kind, mm.group(3)), "other"
+        # 清單10：Property 參數原丟棄（同 Sub/Function）
+        params = (mm.group(4) or "").strip()
+        if params.startswith("(") and params.endswith(")"):
+            params = params[1:-1].strip()
+        label = "屬性%s %s" % (kind, mm.group(3))
+        if params:
+            label += "（參數 %s）" % params
+        return label, "other"
     if m(r"option\s+explicit\b"):
         return "強制宣告變數（Option Explicit）", "other"
     # Step16C：Option Compare/Static/Resume 原誤譯「調用副程式 …」
@@ -385,9 +618,24 @@ def translate_line(line):
         return "錯誤後繼續下一句（Resume Next）", "other"
     if m(r"resume\b"):
         return "錯誤後重試（Resume）", "other"
-    mm = m(r"call\s+(?:plugin\.)?([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)\s*\((.*)\)\s*$")
+    mm = m(r"call\s+(plugin\.)?([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)\s*\((.*)\)\s*$")
+    if mm and (mm.group(1) or mm.group(2).lower() in _PLUGIN_MODULES):
+        return _translate_plugin(mm.group(2), mm.group(3), mm.group(4))
     if mm:
-        return _translate_plugin(mm.group(1), mm.group(2), mm.group(3))
+        # 清單10：Call 物件.方法 原誤譯「調用插件命令」
+        # （範例 獲取窗口信息.Q Call TiShiObj.Popup(...) 為
+        # COM 物件，非 Plugin 插件；STRING 108「調用插件命令」
+        # 僅適用 Plugin.插件名.函數，command.ini [Plugin]）
+        label = "調用物件方法 %s.%s" % (mm.group(2), mm.group(3))
+        if mm.group(4):
+            label = "%s（%s）" % (label, mm.group(4))
+        return label, "other"
+    # 清單10：Call VBS函數(...) 原誤譯「調用副程式 Abs(...)」
+    mm = m(r"call\s+([A-Za-z_][\w]*)\s*\((.*)\)\s*$")
+    if mm:
+        label = _vbs_function_label(mm.group(1), mm.group(2))
+        if label:
+            return label, "other"
     # 命令庫：Call lib.測試.移動(100,100)（命令庫調用演示.Q）；
     # 無括號形式 Lib.測試.移動 1,2（command.ini [Lib] 格式）
     mm = m(r"(?:call\s+)?lib\.([^\s.]+)\.([^\s.(]+)"
@@ -449,9 +697,15 @@ def translate_line(line):
     mm = m(r"erase\s+(.+)$")
     if mm:
         return "釋放陣列 %s" % mm.group(1), "other"
-    mm = m(r"(execute|executeglobal|eval)\s*\(?\s*(.+?)\s*\)?\s*$")
+    # 清單10：ExecuteGlobal 原被 execute 前綴先中，譯成
+    # 「執行程式碼 Global "x=1"」；長名優先。Eval 為函數
+    # （command.xml Eval 函數），Execute/ExecuteGlobal 為語句
+    mm = m(r"(executeglobal|execute|eval)\s*\(?\s*(.+?)\s*\)?\s*$")
     if mm:
-        return "執行程式碼 %s" % mm.group(2), "other"
+        verb = {"executeglobal": "執行全域程式碼",
+                "execute": "執行程式碼", "eval": "求運算式值"}[
+                    mm.group(1).lower()]
+        return "%s %s" % (verb, mm.group(2)), "other"
     if m(r"endscript\b"):
         return "腳本停止運行", "other"
     if m(r"exitscript\b"):
@@ -460,7 +714,17 @@ def translate_line(line):
         return "重新啟動腳本", "other"
     mm = m(r"on\s+error\s+(.+)$")
     if mm:
-        return "錯誤處理：%s" % mm.group(1), "other"
+        # 清單10：On Error 三式原只譯「錯誤處理：Resume Next」
+        # 等英文原文；VBS 標準語意（command.xml 標準VBS命令）
+        rest = mm.group(1).strip()
+        if re.match(r"(?i)resume\s+next\b", rest):
+            return "錯誤處理：發生錯誤時繼續下一句", "other"
+        gm = re.match(r"(?i)goto\s+(.+)$", rest)
+        if gm:
+            if gm.group(1).strip() == "0":
+                return "錯誤處理：關閉錯誤處理", "other"
+            return "錯誤處理：發生錯誤時跳轉到標記 %s" % gm.group(1), "other"
+        return "錯誤處理：%s" % rest, "other"
 
     # ---------- 用戶變數/定義 ----------
     mm = m(r"uservar\s+([^\s=]+)\s*=\s*(.+)$")
@@ -484,6 +748,14 @@ def translate_line(line):
         if desc:
             text += "（%s）" % desc
         return text, "other"
+    # 清單10：Private/Public Dim/Const 原誤譯「定義私有變數
+    # Dim x」/「定義公開變數 Const PI=3」（Dim/Const 被當變數名；
+    # syntax.xml Private/Public/Dim/Const 關鍵字、VBS 語法）
+    mm = m(r"(private|public)\s+(dim|const)\s+(.+)$")
+    if mm:
+        scope = "私有" if mm.group(1).lower() == "private" else "公開"
+        kind = "變數" if mm.group(2).lower() == "dim" else "常數"
+        return "定義%s%s %s" % (scope, kind, mm.group(3)), "other"
     mm = m(r"(dimenv|global|dim|const|public|private)\s+"
            r"(?!declare\b|sub\b|function\b|event\b|class\b)(.+)$")
     if mm:
@@ -550,7 +822,15 @@ def translate_line(line):
         return "〈滑鼠〉%s相對移動 %s" % (prefix, mm.group(2)), "mouse"
     mm = m(r"mousewheel\s+(.+)$")
     if mm:
-        return "滑鼠滾輪滾動 %s" % mm.group(1), "mouse"
+        # 清單10：滾動方向原不顯示（command.ini [MouseWheel]
+        # 滾動量正向上、負向下；STRING 108「滑鼠滾輪滾動」）
+        amount = mm.group(1).strip()
+        if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", amount):
+            direction = "向上" if float(amount) > 0 else \
+                "向下" if float(amount) < 0 else ""
+            if direction:
+                return "滑鼠滾輪%s滾動 %s" % (direction, amount), "mouse"
+        return "滑鼠滾輪滾動 %s" % amount, "mouse"
     if m(r"waitclick\b"):
         return "等待按滑鼠鍵", "mouse"
     if m(r"getlastclick\b"):
@@ -579,18 +859,35 @@ def translate_line(line):
         name = {"findcolor": "找色", "findcolorex": "模糊找色",
                 "findcentercolor": "中心找色"}[mm.group(1).lower()]
         if len(args) >= 7:
-            return ("%s：在區域 (%s, %s)-(%s, %s) 找顏色 %s，結果存入 %s、%s"
-                    % (name, args[0], args[1], args[2], args[3], args[4],
-                       args[-2], args[-1])), "other"
+            label = ("%s：在區域 (%s, %s)-(%s, %s) 找顏色 %s"
+                     % (name, args[0], args[1], args[2], args[3], args[4]))
+            # 清單10：FindColorEx 查找方式/相似度原丟棄
+            # （command.ini [FindColorEx]、STRING 61933：
+            # 查找方式 0左上往右下/1從中心/2右下往左上、相似度）
+            if mm.group(1).lower() == "findcolorex" and len(args) >= 9:
+                label += "，查找方式 %s，相似度 %s" % (args[5], args[6])
+            label += "，結果存入 %s、%s" % (args[-2], args[-1])
+            return label, "other"
         return "%s %s" % (name, mm.group(2)), "other"
     mm = m(r"(findpic|findpicex)\s+(.+)$")
     if mm:
         args = _split_args(mm.group(2))
+        # 清單10：FindPic 相似度、FindPicEx 相似度/透明色原丟棄
+        # 且 FindPicEx 與 FindPic 同譯「找圖」
+        # （command.ini [FindPic]、STRING 61933 FindPicEx
+        # 含透明色、空串不使用透明色）
+        name = "找含透明色的圖" if mm.group(1).lower() == "findpicex" \
+            else "找圖"
         if len(args) >= 7:
-            return ("找圖：在區域 (%s, %s)-(%s, %s) 找圖片 %s，結果存入 %s、%s"
-                    % (args[0], args[1], args[2], args[3], args[4],
-                       args[-2], args[-1])), "other"
-        return "找圖 %s" % mm.group(2), "other"
+            label = ("%s：在區域 (%s, %s)-(%s, %s) 找圖片 %s"
+                     % (name, args[0], args[1], args[2], args[3], args[4]))
+            if len(args) >= 8:
+                label += "，相似度 %s" % args[5]
+            if mm.group(1).lower() == "findpicex" and len(args) >= 9:
+                label += "，透明色 %s" % args[6]
+            label += "，結果存入 %s、%s" % (args[-2], args[-1])
+            return label, "other"
+        return "%s %s" % (name, mm.group(2)), "other"
 
     # ---------- 訊息/其他命令 ----------
     mm = m(r"(messagebox|msgbox)\s*\(\s*(.*)\s*\)\s*$") or \
@@ -626,7 +923,13 @@ def translate_line(line):
         return "展開附件 %s" % mm.group(1), "other"
     mm = m(r"setsimmode\s+(.+)$")
     if mm:
-        return "設置模擬方式 %s" % mm.group(1), "other"
+        # 清單10：模式代碼原只顯示數字（command.ini [SetSimMode]
+        # 0普通/1硬件/2超級；STRING 108「設置模擬方式 」）
+        mode = mm.group(1).strip()
+        names = {"0": "普通模擬", "1": "硬件模擬", "2": "超級模擬"}
+        if mode in names:
+            return "設置模擬方式 %s（%s）" % (mode, names[mode]), "other"
+        return "設置模擬方式 %s" % mode, "other"
     mm = m(r"logstart\b\s*(.*)$")
     if mm:
         # 清單7：LogStart 無參數原回原文未譯（command.ini [LogStart]）
@@ -666,6 +969,21 @@ def translate_line(line):
              "scriptenginebuildversion": "腳本引擎編譯版本"}
     if low in _bare:
         return _bare[low], "other"
+    # 清單10：GetCursorShape(0) 裸呼叫原誤譯「調用副程式
+    # GetCursorShape」（command.ini [GetCursorShape]、
+    # STRING 61933 保留參數目前請用0）
+    mm = m(r"getcursorshape\s*\(?\s*([^)]*)\)?\s*$")
+    if mm:
+        arg = mm.group(1).strip()
+        return ("取得滑鼠形狀（方式 %s）" % arg if arg
+                else "取得滑鼠形狀"), "mouse"
+    # 清單10：VBS 函數裸呼叫（command.xml 函數節點，見
+    # _VBS_FUNCTIONS 註解）原誤譯「調用副程式 Abs（…）」等
+    _call = _single_call(s)
+    if _call:
+        label = _vbs_function_label(_call[0], _call[1])
+        if label:
+            return label, "other"
     mm = m(r"inputbox\s+(.+)$")
     if mm:
         return "彈出輸入框 %s" % mm.group(1), "other"
@@ -714,6 +1032,13 @@ def translate_line(line):
         var, expr = mm.group(2), mm.group(3).strip()
         if mm.group(1):
             # command.xml Set 語句：Set 變量=對像
+            # 清單10：Set x=CreateObject(...) 原只譯設定物件變數，
+            # 補函數標籤（command.xml CreateObject/GetObject 節點）
+            vm = _single_call(expr)
+            if vm:
+                label = _vbs_function_label(vm[0], vm[1])
+                if label:
+                    return "%s，存入物件變數 %s" % (label, var), "other"
             return "設定物件變數 %s = %s" % (var, expr), "other"
         elow = expr.lower()
         if elow.startswith("waitkey"):
@@ -753,6 +1078,14 @@ def translate_line(line):
             label, cat = _translate_plugin(pm.group(1), pm.group(2),
                                            pm.group(3))
             return "%s，結果存入 %s" % (label, var), cat
+        # 清單10：賦值右側為 VBS 函數原只譯「設定變數 x =
+        # Len(s)」等（command.xml 函數節點）；僅整段為單一
+        # 函數呼叫時套用，運算式（如 Len(s)+1）不猜
+        vm = _single_call(expr)
+        if vm:
+            label = _vbs_function_label(vm[0], vm[1])
+            if label:
+                return "%s，結果存入 %s" % (label, var), "other"
         return "設定變數 %s = %s" % (var, expr), "other"
 
     # 未知行回原文
@@ -829,6 +1162,11 @@ def parse_editable(line):
     s = body.strip()
     if not s:
         return None
+    # 清單10：冒號多語句行不提供單命令表單（原 Delay 100 :
+    # LeftClick 1 把後半當延時欄位值，改值會破壞第二語句）；
+    # 回 None 讓編輯器跳原始檔案（同其他不支援行）
+    if len(_split_statements(s)) > 1:
+        return None
     extra = {"note": note}
     # Call MessageBox("x") 等：剝 Call 辨識，回寫時保留（extra["call"]）
     cm = re.match(r"call\s+(.+)$", s, re.I)
@@ -901,6 +1239,14 @@ def parse_editable(line):
                       ("end", "結束值", mm.group(3).strip()),
                       ("step", "步進（可空白）",
                        (mm.group(4) or "").strip())], extra)
+    # 清單10：For Each 原不支援表單（syntax.xml Each/In 關鍵字、
+    # VBS For Each 語法），補變數/集合兩欄位
+    mm = m(r"for\s+each\s+([^\s]+)\s+in\s+(.+)$")
+    if mm:
+        return _spec("for_each", "For Each 循環",
+                     [("var", "循環變數", mm.group(1)),
+                      ("collection", "集合（運算式）",
+                       mm.group(2).strip())], extra)
     mm = m(r"for\s+(.+)$")
     if mm and "each" not in s.lower():
         return _spec("for_count", "For 循環（次數）",
@@ -908,6 +1254,17 @@ def parse_editable(line):
     mm = m(r"(messagebox|msgbox)\s+(.+)$")
     if mm:
         cmd = "MessageBox" if mm.group(1).lower() == "messagebox" else "MsgBox"
+        if cmd == "MsgBox":
+            # 清單10：MsgBox 原單欄位塞全部參數（"x",0,"標題"），
+            # 依 command.ini [MsgBox] {文字},{樣式},{標題} 分三欄，
+            # 空樣式（"x",,"標題"）保留位置
+            args = _split_args(mm.group(2))
+            args += [""] * (3 - len(args))
+            return _spec("msgbox", "彈出訊息框（MsgBox）",
+                         [("text", "內容（運算式）", args[0]),
+                          ("style", "樣式（可空白）", args[1]),
+                          ("title", "標題（可空白）", args[2])],
+                         dict(extra, cmd=cmd))
         return _spec("message", "彈出訊息框",
                      [("text", "內容（運算式）", mm.group(2).strip())],
                      dict(extra, cmd=cmd))
@@ -955,6 +1312,15 @@ def build_editable(spec, values):
                                        v("end", "10"))
         if v("step"):
             code += " Step %s" % v("step")
+    elif kind == "for_each":
+        code = "For Each %s In %s" % (v("var", "item"),
+                                       v("collection", "集合"))
+    elif kind == "msgbox":
+        # 尾端空白欄位省略，中間空樣式保留逗號位置
+        parts = [v("text", '"訊息"'), v("style"), v("title")]
+        while len(parts) > 1 and not parts[-1]:
+            parts.pop()
+        code = "MsgBox %s" % ",".join(parts)
     elif kind == "message":
         code = "%s %s" % (extra.get("cmd", "MessageBox"),
                           v("text", '"訊息"'))

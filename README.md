@@ -5977,3 +5977,182 @@ CONTROL=2/ALT=4、MENU 209 順序 Shift/Ctrl/Alt 亦指向此）。
   未動 HotkeyCapture 擷取核心）、qm_win32.py、qm_runner.py、
   按鍵精靈9.py、qm_designer.py、qm_help.py、qm_engine.py、
   README.md；新增測試 evidence/test_list9.py。版號不動。
+
+## 反編譯修正清單10（Step16，共142項）
+
+證據：`evidence/original/QuickMacroPortable/doc/command.xml`
+（333 節點，標準VBS命令函數分類與 insertinfo）、
+`doc/command.ini`（122 節格式/解釋）、`doc/syntax.xml`
+（142 關鍵字）、`plugin/*.ini`（17 插件繁體右值簽名與
+$n 說明模板，經 qm_plugins.PLUGIN_UI 核對）、66 支原版
+QMScript 範例實際寫法、`evidence/decompile/main_dialogs.txt`
+STRING 108（普通視圖模板全表）/61933（找色找圖參數說明）。
+不重複清單1–9（已 grep 核對）；每項皆實際改程式碼，
+無證據者只標推定不改執行行為。未改 qm_editor.py
+（左欄插入按鈕由另一工作者負責）、版號不動。
+測試：`evidence/test_list10.py` PASS 160 / FAIL 0
+（含 66 範例 2643 行全翻譯無未譯/無 $ 殘留、全部插入
+模板逐行翻譯無副程式誤譯）；迴歸 test_list7 PASS 160、
+test_list8 PASS 55、test_list9 PASS 88。Windows 真機未驗證。
+
+### A 標準 VBS 函數普通檢視標籤 qm_translate.py（88項）
+原裸呼叫一律誤譯「調用副程式 Abs（數值）」等、賦值右側
+只譯「設定變數 x = Len(s)」。證據：command.xml
+「標準VBS命令>函數」六分類節點與 insertinfo 參數名；
+中文標籤依 VBScript 標準語意，原版普通視圖實際用語
+無直接證據（STRING 108 無此表），屬【推定】顯示用語，
+不改執行行為。裸呼叫/Call/賦值右側/Set 右側皆套用，
+複合運算式（如 Abs(-1)+Abs(2)）不誤套單一函數標籤。
+1. 數學函數 14：Abs 求絕對值、Atn 求反正切值、Cos 求餘弦值、
+   Exp 求 e 的次方值、Fix 取整數部分、Int 取不大於數值的
+   最大整數、Log 求自然對數、Oct 轉八進制字串、Sgn 取正負號、
+   Sin 求正弦值、Rnd 取隨機數、Round 四捨五入、Sqr 求平方根、
+   Tan 求正切值。
+2. 字符串函數 20：Asc 取字元代碼、Chr 依代碼取字元、
+   Hex 轉十六進制字串、InStr 查找子字串位置、
+   InStrRev 從尾查找子字串位置、Join 連接陣列為字串、
+   LCase 轉小寫、Left 取左側字元、Len 取字串長度、
+   LTrim 去除左側空白、Mid 取中間子字串、Replace 替換子字串、
+   Right 取右側字元、RTrim 去除右側空白、Space 產生空白字串、
+   StrComp 比較字串、StrReverse 反轉字串、
+   String 產生重複字元字串、Trim 去除兩端空白、UCase 轉大寫。
+3. Byte 版字符串函數 7【推定】：LenB/LeftB/RightB/MidB/
+   InStrB/AscB/ChrB（command.xml 無節點，依 VBS 標準函數
+   與清單7 引擎實作補標）。
+4. 數組函數 5：Array 建立陣列、Filter 篩選陣列元素、
+   LBound 取陣列最小下標、Split 分割字串為陣列、
+   UBound 取陣列最大下標（command.ini [UBound]）。
+5. 類型轉換函數 10：CBool/CByte/CCur/CDate/CDbl/CInt/CLng/
+   CSng/CStr 轉型標籤、RGB 合成 RGB 顏色值。
+6. 時間日期函數 16：DateAdd/DateDiff/DatePart/DateSerial/
+   DateValue/Day/Hour/Minute/Month/MonthName/Second/
+   TimeSerial/TimeValue/Weekday/WeekdayName/Year
+   （Date/Now/Time 原已另譯，不重複計）。
+7. 其他函數 16：CreateObject 建立物件、FormatCurrency/
+   FormatDateTime/FormatNumber/FormatPercent 格式化、
+   GetObject 取得物件、InputBox 彈出輸入框（裸呼叫原誤譯
+   調用副程式）、IsArray/IsDate/IsEmpty/IsNull/IsNumeric/
+   IsObject 判斷標籤、LoadPicture 載入圖片、
+   TypeName 取型別名稱、VarType 取型別代碼
+   （MsgBox/Eval/ScriptEngine 系列原已另譯，不重複計；
+   Eval 標籤修正另計 B17）。
+
+### B 普通檢視誤譯修正 qm_translate.py（34項）
+8. _split_args 空參數保留位置（MsgBox "x",,"標題" 省略樣式
+   原濾掉空字串、後續參數前移；command.ini [MsgBox] 三參數）。
+9. 插件模板空參數顯示（未填）（Plugin.File.WriteINI
+   ("a",,"c","d") 原 $n 代入錯位，File.ini 模板）。
+10. 插件模板參數不足不再留 $3/$4 字面值，顯示（未填）
+    【推定顯示用語】。
+11. Web.GoBack 別名普通檢視用 Web.ini Back 模板
+    （Web.dll 靜態字串別名，Step15C 證據、對映【推定】）。
+12. Web.GoForward 別名同上（Forward 模板）。
+13. Web.NewTab 別名同上（TabNew 模板）。
+14. Web.GotoTab 別名同上（TabGoto 模板）。
+15. Web.CloseTab 別名同上（TabClose 模板）。
+16. Sys.GetPath 別名用 Sys.ini GetDir 模板
+    （dispatch 接受別名，【推定】）。
+17. 冒號多語句逐句翻譯（範例 一鍵獲得當前系統時間.Q
+    Y=Year(Date):Mon=Month(Date):…、全面測試.Q
+    X=Clng(...): Y=Clng(...) 原整行當單一賦值誤譯；
+    字串內冒號、DropList{} 冒號、#日期# 不拆，
+    If/ElseIf 單行條件不拆以免猜歸屬）。
+18. 單行 If…Then…Else… 分譯（原 Else 後半吞進 Then 語句
+    參數；內層 If 時 Else 歸內層不拆、字串內 Else 不拆；
+    command.ini [If]/[Else]）。
+19. Loop Until 語意修正：原「直到 x 時繼續」相反，
+    改「直到 x 為真才結束」（command.ini [Loop]/[Until]）。
+20. Do Until 語意明示「直到 x 為真才結束」（原「循環：直到 x」）。
+21. Do While 語意明示「當 x 為真時繼續」（command.ini [Do]）。
+22. Loop While 語意明示「當 x 為真時繼續」。
+23. ExecuteGlobal 不再被 Execute 前綴誤切
+    （原譯「執行程式碼 Global "x=1"」），改「執行全域程式碼」。
+24. Eval 標籤改「求運算式值」（command.xml Eval 函數，
+    原與 Execute 同譯「執行程式碼」）。
+25. Call 物件.方法 不再誤譯「調用插件命令」
+    （範例 獲取窗口信息.Q Call TiShiObj.Popup(...) 為 COM
+    物件；STRING 108「調用插件命令」僅 Plugin.插件名.函數，
+    command.ini [Plugin]），改「調用物件方法」。
+26. Sub 參數列表顯示（原 Sub Foo(a,b) 只譯「副程式 Foo」；
+    command.ini [Sub]）。
+27. Function 參數列表顯示（command.ini [Function]）。
+28. Property Get/Let/Set 參數列表顯示（原丟棄）。
+29. On Error Resume Next 譯「發生錯誤時繼續下一句」
+    （原只譯英文原文；VBS 標準語意）。
+30. On Error GoTo 0 譯「關閉錯誤處理」。
+31. On Error GoTo 標記 譯「發生錯誤時跳轉到標記 …」。
+32. Private Dim 譯「定義私有變數」（原「定義私有變數 Dim x」，
+    Dim 被當變數名；syntax.xml Private/Dim 關鍵字）。
+33. Public Dim 譯「定義公開變數」。
+34. Private Const 譯「定義私有常數」（原「定義私有變數 Const …」）。
+35. Public Const 譯「定義公開常數」。
+36. FindColorEx 普通檢視顯示查找方式/相似度（原丟棄；
+    command.ini [FindColorEx]、STRING 61933 查找方式
+    0左上往右下/1從中心/2右下往左上）。
+37. FindPic 顯示相似度（原丟棄；command.ini [FindPic]）。
+38. FindPicEx 改譯「找含透明色的圖」並顯示相似度/透明色
+    （原與 FindPic 同譯且丟棄；STRING 61933 含透明色、
+    空串不使用透明色）。
+39. MouseWheel 顯示滾動方向（正向上/負向下；
+    command.ini [MouseWheel]、STRING 108「滑鼠滾輪滾動」）。
+40. SetSimMode 顯示模式名（0普通/1硬件/2超級；
+    command.ini [SetSimMode]、STRING 108「設置模擬方式 」）。
+41. GetCursorShape(0) 裸呼叫譯「取得滑鼠形狀（方式 0）」
+    （原誤譯調用副程式；command.ini [GetCursorShape]、
+    STRING 61933 保留參數目前請用0）。
+
+### C 普通視圖雙擊參數編輯 qm_translate.py（3項）
+42. 冒號多語句行 parse_editable 回 None（原 Delay 100 :
+    LeftClick 1 把後半當延時欄位值，改值破壞第二語句；
+    回 None 讓編輯器跳原始檔案，同其他不支援行）。
+43. For Each 表單支援（變數/集合兩欄位往返；
+    syntax.xml Each/In 關鍵字、VBS For Each 語法）。
+44. MsgBox 表單分內容/樣式/標題三欄（原單欄塞全部參數；
+    command.ini [MsgBox] {文字},{樣式},{標題}，
+    空樣式保留逗號位置、尾端空白欄省略）。
+
+### D 插入模板 qm_commands.py（17項）
+45. FindPicEx 返回變數名 intX/intY 改 返回x坐標/返回y坐標
+    （與 FindColor/FindPic 一致；command.ini [FindPic]
+    返回x坐標、STRING 61933 輸出找到的x/y坐標）。
+46. 「Function 語句」節點補插入範本（command.xml 此節點
+    無 insertinfo、原 insert 為空雙擊插入不到文字；
+    command.ini [Function] 格式，範本照 command.xml
+    控制命令「Function 函數」insertinfo 原文）。
+47. Color.FindMutiColor 區域參數名展開為屏幕左上角X坐標等
+    （原縮寫左/上/右/下；Color.ini 簽名）。
+48. Color.FindShape 同上（Color.ini）。
+49. Color.FindMutiColorEx 同上（Color.ini）。
+50. ColorEx.PrintScreen 同上（ColorEx.ini）。
+51. ColorEx.FindColor 展開為左上角X坐標等（ColorEx.ini）。
+52. ColorEx.FindMultiColor 展開為屏幕左上角X坐標等（ColorEx.ini）。
+53. ColorEx.FindShape 同上（ColorEx.ini）。
+54. ColorEx.FindPic 同上（ColorEx.ini）。
+55. Bkgnd.FindColor 展開為左上角X坐標等（Bkgnd.ini）。
+56. Bkgnd.FindColorEx 同上且相似度改顏色相似度（Bkgnd.ini）。
+57. Bkgnd.FindCenterColor 右下展開為區域右下角X/Y坐標
+    （Bkgnd.ini 簽名原文）。
+58. BkgndColor.FindColor 展開為左邊界/上邊界/右邊界/下邊界
+    （BkgndColor.ini）。
+59. BkgndColor.FindCenterColor 同上（BkgndColor.ini）。
+60. BkgndColor.FindColorEx 同上（BkgndColor.ini）。
+61. Pic.PrintScreen 展開為屏幕左上角X坐標等（Pic.ini）。
+
+（A88+B34+C3+D17=142；A 內 1–7 為分類小計，
+逐函數計項與清單8 逐函數計法一致。）
+
+### 未驗證/推定彙總
+- Windows 真機未驗證：普通視圖實際顯示、插入後執行
+  皆 Linux 邏輯驗證（66 範例全行翻譯 + 模板逐行翻譯）。
+- 推定項：A 全部中文標籤用語（原版普通視圖無此表證據）、
+  A3 Byte 版 7 函數、B10（未填）顯示用語、B11–B16 別名
+  對映（Web.dll 字串/dispatch 接受為證據、ini 正名對映
+  為推定）。推定項皆只改顯示文字，不改執行行為。
+- 無證據未改：command.xml 方法/屬性/運算符/對像/常數分類
+  與 GroupBox/Container/ProgressBar/BrowseBox 節點
+  insertinfo 原為空，維持空插入不編造模板；
+  插件模板預設值（Top 0、Vol 50、Beep 523,200 等
+  清單4/Step14 已定）本輪核對範例/ini 無新證據，未動。
+- 本清單改動檔案：qm_translate.py、qm_commands.py、
+  README.md；新增測試 evidence/test_list10.py。
+  未改 qm_editor.py，版號不動，未打包、未動 GitHub。

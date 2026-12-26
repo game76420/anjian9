@@ -2426,7 +2426,9 @@ class EditorWindow(tk.Toplevel):
         self._left_sep(sec)
         row = self._left_row(sec, [84, 149, 10, 63])
         self._left_label(row, "按鍵組合").grid(row=0, column=0, sticky="w")
+        # DIALOG 148 id1113 msctls_hotkey32：未設組合鍵顯示「無」
         self._kb_combo, _h = self._left_entry(row, 149, "無")
+        self._kb_combo_entry = _h.winfo_children()[0]
         _h.grid(row=0, column=1, sticky="w")
         self._insert_button(row, self._insert_combo).grid(
             row=0, column=3, sticky="e")
@@ -2488,8 +2490,11 @@ class EditorWindow(tk.Toplevel):
             anchor="w", padx=(15, 0), pady=(0, 4))
         row = self._left_row(sec, [22, 206, 15, 63])
         self._ms_point, _h = self._left_combo(row, [], 206, readonly=False)
-        # video7 顯示抓取預設 P1：X=358 Y=230；未實際抓取/編輯前
-        # 不可插入（防插入假座標），抓取或改值後更新
+        # 證據：原版 qmacro.ini [Position] Position0X=358/Position0Y=230
+        # （qm_script.QMACRO_DEFAULTS、放大鏡截圖第 1 點一致），顯示的
+        # P1 是原版儲存點而非假佔位；按插入→即插入顯示值 MoveTo 358,230。
+        # _ms_point_preset 僅標記「仍為預設顯示、可被 ini 儲存點回填
+        # 覆寫」，不再封鎖插入（chang 2026-12-26 回報沒反應）。
         self._ms_point.set("P1：X=358 Y=230")
         self._ms_point_preset = True
         _h.grid(row=0, column=1, sticky="w")
@@ -2636,10 +2641,14 @@ class EditorWindow(tk.Toplevel):
         row = self._left_row(sec, [55, 140, 48, 63], pady=(0, 4))
         self._left_label(row, "如果點").grid(row=0, column=0, sticky="w")
         self._ctl_point, _h = self._left_combo(row, [], 140, readonly=False)
+        # 同滑鼠移到：P1 為原版 ini 儲存點（Color0=15921906=F2F2F2），
+        # 顯示什麼插入什麼，_ctl_preset 只供 ini 回填覆寫判斷、不封鎖
         self._ctl_point.set("P1：X=358 Y=230")
         self._ctl_preset = True
         _h.grid(row=0, column=1, sticky="w")
         self._ctl_point.bind("<KeyRelease>", lambda _e:
+                             setattr(self, "_ctl_preset", False))
+        self._ctl_point.bind("<<ComboboxSelected>>", lambda _e:
                              setattr(self, "_ctl_preset", False))
         self._left_label(row, "的顏色").grid(row=0, column=2, sticky="w",
                                            padx=(8, 0))
@@ -2659,6 +2668,8 @@ class EditorWindow(tk.Toplevel):
         _h.grid(row=0, column=2, sticky="w")
         self._ctl_color_var.trace_add("write",
                                       lambda *a: self._ctl_swatch_bg())
+        self._ctl_color.bind("<KeyRelease>", lambda _e:
+                             setattr(self, "_ctl_preset", False))
         self._left_label(row, "則執行").grid(row=0, column=3, sticky="w",
                                            padx=(4, 0))
         self._insert_button(row, self._insert_ifcolor).grid(
@@ -3190,10 +3201,27 @@ class EditorWindow(tk.Toplevel):
         count = self._kb_count.get().strip() or "1"
         self.insert_code('%s "%s",%s\n' % (cmd, key, count))
 
+    def _insert_prompt(self, title, message, focus_widget=None):
+        """插入參數不足時的明確可見提示（chang 要求；原版是否彈窗
+        無證據、屬推定，舊版只寫狀態列使用者看不到以為沒反應）。"""
+        self.status.configure(text=message)
+        messagebox.showinfo(title, message, parent=self)
+        if focus_widget is not None:
+            focus_widget.focus_set()
+            try:
+                focus_widget.select_range(0, "end")
+            except tk.TclError:
+                pass
+
     def _insert_combo(self):
         parts = [p.strip() for p in self._kb_combo.get().split("+") if p.strip()]
         if not parts or parts == ["無"]:
-            self.status.configure(text="請先擷取或輸入按鍵組合")
+            # DIALOG 148 熱鍵控件未設組合鍵顯示「無」：無證據顯示
+            # 原版會自動插入預設組合鍵，不創造規則，只給可見提示
+            self._insert_prompt(
+                "按鍵組合",
+                "請先輸入按鍵組合（例如 Ctrl+C），再按「插入→」。",
+                getattr(self, "_kb_combo_entry", None))
             return
         if len(parts) == 1:
             self.insert_code('KeyPress "%s",1\n' % parts[0])
@@ -3223,15 +3251,17 @@ class EditorWindow(tk.Toplevel):
         self.insert_code("%s %s\n" % (cmd, self._ms_count.get().strip() or "1"))
 
     def _insert_moveto(self):
-        if getattr(self, "_ms_point_preset", False):
-            self.status.configure(text="請先抓點或輸入坐標（顯示為預設值）")
-            return
+        # DIALOG 149 id1039 插入→（滑鼠移到坐標）：顯示值即原版
+        # ini 儲存點 P1（358,230），直接插入、不再以預設值封鎖
         text = self._ms_point.get()
         match = re.search(r"X\s*=\s*(-?\d+)\s*Y\s*=\s*(-?\d+)", text)
         if not match:
             match = re.search(r"(-?\d+)\s*[,，]\s*(-?\d+)", text)
         if not match:
-            self.status.configure(text="請先抓點或輸入坐標（格式：P1：X=0 Y=0）")
+            self._insert_prompt(
+                "滑鼠移到",
+                "請先抓點或輸入坐標（格式：P1：X=0 Y=0），"
+                "再按「插入→」。", self._ms_point)
             return
         self.insert_code("MoveTo %s,%s\n" % (match.group(1), match.group(2)))
 
@@ -3294,23 +3324,27 @@ class EditorWindow(tk.Toplevel):
             self._ctl_swatch.configure(bg="#" + color)  # 影片色塊照所選顏色
 
     def _insert_ifcolor(self):
-        if getattr(self, "_ctl_preset", False):
-            self.status.configure(text="請先抓點抓色（顯示為預設值）")
-            return
+        # DIALOG 151 id1085 插入→（如果點…的顏色則執行）：顯示值
+        # 即原版 ini 儲存點 P1（358,230 / F2F2F2），直接插入
         point = re.search(r"X\s*=\s*(-?\d+)\s*Y\s*=\s*(-?\d+)",
                           self._ctl_point.get())
         if not point:
             point = re.search(r"(-?\d+)\s*[,，]\s*(-?\d+)",
                               self._ctl_point.get())
         if not point:
-            self.status.configure(
-                text="請先抓點或輸入坐標（格式：P1：X=0 Y=0）")
+            self._insert_prompt(
+                "如果點",
+                "請先抓點或輸入坐標（格式：P1：X=0 Y=0），"
+                "再按「插入→」。", self._ctl_point)
             return
         x, y = point.group(1), point.group(2)
         color = re.sub(r"^[^:：]*[:：]", "",
                        self._ctl_color_var.get()).strip()
         if not color:
-            self.status.configure(text="請先抓色或輸入顏色（BGR 十六進位）")
+            self._insert_prompt(
+                "如果點",
+                "請先抓色或輸入顏色（BGR 十六進位），"
+                "再按「插入→」。", self._ctl_color)
             return
         self.insert_code(
             'IfColor %s,%s,"%s",%d Then\n    \nEnd If\n'
@@ -3633,11 +3667,25 @@ class EditorWindow(tk.Toplevel):
             self.insert_code(text + "\n")  # command.xml 模板原文不轉字
 
     def insert_code(self, text):
+        # 焦點在檔尾且末行無換行時先補換行，插入語句自成一行、
+        # 不黏在末行後（行間焦點在最後一行之後的語意，推定）
+        if self.code.index("insert") == self.code.index("end-1c") \
+                and self.get_code() and not self.get_code().endswith("\n"):
+            text = "\n" + text
         self.code.insert("insert", text)
         self._modified = True
         self._refresh_gutter()
         self._schedule_highlight()
-        self._schedule_normal()
+        # 插入是離散點擊、非打字：立即刷新普通檢視。舊版走
+        # _schedule_normal 400ms debounce，實測點擊到出現約
+        # 415-425ms（chang 回報插入有點延遲）；打字路徑
+        # _on_modified 的 debounce 保留不變。
+        self._refresh_normal()
+        # 焦點已隨游標下移到插入內容之後；捲到焦點行確保可見
+        total = len(self.get_code().splitlines())
+        if total:
+            self.normal.see("%d.0" % min(self._insert_focus_line(), total))
+            self.after_idle(self._draw_insert_focus)
         self.status.configure(text="已插入：%s" % text.strip().splitlines()[0])
 
     # ------------------------------------------------------------ 附件頁
@@ -4502,6 +4550,10 @@ class EditorWindow(tk.Toplevel):
             150, self._hide_completion))
         # Step6：原始檔案右鍵 MENU 214、跳轉到行 Ctrl+G（DIALOG 573）
         self.code.bind("<Button-3>", self._raw_context_menu)
+        self.code.bind("<Control-a>", lambda _e: (self._select_all(),
+                                                  "break")[1])
+        self.code.bind("<Control-A>", lambda _e: (self._select_all(),
+                                                  "break")[1])
         self.code.bind("<Control-g>", self._goto_line_event)
         self.code.bind("<Control-G>", self._goto_line_event)
         # Ctrl+滑鼠左鍵跳轉 GOTO/CALL 目標（STRING 61892 小技巧）
@@ -4529,7 +4581,9 @@ class EditorWindow(tk.Toplevel):
                               state="disabled",
                               yscrollcommand=lambda f, l: (
                                   yscroll.set(f, l),
-                                  self.normal_gutter.yview_moveto(f)))
+                                  self.normal_gutter.yview_moveto(f),
+                                  self.after_idle(
+                                      self._draw_insert_focus)))
         _nx = self._thin_scrollbar(parent, orient="horizontal",
                                    command=self.normal.xview)
         self.normal.configure(xscrollcommand=_nx.set)  # Step15B 橫捲軸
@@ -4545,6 +4599,19 @@ class EditorWindow(tk.Toplevel):
             self.normal.tag_configure(_tag, foreground="#2ea3e0")
         self.normal.tag_configure("comment", foreground="#008000")
         self.normal.tag_configure("break_line", background="#ffd6d6")
+        # 插入焦點（證據 ui_ref/editor_focus_line_chang.png 量測：
+        # 行間 1px 深灰線 #4d4d4d 橫貫、左側小三角「>」置中於
+        # 線、焦點下一行淺灰底 #e6e6e6；STRING 32965「當前插入
+        # 位置」）。舊版點選行只設游標、普通檢視無任何指示，
+        # 使用者看不到插入會落在哪。
+        self.normal.tag_configure("insert_focus", background="#e6e6e6")
+        self._focus_rule = tk.Frame(self.normal, bg="#4d4d4d", height=1)
+        self._focus_chevron = tk.Label(
+            self.normal, text=">", font=(FONT_SMALL[0], 10, "bold"),
+            bg="white", fg="#404040", padx=0, pady=0)
+        self.normal.bind("<Configure>",
+                         lambda _e: self.after_idle(
+                             self._draw_insert_focus), add="+")
         self.normal_gutter.tag_configure(
             "bp", foreground="#d40000",
             font=(CODE_FONT[0], CODE_FONT[1], "bold"))
@@ -4562,6 +4629,19 @@ class EditorWindow(tk.Toplevel):
         self.normal.bind("<Control-g>", self._goto_line_event)
         self.normal.bind("<Control-G>", self._goto_line_event)
         self.normal.bind("<Control-Button-1>", self._ctrl_click_jump)
+        # 原版普通檢視無全選/框選、只有單行焦點（MENU 158 無
+        # 「選擇所有」，對照原始檔案 MENU 214 有；焦點截圖只有
+        # 單行灰底）。Tk Text 預設拖曳/Ctrl+A/Shift+方向會框選，
+        # 全部攔下；點選行間設焦點（ButtonRelease-1）與雙擊編輯
+        # 不受影響。Del 刪焦點行。
+        for _seq in ("<Button-1>", "<B1-Motion>", "<Shift-Button-1>",
+                     "<Control-a>", "<Control-A>",
+                     "<Shift-Left>", "<Shift-Right>", "<Shift-Up>",
+                     "<Shift-Down>", "<Shift-Home>", "<Shift-End>",
+                     "<Shift-Prior>", "<Shift-Next>"):
+            self.normal.bind(_seq, lambda _e: "break")
+            self.normal_gutter.bind(_seq, lambda _e: "break", add="+")
+        self.normal.bind("<Delete>", self._normal_delete_key)
         self._bind_wheel(self.normal, lambda u: (
             self.normal.yview_scroll(u, "units"),
             self.normal_gutter.yview_scroll(u, "units")))
@@ -4601,7 +4681,12 @@ class EditorWindow(tk.Toplevel):
         return self._category_icon_cache[category]
 
     def _refresh_normal(self):
-        self._normal_job = None
+        if self._normal_job:
+            try:
+                self.after_cancel(self._normal_job)
+            except tk.TclError:
+                pass
+            self._normal_job = None
         lines = self.get_code().splitlines()
         self.normal.configure(state="normal")
         self.normal.delete("1.0", "end")
@@ -4619,16 +4704,83 @@ class EditorWindow(tk.Toplevel):
         if self._break_line:
             self.normal.tag_add("break_line", "%d.0" % self._break_line,
                                 "%d.end" % self._break_line)
+        # 插入焦點灰底行（焦點在最後一行之後時無灰底、只有標記線）
+        self.normal.tag_remove("insert_focus", "1.0", "end")
+        focus = self._insert_focus_line()
+        if 1 <= focus <= len(lines):
+            # 含換行字元使灰底延伸整行寬（原版截圖灰底橫貫）
+            self.normal.tag_add(
+                "insert_focus", "%d.0" % focus,
+                "%d.0" % (focus + 1) if focus < len(lines) else "end")
+            self.normal.tag_raise("sel")
+            self.normal.tag_raise("break_line")
+        self.after_idle(self._draw_insert_focus)
+
+    def _insert_focus_line(self):
+        """插入焦點行號：插入出現在此行之前（1..行數+1）。
+
+        以原始碼 insert 游標行號為準；插入後游標自然下移到
+        插入內容之後，焦點隨之下移、連續插入依序排列。"""
+        return int(self.code.index("insert").split(".")[0])
+
+    def set_insert_focus(self, line):
+        """設定插入焦點到第 line 行之前（line=行數+1 為檔尾）。"""
+        total = len(self.get_code().splitlines())
+        line = max(1, min(line, total + 1))
+        self.code.mark_set("insert", "%d.0" % line)
+        self._refresh_normal()
+        if line <= total:
+            self.status.configure(text="插入位置：第 %d 行之前" % line)
+        else:
+            self.status.configure(text="插入位置：最後一行之後")
+        return line
+
+    def _draw_insert_focus(self):
+        """畫焦點標記：行頂橫線＋左上「>」（原版截圖樣式）。"""
+        rule = getattr(self, "_focus_rule", None)
+        chevron = getattr(self, "_focus_chevron", None)
+        if rule is None or not rule.winfo_exists():
+            return
+        if self._view_mode != "normal" or not self.normal.winfo_ismapped():
+            rule.place_forget()
+            chevron.place_forget()
+            return
+        total = len(self.get_code().splitlines())
+        focus = max(1, min(self._insert_focus_line(), total + 1))
+        bbox = None
+        if focus <= max(total, 1):
+            bbox = self.normal.bbox("%d.0" % focus)
+            y_top = bbox[1] - 3 if bbox else None  # spacing1=3
+        elif total >= 1:
+            bbox = self.normal.bbox("%d.0" % total)
+            y_top = bbox[1] + bbox[3] + 3 if bbox else None
+        else:
+            y_top = 3
+        if y_top is None or y_top < 0 or \
+                y_top > self.normal.winfo_height():
+            rule.place_forget()
+            chevron.place_forget()
+            return
+        rule.place(x=8, y=y_top, relwidth=1.0, height=1)
+        chevron.place(x=0, y=max(0, y_top - 7))
+        rule.lift()
+        chevron.lift()
 
     def _normal_line(self, event):
         index = self.normal.index("@%d,%d" % (event.x, event.y))
         return int(index.split(".")[0])
 
     def _normal_click(self, event):
+        # 點選行間設定插入焦點：點行上半→焦點在該行之前，
+        # 下半→焦點在下一行之前（行與行之間的插入點指示）
         line = self._normal_line(event)
-        self.code.mark_set("insert", "%d.0" % line)
-        self.status.configure(text="第 %d 行" % line)
-        self._show_help_for_line(line)
+        bbox = self.normal.bbox("%d.0" % line)
+        if bbox and event.y > bbox[1] + bbox[3] / 2:
+            line += 1
+        focus = self.set_insert_focus(line)
+        total = len(self.get_code().splitlines())
+        if total:
+            self._show_help_for_line(min(focus, total))
 
     def _normal_double_click(self, event):
         line = self._normal_line(event)
@@ -4757,7 +4909,9 @@ class EditorWindow(tk.Toplevel):
         self.code.see("%d.0" % max(1, line))
         self._refresh_gutter()
         self._highlight()
-        self._schedule_normal()
+        # 行操作（刪除/移動/註釋等離散點擊）立即同步普通檢視，
+        # 不走打字用的 400ms debounce（同 insert_code）
+        self._refresh_normal()
         self.status.configure(text=message)
 
     def move_line(self, delta):
@@ -4773,11 +4927,26 @@ class EditorWindow(tk.Toplevel):
                               (line, "上" if delta < 0 else "下"))
         return True
 
-    def delete_line(self):
-        line = self._current_line_no()
+    def delete_line(self, line=None):
+        """刪除焦點行（單行）。
+
+        證據：MENU 158/139 id32774 語句刪除、STRING 32774
+        「刪除當前選中的語句」、STRING 62148 工具列「刪除當前
+        語句」；普通檢視右鍵 MENU 158 無「選擇所有」（原始檔案
+        MENU 214 id57642 才有），原版普通檢視無全選/框選、只有
+        單行焦點（editor_focus_line_chang.png），刪除只刪焦點行。
+        line 給定（右鍵選單點擊行）時刪該行，否則刪焦點行。
+        """
+        line = line or self._current_line_no()
         self.code.delete("%d.0" % line, "%d.0" % (line + 1))
+        self.normal.tag_remove("sel", "1.0", "end")
         self._after_line_edit(line, "已刪除第 %d 行" % line)
         return True
+
+    def _normal_delete_key(self, _event=None):
+        # Del 刪焦點行（原版 Del 行為無直接證據，推定同語句刪除）
+        self.delete_line()
+        return "break"
 
     def duplicate_line(self):
         line = self._current_line_no()
@@ -7127,7 +7296,9 @@ class EditorWindow(tk.Toplevel):
         menu = tk.Menu(self, tearoff=0)
         menu.add_command(label="語句下移", command=lambda: self.move_line(1))
         menu.add_command(label="語句上移", command=lambda: self.move_line(-1))
-        menu.add_command(label="語句刪除", command=self.delete_line)
+        # 語句刪除只刪點擊/焦點單行（原版無框選多刪）
+        menu.add_command(label="語句刪除",
+                         command=lambda: self.delete_line(line))
         menu.add_separator()
         if with_breakpoint:      # MENU 139
             menu.add_command(label="設置中斷點",
@@ -7218,7 +7389,7 @@ class EditorWindow(tk.Toplevel):
     def _cut_line(self, line):
         self._copy_line(line)
         self.code.mark_set("insert", "%d.0" % line)
-        self.delete_line()
+        self.delete_line(line)
 
     def _paste_line(self, line):
         try:
@@ -7663,7 +7834,7 @@ class EditorWindow(tk.Toplevel):
         return "break"
 
     def _apply_picker_points(self, points, current=None):
-        """抓抓儲存點回填基本命令欄位，解除預設值插入封鎖。
+        """抓抓儲存點回填基本命令欄位（顯示值可直接插入）。
 
         points=[(序號,x,y,bgr)] 填入滑鼠移到/如果點/顏色下拉；
         current=(序號,x,y,bgr) 為剛抓到的點，直接設為欄位值，
@@ -7685,7 +7856,7 @@ class EditorWindow(tk.Toplevel):
             "P%d：%s" % (i, b) for i, _x, _y, b in points])
         chosen = current
         if chosen is None and getattr(self, "_ms_point_preset", False):
-            chosen = points[0]   # ini 既有儲存點：選 P1 並解除封鎖
+            chosen = points[0]   # ini 既有儲存點：選 P1 回填顯示
         if chosen is None:
             return
         index, x, y, bgr = chosen
