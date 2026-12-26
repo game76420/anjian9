@@ -495,13 +495,21 @@ def show_about(parent):
     ttk.Label(win, text="版本：%s" % ABOUT["version"]).place(x=124, y=50)
     ttk.Label(win, text=ABOUT["copyright"]).place(x=6, y=76)
     ttk.Label(win, text=ABOUT["site_label"]).place(x=6, y=92)
-    ttk.Label(win, text=ABOUT["site"],
-              foreground="#0645ad").place(x=96, y=92)
+    # Step16B：DIALOG 100 id=1260/1261 網址靜態文字，藍字連結
+    # 可點開站為推定（原版是否可點無證據）；Esc/Enter=確定、焦點確定
+    import webbrowser
+    for _y, _site in ((92, ABOUT["site"]), (108, ABOUT["company_site"])):
+        _link = ttk.Label(win, text=_site, foreground="#0645ad",
+                          cursor="hand2")
+        _link.place(x=96, y=_y)
+        _link.bind("<Button-1>",
+                   lambda _e, s=_site: webbrowser.open("http://" + s))
     ttk.Label(win, text=ABOUT["company_label"]).place(x=6, y=108)
-    ttk.Label(win, text=ABOUT["company_site"],
-              foreground="#0645ad").place(x=96, y=108)
-    ttk.Button(win, text="確定", width=12,
-               command=win.destroy).place(x=238, y=140)  # DIALOG 100 確定 135,79 DLU 換算
+    ok_btn = ttk.Button(win, text="確定", width=12,
+                        command=win.destroy)
+    ok_btn.place(x=238, y=140)  # DIALOG 100 確定 135,79 DLU 換算
+    dialog_keys(win, [ok_btn], focus=ok_btn, on_escape=win.destroy,
+                on_return=win.destroy)
     win.grab_set()
     return win
 
@@ -567,10 +575,17 @@ def show_whatsnew(parent):
         qm_icons.set_window_icon(win, "app")
     except Exception:
         pass
-    text = tk.Text(win, width=56, height=14, wrap="word")
+    win.minsize(420, 320)  # Step16B：小視窗不裁勾選/確定鈕
+    _frame = ttk.Frame(win)
+    _frame.pack(fill="both", expand=True, padx=8, pady=8)
+    text = tk.Text(_frame, width=56, height=14, wrap="word")
     text.insert("1.0", WHATSNEW)
     text.configure(state="disabled")
-    text.pack(padx=8, pady=8)
+    _scroll = ttk.Scrollbar(_frame, orient="vertical",
+                            command=text.yview)
+    text.configure(yscrollcommand=_scroll.set)
+    _scroll.pack(side="right", fill="y")
+    text.pack(side="left", fill="both", expand=True)
     auto = tk.BooleanVar(value=str(_read_qmacro_value(
         "Upgrade", "AutoCheck", "1")).strip() not in ("0", "False", "false"))
 
@@ -578,10 +593,17 @@ def show_whatsnew(parent):
         _write_qmacro_value("Upgrade", "AutoCheck",
                             "1" if auto.get() else "0")
 
-    ttk.Checkbutton(win, text="啟動時自動檢查升級", variable=auto,
-                    command=_save_auto).pack(anchor="w", padx=8)
-    ttk.Button(win, text="確定", width=12,
-               command=win.destroy).pack(pady=(4, 8))
+    auto_check = ttk.Checkbutton(
+        win, text="啟動時自動檢查升級", variable=auto,
+        command=_save_auto)  # DIALOG 1003 id=1305
+    auto_check.pack(anchor="w", padx=8)
+    ok_btn = ttk.Button(win, text="確定", width=12,
+                        command=win.destroy)
+    ok_btn.pack(pady=(4, 8))
+    # Step16B：tab 序照 DIALOG 1003（勾選在上、確定在下），
+    # Esc/Enter 關閉、焦點確定
+    dialog_keys(win, [auto_check, ok_btn], focus=ok_btn,
+                on_escape=win.destroy, on_return=win.destroy)
     win.grab_set()
     return win
 
@@ -875,10 +897,12 @@ def show_beginner_help(parent):
     urls = (BEGINNER_HELP["urls"]["my_macro"],
             BEGINNER_HELP["urls"]["video_manual"],
             BEGINNER_HELP["urls"]["bbs"])
+    _order = []
     for topic, url in zip(BEGINNER_HELP["topics"], urls):
-        ttk.Button(win, text=topic, width=32,
-                   command=lambda u=url: webbrowser.open(u)).pack(
-                       padx=16, pady=6)
+        _btn = ttk.Button(win, text=topic, width=32,
+                          command=lambda u=url: webbrowser.open(u))
+        _btn.pack(padx=16, pady=6)
+        _order.append(_btn)
     defaults = beginner_help_defaults()
     labels = {"HelpShowState": "啟動時顯示新手幫助（推定）",
               "NewShowState": "顯示新功能提示（推定）"}
@@ -892,8 +916,10 @@ def show_beginner_help(parent):
             _write_qmacro_value(BEGINNER_HELP["ini_section"], k,
                                 "1" if v.get() else "0")
 
-        ttk.Checkbutton(win, text=labels[key], variable=var,
-                        command=_save).pack(anchor="w", padx=16)
+        _check = ttk.Checkbutton(win, text=labels[key], variable=var,
+                                 command=_save)
+        _check.pack(anchor="w", padx=16)
+        _order.append(_check)
     # STRING 62005 官方網站連結（原版 Help.exe 內嵌網頁，降級開瀏覽器）
     site = tk.Label(win, text=STRING_MESSAGES[62005], fg="#0645ad",
                     cursor="hand2")
@@ -902,7 +928,9 @@ def show_beginner_help(parent):
         "http://www.anjian.com"))
     ok_btn = ttk.Button(win, text="確定", width=12, command=win.destroy)
     ok_btn.pack(pady=(8, 12))
-    win.bind("<Escape>", lambda _e: win.destroy())
+    # Step16B：tab 序主題→勾選→確定、Esc/Enter 關閉、焦點確定
+    dialog_keys(win, _order + [ok_btn], focus=ok_btn,
+                on_escape=win.destroy, on_return=win.destroy)
     # Help.exe UTF-16 含 CQMacroMainFrameLastPos/Left：推定新手幫助
     # 依主視窗上次位置定位；無記錄時置於父視窗右下偏移。
     try:
@@ -960,15 +988,20 @@ def show_wqm_info(parent):
     text.pack(padx=16, pady=8)
     bar = ttk.Frame(win)
     bar.pack(pady=(0, 12))
+    buttons = []
     for label, url in (("WQM首頁", WQM["urls"]["index"]),
                        ("WQM幫助", WQM["urls"]["help"]),
                        ("獲取腳本", WQM["urls"]["get_script"])):
-        ttk.Button(bar, text=label,
-                   command=lambda u=url: webbrowser.open(u)).pack(
-            side="left", padx=4)
-    ttk.Button(bar, text="確定", width=12,
-               command=win.destroy).pack(side="left", padx=4)
-    win.bind("<Escape>", lambda _e: win.destroy())
+        btn = ttk.Button(bar, text=label,
+                         command=lambda u=url: webbrowser.open(u))
+        btn.pack(side="left", padx=4)
+        buttons.append(btn)
+    ok_btn = ttk.Button(bar, text="確定", width=12,
+                        command=win.destroy)
+    ok_btn.pack(side="left", padx=4)
+    # Step16B：tab 序照按鈕視覺序、Esc/Enter 關閉、焦點確定
+    dialog_keys(win, buttons + [ok_btn], focus=ok_btn,
+                on_escape=win.destroy, on_return=win.destroy)
     win.grab_set()
     return win
 
@@ -1148,6 +1181,33 @@ STRING_MESSAGES = {
     62325: ("自動縮進支援縮進時去除空行的功能，你是否需要在縮進時去除空行？\n"
             "注意：本提示只顯示一次，亦可在【設置】->【腳本格式】中設置。"),
     62327: "已有同名附件檔存在，是否覆蓋？",
+    # Step16B：前五輪未接線 STRING（原文照 main_dialogs.txt）
+    32765: "查找...",
+    32766: "查找並替換...",
+    61908: "目前執行到第%d條語句",
+    61909: "腳本已經停止執行",
+    62030: "#1001：沒有選擇腳本檔案！",
+    62038: "恭喜您，小精靈製作成功！\n%s\n是否打開生成小精靈所在的資料夾？",
+    62049: "已暫停到第%d行的中斷點上",
+    62142: "#1024：你所保存的路徑不在按鍵精靈的QMScript目錄下，請確認路徑！",
+    62159: "您的腳本存在錯誤，無法正常運行。\n\n您需要現在就打開腳本編輯器查看錯誤嗎？",
+    62160: "出現問題，加密不成功。",
+    62161: "加密已成功完成。",
+    62162: ("腳本 \"%s\" 存在錯誤，不能加入小精靈。\n"
+            "您 <確定> 要忽略這個腳本，繼續用其他腳本製作小精靈？\n"
+            "還是 <取消> 製作小精靈並查看錯誤情況？"),
+    62221: "已有同名命令庫檔存在,是否覆蓋?",
+    62222: "刪除所選中命令庫,您確認嗎?",
+    62302: "請選擇.OCX文件！",
+    62305: ("點擊確定將直接設置界面，是否繼續？ \n"
+            "或者您可以通過腳本屬性->其他->設置界面來進行設置。"),
+    62314: "控件命名不合法或者存在重名，請重新命名。",
+    62323: ("#1017：導出命令庫出錯！您可以在按鍵精靈QMScript目錄下的"
+            "Lib目錄中直接複製.qml檔進行導出。"),
+    62324: "導出命令庫成功！命令庫名是%s\n點擊[確定]會打開導出命令庫所在的資料夾。",
+    61936: "點擊這裡瀏覽按鍵精靈腳本網\n可以直接從網站下載腳本",
+    62028: "免費按鍵精靈腳本",
+    33020: "按鍵精靈學習資料\n學習中心",
 }
 
 # STRING 檔案篩選原文（MFC 格式，顯示名|*.ext|...||）
@@ -1185,6 +1245,70 @@ SENTENCE_COLOR_CATEGORIES = (
 
 # MENU 570（小精靈腳本清單右鍵，推定歸屬）：查看腳本/粘帖/全選
 PACKAGE_LIST_MENU = ("查看腳本", "粘帖", "全選")
+
+# Step16B：主視窗腳本屬性面板欄位說明（STRING 61991/61992/61994/
+# 61997/62007/62024/62040/62084 原文；原版截圖右下灰框為說明區，
+# 欄位對映依標籤同名推定）。鍵為主視窗 _prop_state 欄位名。
+PROP_DESCRIPTIONS = {
+    "begin": "定義腳本的啟動熱鍵。當按下這個熱鍵的時候，按鍵精靈將會啟動這個腳本",      # 61991
+    "pause": "定義腳本的暫停/繼續熱鍵。在腳本運行的時候按下這個熱鍵，可以暫停腳本的運行。再次按下，可以繼續暫停的腳本",  # 61992
+    "stop": "定義當前腳本的中止熱鍵。當按下這個腳本的時候，如果這個腳本正在運行，則運行會中止",  # 62007（原文「按下這個腳本」照錄）
+    "all_stop": "定義所有腳本的中止熱鍵。當按下這個熱鍵的時候，所有正在運行的腳本都會中止",  # 61994
+    "run_once": "選中此項，在一個腳本還沒有運行結束之前，將暫時禁止這個腳本再次啟動",  # 61997
+    "repeat_type": "可以指定腳本反復執行、執行一定的次數或者執行一定的時間",  # 62024
+    "repeat_num": "可以指定腳本反復執行、執行一定的次數或者執行一定的時間",  # 62024
+    "auto": "選中此項，腳本在載入後會自動運行，不需要按啟動熱鍵",  # 62040
+    "uservar": ("腳本在運行之前出現的界面，由腳本使用者操作並配置腳本運行參數。"
+                "可以用按鍵精靈製作界面，也可以按照範本用VB製作ActiveX控件作為界面"),  # 62084
+}
+
+# Step16B：設計器工具列提示（STRING 33021-33035/33067/33068 原文，
+# 格式「短提示\n狀態列說明」）。第一組置中鈕對映 33068 居中對齊/
+# 33067 中間對齊、第二組對映 33028 水準居中/33029 垂直居中，
+# 依 STRING 編號群組與工具列順序推定。
+DESIGNER_ALIGN_TIPS = {
+    "left": "左對齊\n所有選中的控件左對齊",          # 33021
+    "right": "右對齊\n所有選中的控件右對齊",          # 33022
+    "top": "頂端對齊\n所有選中的控件頂端對齊",        # 33023
+    "bottom": "底部對齊\n所有選中的控件底部對齊",      # 33024
+    "eqw": "同樣寬度\n所有選中的控件設為同樣的寬度",   # 33025
+    "eqh": "同樣高度\n所有選中的控件設為同樣的高度",   # 33026
+    "eqboth": "同樣寬度和高度\n所有選中的控件設為同樣的寬度和高度",  # 33027
+    "hcenter2": "水準居中\n所有選中的控件水準居中放置",  # 33028
+    "vcenter2": "垂直居中\n所有選中的控件垂直居中放置",  # 33029
+    "hspace": "水準等距放置\n水準等間距放置所有選中的控件",  # 33030
+    "vspace": "垂直等距放置\n垂直等間距放置所有選中的控件",  # 33031
+    "preview": "預覽\n預覽",                          # 33032
+    "setup": "將當前正在編輯的界面設為腳本的設置界面\n將當前正在編輯的界面設為腳本的設置界面",  # 33033
+    "delete": "刪除\n刪除選中的控件（Delete鍵）",      # 33035
+    "vcenter": "中間對齊\n所有選中的控件垂直居中對齊",  # 33067
+    "hcenter": "居中對齊\n所有選中的控件水準居中對齊",  # 33068
+}
+
+
+def dialog_keys(win, widgets=(), focus=None, on_escape=None,
+                on_return=None):
+    """對話框鍵盤接線（Step16B）：tab 順序照 widgets（DIALOG 模板
+    控件順序）、Esc 取消、Enter 預設鈕、初始焦點 focus。
+
+    與主視窗/編輯器 _dialog_keys 同語意，供 qm_help/qm_tools/
+    qm_designer 對話框共用；widgets 內 None 自動略過。"""
+    order = [w for w in widgets if w is not None]
+    for index, widget in enumerate(order):
+        def _tab(_event, i=index, step=1):
+            order[(i + step) % len(order)].focus_set()
+            return "break"
+        widget.bind("<Tab>", lambda e, i=index: _tab(e, i, 1))
+        widget.bind("<Shift-Tab>", lambda e, i=index: _tab(e, i, -1))
+        widget.bind("<ISO_Left_Tab>", lambda e, i=index: _tab(e, i, -1))
+    if on_escape is not None:
+        win.bind("<Escape>", lambda _e: (on_escape(), "break")[1])
+    if on_return is not None:
+        win.bind("<Return>", lambda _e: (on_return(), "break")[1])
+    target = focus if focus is not None else (order[0] if order else None)
+    if target is not None:
+        win.after_idle(target.focus_set)
+    return win
 # Recorder.exe DIALOG 100 / STRING 101（簡體原文，顯示轉繁體）
 RECORDER_ABOUT = {
     "menu": "關於 Recorder(&A)...",
@@ -1237,9 +1361,13 @@ def show_update_reminder(parent, on_confirm=None):
             on_confirm()
     ok_btn = ttk.Button(bar, text="確 定", width=12, command=_ok)
     ok_btn.pack(side="left", padx=4)
-    ttk.Button(bar, text="取消", width=12,
-               command=win.destroy).pack(side="left", padx=4)
-    win.bind("<Escape>", lambda _e: win.destroy())
-    lst.focus_set()
+    cancel_btn = ttk.Button(bar, text="取消", width=12,
+                            command=win.destroy)
+    cancel_btn.pack(side="left", padx=4)
+    # Step16B：tab 序清單→確 定→取消（DIALOG 1000 控件序）、
+    # Enter/清單雙擊=確 定（雙擊為推定）、Esc=取消、焦點清單
+    lst.bind("<Double-1>", lambda _e: _ok())
+    dialog_keys(win, [lst, ok_btn, cancel_btn], focus=lst,
+                on_escape=win.destroy, on_return=_ok)
     win.grab_set()
     return win

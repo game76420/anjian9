@@ -117,6 +117,10 @@ def parse_key(value):
     if isinstance(value, (int, float)):
         return int(value)
     s = str(value).strip()
+    if len(s) == 1 and s.isdigit():
+        # Step16C：KeyPress "1" 指數字鍵 1（VK 49），原回傳 1
+        # （滑鼠左鍵碼）；多位數字字串仍作虛擬碼（如 "65"）。
+        return 48 + int(s)
     if s.lstrip("-").isdigit():
         return int(s)
     key = s.upper().replace(" ", "")
@@ -529,6 +533,157 @@ def _desc_from_tail(tail):
     return m.group(1).replace('""', '"') if m else ""
 
 
+def _uservar_expr_value(text):
+    """UserVar 預設運算式求值（數字/字串/布林 + - * / & 括號）。
+
+    Step16C：原 parse_uservars 只取第一個字面值，UserVar n=1+2
+    預設變 1、s="a" & "b" 變 "a"（引擎預先以此播種 globals，
+    蓋掉 _parse_uservar 的完整運算式）。無法求值回傳原文。"""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    tokens = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in " \t":
+            i += 1
+        elif ch == '"':
+            j = i + 1
+            buf = []
+            while j < len(text):
+                if text[j] == '"':
+                    if j + 1 < len(text) and text[j + 1] == '"':
+                        buf.append('"')
+                        j += 2
+                        continue
+                    break
+                buf.append(text[j])
+                j += 1
+            if j >= len(text):
+                return text
+            tokens.append("".join(buf))
+            i = j + 1
+        elif ch.isdigit() or (ch == "." and i + 1 < len(text)
+                              and text[i + 1].isdigit()):
+            m = re.match(r"\d+(?:\.\d*)?|\.\d+", text[i:])
+            num = m.group(0)
+            tokens.append(float(num) if "." in num else int(num))
+            i += len(num)
+        elif ch in "+-*/&()":
+            tokens.append(ch)
+            i += 1
+        elif text[i:i + 4].lower() == "true" and \
+                not (i + 4 < len(text) and text[i + 4].isalnum()):
+            tokens.append(True)
+            i += 4
+        elif text[i:i + 5].lower() == "false" and \
+                not (i + 5 < len(text) and text[i + 5].isalnum()):
+            tokens.append(False)
+            i += 5
+        else:
+            return _literal_value(text)
+    pos = [0]
+
+    def peek():
+        return tokens[pos[0]] if pos[0] < len(tokens) else None
+
+    def take():
+        tok = peek()
+        pos[0] += 1
+        return tok
+
+    def parse_concat():
+        value = parse_add()
+        while peek() == "&":
+            take()
+            rhs = parse_add()
+            value = _literal_str(value) + _literal_str(rhs)
+        return value
+
+    def parse_add():
+        value = parse_mul()
+        while peek() in ("+", "-"):
+            op = take()
+            rhs = parse_mul()
+            if isinstance(value, str) and isinstance(rhs, str) and op == "+":
+                value = value + rhs
+            else:
+                value = value + rhs if op == "+" else value - rhs
+        return value
+
+    def parse_mul():
+        value = parse_atom()
+        while peek() in ("*", "/"):
+            op = take()
+            rhs = parse_atom()
+            value = value * rhs if op == "*" else value / rhs
+        return value
+
+    def parse_atom():
+        tok = take()
+        if tok == "(":
+            value = parse_concat()
+            if take() != ")":
+                raise ValueError("paren")
+            return value
+        if tok == "-":
+            return -parse_atom()
+        if tok == "+":
+            return parse_atom()
+        if isinstance(tok, (int, float, str, bool)):
+            return tok
+        raise ValueError("atom")
+
+    try:
+        value = parse_concat()
+        if pos[0] != len(tokens):
+            return _literal_value(text)
+        return value
+    except Exception:
+        return _literal_value(text)
+
+
+def _literal_str(value):
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    return str(value)
+
+
+def _split_uservar_statements(line):
+    """一行多句（冒號分隔）切出各 UserVar 句（引號/大括號內冒號不切）。"""
+    parts, buf, in_str, depth = [], [], False, 0
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_str:
+            buf.append(ch)
+            if ch == '"':
+                if i + 1 < len(line) and line[i + 1] == '"':
+                    buf.append('"')
+                    i += 1
+                else:
+                    in_str = False
+        elif ch == '"':
+            in_str = True
+            buf.append(ch)
+        elif ch == "{":
+            depth += 1
+            buf.append(ch)
+        elif ch == "}":
+            depth -= 1
+            buf.append(ch)
+        elif ch == ":" and depth == 0 and \
+                re.match(r"(?i)\s*UserVar\s", line[i + 1:]):
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    parts.append("".join(buf).strip())
+    return [p for p in parts if p]
+
+
 def parse_uservars(code):
     """掃描腳本中的 UserVar 宣告。
 
@@ -541,7 +696,7 @@ def parse_uservars(code):
     if not code:
         return result
     for raw in code.replace("\r\n", "\n").split("\n"):
-        line = raw.strip()
+      for line in _split_uservar_statements(raw.strip()):
         m = re.match(r"(?i)UserVar\s+([^\s=]+)\s*=\s*(.*)$", line)
         if not m:
             continue
@@ -609,14 +764,16 @@ def parse_uservars(code):
                 default = options[idx][1]
             desc = _desc_from_tail(im.group(2) if im else tail)
         else:
-            # 值（字串或數字）+ 可選的 "說明"
-            vm = re.match(r'^("(?:[^"]|"")*"|-?[\d.]+|True|False)\s*(.*)$',
-                          rest, re.I)
-            if vm:
-                default = _literal_value(vm.group(1))
+            # 值/運算式 + 可選的 "說明"：說明為尾端最後一個字串字面值，
+            # 前面全部作預設運算式（Step16C，見 _uservar_expr_value）。
+            vm = re.match(r'^(.*?)\s+("(?:[^"]|"")*")\s*(?://.*)?$',
+                          rest)
+            if vm and vm.group(1).strip():
+                default = _uservar_expr_value(vm.group(1))
                 desc = _desc_from_tail(vm.group(2))
             else:
-                default = _literal_value(rest)
+                default = _uservar_expr_value(
+                    re.sub(r"\s*//.*$", "", rest))
         result.append({"name": name, "default": default, "desc": desc,
                        "kind": kind, "options": options})
     return result

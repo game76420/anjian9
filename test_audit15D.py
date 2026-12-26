@@ -190,8 +190,8 @@ expect("B24 Join省略分隔符為空格", 'TracePrint Join(Array("a", "b"))',
        ["a b"])
 expect("B25 Replace start越界回空字串",
        'TracePrint "[" & Replace("abc", "a", "x", 10) & "]"', ["[]"])
-expect_err("B26 Option Compare Text不支援（VBA專有）",
-           "Option Compare Text", "語法錯誤")
+expect("B26 Option Compare Text支援（Step16C）",
+       'Option Compare Text\nTracePrint "a"="A"', ["True"])
 expect_err("B27 Val未定義（VBA專有、無證據）", 'TracePrint Val("12a")',
            "未定義")
 

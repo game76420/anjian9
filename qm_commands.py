@@ -949,10 +949,16 @@ BUILTIN_LIB_FUNCTIONS = (
         ('Sub', '鍵盤按鍵組', ('鍵碼組', '模擬方式', '毫秒延時')),
         ('Sub', 'KeyList', ('鍵碼組', '模擬方式', '毫秒延時')),
     )),
+    # Step16C：專案 lib/常用函數.qml（兩點距離/等待顏色）原不在
+    # 命令庫插入清單，編輯器我的命令庫看不到、無法雙擊插入。
+    ('常用函數', '常用函數.qml', (
+        ('Function', '兩點距離', ('x1', 'y1', 'x2', 'y2')),
+        ('Sub', '等待顏色', ('x', 'y', '顏色', '超時毫秒')),
+    )),
 )
 
 def builtin_lib_commands():
-    """內建命令庫插入清單：[(顯示文字, 插入文字)]，共 47 項。"""
+    """內建命令庫插入清單：[(顯示文字, 插入文字)]，共 49 項。"""
     result = []
     for lib_name, _file, funcs in BUILTIN_LIB_FUNCTIONS:
         for kind, func_name, params in funcs:
@@ -961,7 +967,7 @@ def builtin_lib_commands():
             result.append(("%s.%s" % (lib_name, func_name), insert))
     return result
 
-# 「我的命令庫」節點原為空 children，依目錄補 10 庫/47 函數子節點
+# 「我的命令庫」節點原為空 children，依目錄補 11 庫/49 函數子節點
 def _s14_find(nodes, desc):
     for node in nodes:
         if node["desc"] == desc:

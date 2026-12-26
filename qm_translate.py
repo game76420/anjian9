@@ -128,15 +128,50 @@ _PLUGIN_MODULES = frozenset((
     "office", "web", "getsysinfo"))
 
 
+_PLUGIN_TEMPLATES = None
+
+
+def _plugin_template(module, method):
+    """plugin/*.ini 繁體說明模板（$1..$n），經 qm_plugins.PLUGIN_UI。"""
+    global _PLUGIN_TEMPLATES
+    if _PLUGIN_TEMPLATES is None:
+        _PLUGIN_TEMPLATES = {}
+        try:
+            from qm_plugins import PLUGIN_UI
+            for pname, _cat, _ini, methods in PLUGIN_UI:
+                for mname, _sig, template in methods:
+                    _PLUGIN_TEMPLATES[(pname.lower(), mname.lower())] = \
+                        template
+        except Exception:
+            pass
+    return _PLUGIN_TEMPLATES.get((module.lower(), method.lower()))
+
+
 def _translate_plugin(module, method, args_text):
-    # STRING 108 普通視圖原文「調用插件命令 」（友善名稱無證據，不用）
-    label = "調用插件命令 %s.%s" % (module, method)
-    if args_text:
-        label = "%s（%s）" % (label, args_text)
+    # Step16C：普通檢視插件行原一律「調用插件命令 X.Y（參數）」；
+    # plugin/*.ini 每方法有繁體說明模板（$1..$n 代入參數），
+    # 原版普通視圖即以此顯示（如 File.WriteINI「將$3寫入配置文件$4…」）。
+    template = _plugin_template(module, method)
+    if template:
+        args = _split_args(args_text or "")
+
+        def _sub(match):
+            idx = int(match.group(1)) - 1
+            return args[idx] if 0 <= idx < len(args) else match.group(0)
+
+        label = re.sub(r"\$(\d+)", _sub, template)
+    else:
+        # STRING 108 普通視圖原文「調用插件命令 」
+        label = "調用插件命令 %s.%s" % (module, method)
+        if args_text:
+            label = "%s（%s）" % (label, args_text)
     cat = "other"
-    if method.lower() in ("leftclick", "rightclick", "leftdoubleclick"):
+    if method.lower() in ("leftclick", "rightclick", "leftdoubleclick",
+                          "middleclick", "leftdoubleclick",
+                          "rightdoubleclick"):
         cat = "mouse"
-    elif method.lower() in ("keypress", "keydown", "keyup"):
+    elif method.lower() in ("keypress", "keydown", "keyup",
+                            "sendkeypress", "sendkeydown", "sendkeyup"):
         cat = "keyboard"
     return label, cat
 
@@ -312,6 +347,19 @@ def translate_line(line):
         return "屬性%s %s" % (kind, mm.group(3)), "other"
     if m(r"option\s+explicit\b"):
         return "強制宣告變數（Option Explicit）", "other"
+    # Step16C：Option Compare/Static/Resume 原誤譯「調用副程式 …」
+    mm = m(r"option\s+compare\s+(text|binary)\b")
+    if mm:
+        return ("字串比較不分大小寫（Option Compare Text）"
+                if mm.group(1).lower() == "text"
+                else "字串比較分大小寫（Option Compare Binary）"), "other"
+    mm = m(r"static\s+(.+)$")
+    if mm:
+        return "定義靜態變數 %s" % mm.group(1), "other"
+    if m(r"resume\s+next\b"):
+        return "錯誤後繼續下一句（Resume Next）", "other"
+    if m(r"resume\b"):
+        return "錯誤後重試（Resume）", "other"
     mm = m(r"call\s+(?:plugin\.)?([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)\s*\((.*)\)\s*$")
     if mm:
         return _translate_plugin(mm.group(1), mm.group(2), mm.group(3))

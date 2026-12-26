@@ -2,13 +2,13 @@
 
 用純 Python（標準函式庫，tkinter + ctypes）復刻《按鍵精靈 9.51.11790》全功能，繁體中文介面，腳本與原版通用（.Q / Q語言 / VBScript / Plugin.X.Y / UserVar / 附件）。不使用原版 dll/ocx，插件指令原生實作。
 
-![主視窗](截圖/audit13L_tabs.png)
+![主視窗](截圖/audit16A_main.png)
 
 ## 下載
 
-- **打包好的 exe 直接下載**：[QM9_exe.zip](https://github.com/game76420/anjian9/releases/download/v15-step15/QM9_exe.zip)（解壓後執行 QM9.exe，免安裝）
-- exe 直連：[QM9.exe](https://github.com/game76420/anjian9/releases/download/v15-step15/QM9.exe)（瀏覽器可能擋，建議下載 zip 版）
-- 完整專案：下載 `anjian9_step15.zip`（含原版 icon 圖片、範例腳本、截圖）
+- **打包好的 exe 直接下載**：[QM9_exe.zip](https://github.com/game76420/anjian9/releases/download/v16-step16/QM9_exe.zip)（解壓後執行 QM9.exe，免安裝）
+- exe 直連：[QM9.exe](https://github.com/game76420/anjian9/releases/download/v16-step16/QM9.exe)（瀏覽器可能擋，建議下載 zip 版）
+- 完整專案：下載 `anjian9_step16.zip`（含原版 icon 圖片、範例腳本、截圖）
 - 原始碼：本倉庫 main 分支（文字檔）；圖片等二進位檔在 zip 內
 
 ## 功能
@@ -52,7 +52,7 @@ python 按鍵精靈9.py
 python test_engine.py
 ```
 
-401 項全過（Step15）。66 個原版範例腳本 .Q 往返讀寫 0 欄位遺失。
+405 項全過（Step16）。66 個原版範例腳本 .Q 往返讀寫 0 欄位遺失。
 
 ## 已知限制（誠實清單）
 
@@ -68,13 +68,17 @@ python test_engine.py
 
 ## 截圖
 
-| 編輯器多分頁 | 神盾選單 | 界面設計器 |
+| 主視窗 | 編輯器基本命令捲軸 | 界面設計器 |
 |---|---|---|
-| ![多分頁](截圖/audit13L_tabs.png) | ![神盾](截圖/audit13I_shield.png) | ![設計器](截圖/audit13F_designer.png) |
+| ![主視窗](截圖/audit16A_main.png) | ![捲軸](截圖/audit16_scroll.png) | ![設計器](截圖/audit16A_designer.png) |
 
-| 附件 | 小精靈製作 | 抓抓放大鏡 |
+| 附件 | 小精靈製作 | 抓抓 |
 |---|---|---|
-| ![附件](截圖/audit13G_attachment.png) | ![小精靈](截圖/audit13J_elfmaker.png) | ![放大鏡](截圖/audit13M_magnifier.png) |
+| ![附件](截圖/audit16A_attach.png) | ![小精靈](截圖/audit16A_elf.png) | ![抓抓](截圖/audit16A_picker.png) |
+
+## Step16 更新
+- 編輯器左欄基本命令垂直捲軸修復（根因 pack 順序擠壓）：細捲軸恆顯示、滾輪全子控件可捲、展開捲到分類頂部；全介面捲軸全面檢查約43處
+- 反編譯查證修正 205 項（清單6：UI 96＋引擎66＋捲軸43），test_engine 405 全過
 
 ## Step15 更新
 - 設計器頁面佈局照原版量測修復（rail85/工具箱132/畫布779/屬性271，畫布605x246完整、幫助一層、隨視窗伸展）
@@ -5223,3 +5227,246 @@ qm_help 新增 STRING_MESSAGES（約 28 條原文）、STRING_FILE_FILTERS、SIM
   （未改 designer/editor 佈局）。
 - 未驗證：原版 exe 實機邊界行為（Wine 跑不了，沿用既有守衛）；
   推定項待 chang Windows 真機或原版截圖證據再調整。
+
+
+---
+
+## 反編譯修正清單6（Step16，共205項）
+
+### A 捲軸專項（43處）
+根因：canvas pack 先於捲軸佔滿整欄，捲軸 parcel=0 寬1px 未 mapped，自動隱藏邏輯叫不回。修：捲軸先 pack 保留寬度 width=12、滾輪遞迴綁定含下拉框、展開捲到分類頂部、收合 scrollregion 還原；主視窗/編輯器/設計器/抓抓/小精靈全介面捲軸補齊。test_audit16A 66 PASS。截圖 audit16_scroll.png、audit16_scroll_moved.png。
+
+### B UI/對話框/選單（96項）
+# Step16 工人B 反編譯查證修正清單（UI/對話框/選單）
+
+證據來源：`evidence/decompile/main_dialogs.txt`（MENU/DIALOG/STRING）、
+`picker_dialogs.txt`、`recorder_dialogs.txt`、Importer.exe 靜態 PE
+資源解析（DIALOG 100/130/132/133）、主視窗截圖。推定皆明標。
+只改 UI 五檔，未碰捲軸邏輯（工人A）、未動 README。
+測試：`test_audit16B.py` 94 PASS / 0 FAIL（Xvfb），截圖
+`截圖/audit16B_*.png` 6 張。Windows 真機未驗證。
+
+## qm_help.py
+1. STRING 32765「查找...」/32766「查找並替換...」入 STRING_MESSAGES 並接編輯器標題。檔案：qm_help.py、qm_editor.py
+2. STRING 61908「目前執行到第%d條語句」入表並接斷點狀態。qm_help.py、qm_editor.py
+3. STRING 61909「腳本已經停止執行」入表並接調試結束狀態（原自創「就緒」）。qm_help.py、qm_editor.py
+4. STRING 62030「#1001：沒有選擇腳本檔案！」入表並接小精靈無腳本。qm_help.py、qm_tools.py
+5. STRING 62038「恭喜您，小精靈製作成功！\n%s\n是否打開生成小精靈所在的資料夾？」入表並接主視窗。qm_help.py、按鍵精靈9.py
+6. STRING 62049「已暫停到第%d行的中斷點上」入表並接斷點狀態。qm_help.py、qm_editor.py
+7. STRING 62142「#1024：你所保存的路徑不在按鍵精靈的QMScript目錄下，請確認路徑！」入表並接另存為。qm_help.py、按鍵精靈9.py
+8. STRING 62159「您的腳本存在錯誤，無法正常運行。\n\n您需要現在就打開腳本編輯器查看錯誤嗎？」入表並接運行錯誤。qm_help.py、按鍵精靈9.py
+9. STRING 62160「出現問題，加密不成功。」入表並接主視窗+編輯器加密失敗。qm_help.py、按鍵精靈9.py、qm_editor.py
+10. STRING 62161「加密已成功完成。」入表並接主視窗+編輯器加密成功（降級格式註明保留）。qm_help.py、按鍵精靈9.py、qm_editor.py
+11. STRING 62162「腳本 "%s" 存在錯誤，不能加入小精靈。…」入表並接小精靈缺檔逐檔確定忽略/取消（缺檔視為錯誤腳本為推定）。qm_help.py、qm_tools.py
+12. STRING 62221「已有同名命令庫檔存在,是否覆蓋?」入表並接命令庫新建同名。qm_help.py、qm_editor.py
+13. STRING 62222「刪除所選中命令庫,您確認嗎?」入表並接命令庫刪除（回收站註明保留）。qm_help.py、qm_editor.py
+14. STRING 62302「請選擇.OCX文件！」入表並接 OCX 選擇標題。qm_help.py、qm_editor.py
+15. STRING 62305「點擊確定將直接設置界面，是否繼續？…」入表並接 MENU 447 使用設計界面確認。qm_help.py、qm_editor.py
+16. STRING 62314「控件命名不合法或者存在重名，請重新命名。」入表並接設計器三種命名錯誤。qm_help.py、qm_designer.py
+17. STRING 62323「#1017：導出命令庫出錯！…」入表並接命令庫導出失敗。qm_help.py、qm_editor.py
+18. STRING 62324「導出命令庫成功！命令庫名是%s\n點擊[確定]會打開…」入表並接導出成功問開資料夾。qm_help.py、qm_editor.py
+19. STRING 61936「點擊這裡瀏覽按鍵精靈腳本網…」入表並接找腳本頁。qm_help.py、按鍵精靈9.py
+20. STRING 62028「免費按鍵精靈腳本」入表並接找腳本頁。qm_help.py、按鍵精靈9.py
+21. STRING 33020「按鍵精靈學習資料\n學習中心」入表，學習中心狀態 tip 改短提示原文。qm_help.py、按鍵精靈9.py
+22. PROP_DESCRIPTIONS 表：61991 啟動熱鍵說明。qm_help.py（接線見 58）
+23. PROP_DESCRIPTIONS：61992 暫停/繼續熱鍵說明。qm_help.py
+24. PROP_DESCRIPTIONS：62007 中止熱鍵說明（原文「按下這個腳本」照錄）。qm_help.py
+25. PROP_DESCRIPTIONS：61994 全部中止熱鍵說明。qm_help.py
+26. PROP_DESCRIPTIONS：61997 禁止重複運行說明。qm_help.py
+27. PROP_DESCRIPTIONS：62024 腳本循環/循環次數說明。qm_help.py
+28. PROP_DESCRIPTIONS：62040 自動運行說明。qm_help.py
+29. PROP_DESCRIPTIONS：62084 腳本設置（UserVar）說明。欄位對映依標籤同名推定。qm_help.py
+30. DESIGNER_ALIGN_TIPS 表 16 項：33021 左對齊/33022 右對齊/33023 頂端對齊/33024 底部對齊。qm_help.py（接線見 44）
+31. DESIGNER_ALIGN_TIPS：33025 同樣寬度/33026 同樣高度/33027 同樣寬度和高度。qm_help.py
+32. DESIGNER_ALIGN_TIPS：33028 水準居中/33029 垂直居中（第二組置中對映推定）。qm_help.py
+33. DESIGNER_ALIGN_TIPS：33030 水準等距放置/33031 垂直等距放置。qm_help.py
+34. DESIGNER_ALIGN_TIPS：33032 預覽/33033 設置界面/33035 刪除。qm_help.py
+35. DESIGNER_ALIGN_TIPS：33067 中間對齊/33068 居中對齊（第一組置中對映推定）。qm_help.py
+36. 共用 dialog_keys：tab 循環（含 Shift-Tab）、Esc/Enter、初始焦點，語意同主視窗 _dialog_keys。qm_help.py
+37. DIALOG 100 關於：網址藍字可點開站（可點為推定，原版無證據）、Esc/Enter=確定、焦點確定。qm_help.py
+38. 新手幫助/whatsnew/WQM/提醒更新（DIALOG 1000）：tab 序、Esc/Enter、焦點、whatsnew minsize+文字捲軸、提醒更新清單雙擊=確定（雙擊推定）。qm_help.py
+
+## qm_designer.py
+39. 預覽鈕提示改 STRING 33032 原文。qm_designer.py
+40. 設置界面勾選提示改 STRING 33033 原文。qm_designer.py
+41. 刪除鈕提示改 STRING 33035 原文。qm_designer.py
+42. 對齊鈕三組提示全改 STRING 原文（33021-33031/33067/33068）。qm_designer.py
+43. _tip 保存原文、狀態列攤平換行顯示。qm_designer.py
+44. 控件命名三種錯誤訊息改 STRING 62314 原文。qm_designer.py
+45. 選項頁數量上限 20→100（STRING 62340「設置選項頁數量，範圍：1~100個」）。qm_designer.py
+46. DIALOG 568「索引標籤控制項設置頁面」實作（Step15 明列未做項）：清單/確定/取消/「滑鼠按兩下清單可修改選項頁名」照模板，雙擊 focus 改名欄。qm_designer.py
+47. DIALOG 568 新增/刪除選項頁（STRING 62333「對選項卡進行添加、刪除等操作」，按鈕名推定）。qm_designer.py
+48. DIALOG 568 刪頁時頁範圍內有其他控件（中心點落入選項卡範圍，歸屬推定）問 STRING 62338「你刪除的選項頁中有控件存在，是否要刪除？」。qm_designer.py
+49. 畫布雙擊選項卡開 DIALOG 568（入口推定；未加右鍵選單項，因 MENU 473 無此項）。qm_designer.py
+
+## qm_tools.py
+50. 關於 Picker 補 picker STRING 62104 副標「抓點/抓滑鼠/抓圖輔助工具」+ Esc/Enter/焦點確定。qm_tools.py
+51. 抓抓設置（picker DIALOG 377）tab 序照模板（熱鍵擷取→其他勾選→預設值/確定/取消）+ Esc/Enter + 焦點首擷取。qm_tools.py
+52. 放大鏡抓點熱鍵標籤改大寫 CTRL+ALT+1..0（picker DIALOG 285 id=1429-1438）。qm_tools.py
+53. 選取儲存點狀態顯示 picker STRING 62133 第一點熱鍵..第十點熱鍵。qm_tools.py
+54. 微調光標狀態改 picker STRING 62134 向左移動/向上移動/向右移動/向下移動。qm_tools.py
+55. 句柄頁標籤改半形冒號「選擇視窗:」（picker DIALOG 292 id=1364）。qm_tools.py
+56. 句柄頁綠字補引號「“生成腳本”內容」（picker DIALOG 292 id=1457）。qm_tools.py
+57. 圖像頁網格顯示但未放大點擊提示 picker STRING 62145「請先放大後，再點擊網格。」（放大判定顯示比例<1 推定）。qm_tools.py
+58. 圖像框選狀態補 picker STRING 62158「矩形大小：W×H」（格式推定）。qm_tools.py
+59. 影像處理子頁標題補 picker STRING 62115「圖像編輯-未命名」。qm_tools.py
+60. 放大鏡選單精簡/完整標籤（picker STRING 62098/62099，與 62100/62101 隱藏/顯示捕抓資訊並列）。qm_tools.py
+61. UserVar 對話框（DIALOG 266）底列 tab 序保存/恢復默認/退出 + Esc=退出、Enter=保存。qm_tools.py
+62. 命令大全開啟聚焦搜索框（STRING 62029「搜索 」）+ Esc 關閉。qm_tools.py
+63. 小精靈無腳本訊息改 STRING 62030 原文。qm_tools.py
+64. 小精靈缺檔逐檔問 STRING 62162 確定忽略續做/取消中止，忽略後清單寫回 result。qm_tools.py
+65. 錄製工具選單加 disabled 群組標題「設置...」（STRING 61902，群組標題推定）。qm_tools.py
+
+## 按鍵精靈9.py
+66. 屬性面板欄位 hover 顯示 PROP_DESCRIPTIONS 到下方說明灰框（截圖右下灰框為欄位說明區）。按鍵精靈9.py
+67. 保存鈕 hover 狀態 tip STRING 32827「保存當前腳本的屬性」。按鍵精靈9.py
+68. 恢復鈕 hover 狀態 tip STRING 32830「恢復到預設的屬性」。按鍵精靈9.py
+69. 設定 reset_defaults 補 Step15C 三勾選重置（recompose_open=False/blank_tips=True/system_log=False，預設值照 settings 預設）。按鍵精靈9.py
+70. DIALOG 426 登錄窗實作：用戶名:/密 碼:/伺服器:/自動登錄/記住密碼/免費註冊/忘記密碼/登錄，控件序照模板；會員頁加入口鈕。本機降級明說：不連網、不存明文密碼，僅記用戶名/伺服器/勾選至 settings。按鍵精靈9.py
+71. 登錄驗證 STRING 62282「帳號或者密碼為空，請您輸入後再登錄」。按鍵精靈9.py
+72. 登錄驗證 STRING 62303「用戶名為空或包含非法字元，請重新輸入」。按鍵精靈9.py
+73. 登錄驗證 STRING 62304「密碼為空或包含非法字元，請重新輸入」。按鍵精靈9.py
+74. Importer 嚮導補 DIALOG 130 群組標題「添加需要導入的腳本」（IMPORTER_WIZARD add_label）。按鍵精靈9.py
+75. Importer 嚮導顯示 STRING 118「按兩下檔可以查看導入前後改動」。按鍵精靈9.py
+76. Importer 清單雙擊查看原始檔案（STRING 117 第2點）。按鍵精靈9.py
+77. Importer DIALOG 132 正在導入步：progress bar + %d/%d + log 清單逐檔更新（取代無進度）。按鍵精靈9.py
+78. Importer DIALOG 133 完成步：導入完成訊息 +「查看日誌檔」鈕（取代 messagebox 後直接 destroy）。按鍵精靈9.py
+79. 小精靈成功改 STRING 62038 問是否打開生成資料夾（原只顯示 result message）。按鍵精靈9.py
+80. 加密成功/失敗改 STRING 62161/62160（降級格式註明保留）。按鍵精靈9.py
+81. 另存為存到腳本目錄外警告 STRING 62142（確認續存推定）。按鍵精靈9.py
+82. 運行腳本引擎錯誤問 STRING 62159 是否打開編輯器查看，確定開該腳本編輯器。按鍵精靈9.py
+83. 找腳本頁補 STRING 62028/61936 原文（降級說明保留）。按鍵精靈9.py
+84. 學習中心 tip 改 STRING 33020 短提示「按鍵精靈學習資料」。按鍵精靈9.py
+
+## qm_editor.py（未碰捲軸段落）
+85. 斷點暫停狀態改 STRING 62049+61908 原文。qm_editor.py
+86. 調試結束狀態改 STRING 61909 原文。qm_editor.py
+87. 查找/查找並替換對話框標題改 STRING 32765/32766。qm_editor.py
+88. 編輯器加密成功/失敗同步 STRING 62161/62160。qm_editor.py
+89. MENU 447「使用按鍵精靈製作界面」先問 STRING 62305 確認再切頁。qm_editor.py
+90. OCX 選擇標題改 STRING 62302、篩選改 STRING 62085「ActiveX控件(*.ocx)|*.ocx|所有檔(*.*)|*.*||」。qm_editor.py
+91. 命令庫新建同名問 STRING 62221 是否覆蓋（原只警告）。qm_editor.py
+92. 命令庫新建預設內容改 STRING 62219 模板原文。qm_editor.py
+93. 命令庫刪除確認改 STRING 62222 原文（回收站註明保留）。qm_editor.py
+94. 命令庫導出篩選改 STRING 62322「命令庫文件(*.qml)|*.qml||」。qm_editor.py
+95. 命令庫導出失敗改 STRING 62323 原文。qm_editor.py
+96. 命令庫導出成功問 STRING 62324 是否打開資料夾。qm_editor.py
+
+## 驗證
+- test_audit16B.py：94 PASS / 0 FAIL；截圖 audit16B_main_prop/login/importer/about/tab_pages/picker_settings.png。
+- 迴歸：14F 48/0、14H 47/0、14I 36/0、14K 33/0、15B 84/0、15C 28/0。
+- 15D 62/1（B26 Option Compare）、test_engine 404/1（Step12C 普通視圖翻譯矩陣）：皆引擎/翻譯區（工人C施工中檔案 qm_engine/qm_translate），與本輪 UI 修改無關，未處理。
+- 未驗證：Windows 真機（Xvfb 模擬）、登錄連網（本機降級）、Importer 原版對比工具 TortoiseMerge 行為。
+
+
+### C 引擎/插件/格式（66項）
+# Step16 工人C 查證修正清單（引擎/插件/格式）— 共 66 項
+
+證據根目錄：`evidence/original/QuickMacroPortable/`（下稱原版）。
+測試：`test_audit16C.py` 66 項全過（C01–C50，C41 分 17 插件類別）。
+只改：qm_engine.py / qm_plugins.py / qm_script.py / qm_translate.py /
+qm_commands.py / qm_runner.py / qm_win32.py；未動 README、未改範例 Enable=0。
+
+## Q語言/VBS 邊界（qm_engine.py）
+1. C01 具名參數 `F(b:=2,a:=1)` 原照位置綁定得 21，現依參數名重排得 12。
+   證據：原版 doc/command.xml VBS 函數章節（VBScript 具名參數語法）。
+2. C02 具名參數名稱不存在原默默綁定，現報錯。證據同上（推定錯誤形式）。
+3. C03 `Option Compare Text` 原不支援（只收 Explicit），現字串等號不分大小寫。
+   證據：VBScript Option Compare 語句（command.xml VBS 章節）。
+4. C04 InStr 省略 compare 預設改 vbUseCompareOption，跟隨 Option Compare。
+5. C05 StrComp 省略 compare 同上。
+6. C06 Select Case 等值/範圍/Is 比較跟隨 Option Compare Text。
+7. C07 `Option Compare Binary` 可還原二進位比較。
+8. C08 `Static` 區域變數跨呼叫保留（原每次重置）。
+   推定：syntax.xml 未列 Static，依 VBScript 標準語意實作，明標推定。
+9. C09 Erase 動態陣列後 IsArray=False（原仍為陣列）。
+   證據：VBScript Erase 語句（動態陣列釋放記憶體）。
+10. C10 Erase 動態陣列後 UBound 報索引超出範圍（原回舊上界）。
+11. C11 Erase 固定陣列仍重置元素（回歸守衛，未改行為）。
+12. C12 `1 Is 1` 原回 True，現非物件報型別不符。證據：VBScript Is 運算子。
+13. C13 Err.Number 除以零原一律 1，現 11。證據：VBScript 執行期錯誤編號表。
+14. C14 Err.Number 型別不符現 13。
+15. C15 Err.Number 索引超出範圍現 9。
+16. C16 `Err.Raise n,source,desc` 原丟棄 source，現 Err.Source 保留。
+17. C17 `DateDiff("w",...)` 原同 "d" 回天數，現計完整週數。
+    推定：VBScript DateDiff "w" 標準語意（command.xml 未載細節）。
+18. C18 `CBool(Null)` 原回 False，現報型別不符（Err 13）。證據：VBScript Null 傳播規則。
+19. C19 `ScriptEngine`/`ScriptEngineMajorVersion` 無括號原回 Empty，現 VBScript/5。
+    證據：command.xml VBS 函數清單。
+20. C20 `GetRef("過程名")` 原未實作，現可取得過程參照並呼叫。
+    證據：command.xml VBS 函數清單含 GetRef。
+21. C21 Dictionary 已有資料後改 CompareMode 原默默生效使舊鍵失效，現報錯。
+    證據：Scripting.Dictionary CompareMode 規則。
+22. C22 Dictionary CompareMode 只收 0/1（vbBinaryCompare/vbTextCompare），原任意值接受。
+23. C23 Dictionary Remove 不存在鍵原默默，現報錯。
+24. C24 RegExp `m.SubMatches(0)` 括號寫法原報「沒有方法」，現可取值。
+    證據：VBScript RegExp Match.SubMatches 集合。
+25. C25 FSO BuildPath 對 Windows 磁碟路徑原映射成 Linux 路徑，
+    現純字串組合 `c:\x\y.txt`。證據：範例 .Q 內 Windows 路徑用法。
+26. C26 FSO GetParentFolderName 同上，`c:\x\y.txt` 父層 `c:\x`。
+27. C27 全形標點 `：，（）` 詞法正規化；UserVar DropList 全形冒號可解析。
+    證據：原版 doc/command.ini [UserVar] DropList 舉例用全形冒號。
+28. C28 qml 算法庫 `Lib.算法.提取字串符中所有數字` 行為驗證（原版 lib/算法.qml，
+    專案 lib 與原版逐字相同）。
+29. C29 qml 常用函數 `兩點距離` Import 後可呼叫（專案 lib/常用函數.qml）。
+
+## UserVar 形式 / .Q 格式（qm_script.py）
+30. C30 `UserVar n=1+2` 預設原只取第一字面值變 1，現求值 3。
+    證據：command.ini [UserVar] 預設值為運算式。
+31. C31 `UserVar s="a"&"b"` 預設原 "a"，現 "ab"。
+32. C32 一行冒號分隔兩句 UserVar 原第二句遺失，現皆解析。
+    證據：Q語言冒號分隔多句（範例 .Q）。
+33. C33 UserVar 運算式預設經引擎播種後值正確（整合驗證）。
+34. C34 `parse_key("1")` 原回 1（滑鼠碼），現 49（數字鍵虛擬碼）；
+    多位數字字串仍作虛擬碼。證據：command.ini [KeyPress] 鍵名/鍵碼形式。
+35. C35 .Q 未知區段、Enable=0、`=` 值往返保留（格式守衛，未改行為）。
+
+## 插件 ini 參數（qm_plugins.py）
+36. C36 `Plugin.Sys.GetPath` 別名 GetDir。證據：原版 plugin/Sys.ini「得到路徑」；
+    英文名 GetDir 有範例證據，GetPath 為推定別名，明標。
+37. C37 `Plugin.Window.Top(hwnd,True/False)` 布林寫法原報錯，現 True=置頂。
+    推定：Window.ini Top 參數形式，布林為常見寫法，明標推定。
+38. C38 Bkgnd 句柄 0 原 Mock 假裝成功回 1，現回 0（找色/找圖除外）。
+    推定：PostMessage(0,...) 原版必失敗，明標推定。
+39. C39 `Sys.SetSc` 色深原任意值直送後端，現驗證 8/16/24/32。
+    證據：Sys.ini 設置屏幕色深參數；值域為推定，明標。
+40. C40 插件整數參數原截斷（Window.Move 10.6→10），現銀行家捨入 →11，
+    與引擎 MoveTo 一致。推定對齊，明標。
+
+## 翻譯普通檢視文字（qm_translate.py）
+41. C41-01~17 插件行普通檢視原一律「調用插件命令 X.Y（參數）」，
+    現用原版 plugin/*.ini 繁體說明模板 `$n` 代入，逐類別驗證：
+    Color / ColorEx / File / Sys / Window / Bkgnd / BkgndColor / Msg /
+    Media / Encrypt / Console / Pic / Net / Memory / Office / Web /
+    GetSysInfo（共 17 項）。證據：原版 plugin/*.ini 右值繁體模板含 $1..$n。
+42. C42 `Option Compare Text` 原誤譯「調用副程式 Option」，現正確說明。
+43. C43 `Static c` 原誤譯「調用副程式 Static」，現「定義靜態變數」。
+44. C44 `Resume Next` 原誤譯「調用副程式 Resume」，現正確說明。
+
+## win32 後端邊界（qm_win32.py）
+45. C45 mouse_click/mouse_wheel/key_press 次數或滾動量 0 原強制動作 1 次，
+    現不動作。證據：command.ini [LeftClick] {次數}、[MouseWheel] 滾動量。
+46. C46 capture_region 超大區域原 MemoryError 崩潰，現回空圖。
+    推定上限 64M 像素，明標。
+47. C47 mouse_down/up 未知滑鼠鍵原 Windows 路徑 KeyError，現退回左鍵。
+
+## runner / commands
+48. C48 qm_runner 中止熱鍵非數字（.Q StopHotkey=abc）原 int() 崩潰，現退 123。
+49. C49 qm_runner 倒數非數字原崩潰，現視為到期。
+50. C50 qm_commands 命令庫清單補專案 lib/常用函數.qml（兩點距離/等待顏色），
+    47→49 項，編輯器我的命令庫可雙擊插入。
+
+## 已知連帶（需父代理處理，非本工人可改檔案）
+- test_engine.py「Step12C 普通視圖翻譯矩陣」兩條舊期望
+  （Plugin.Window.Close hwnd、BkgndColor.FindColor 預期「調用插件命令…」）
+  與第 41 項 ini 模板新行為衝突：404 PASS / 1 FAIL，期望需更新為模板文字。
+- test_audit15D.py B26「Option Compare Text不支援」期望與第 3 項衝突，需更新。
+- test_audit15C.py 需 $DISPLAY，本環境無法跑（既有環境限制，非回歸）。
+- test_audit15B.py 55 項全過。
+
+## 推定明標彙總（無原版直接證據者）
+C02 錯誤形式、C08 Static、C17 DateDiff "w"、C36 GetPath 別名、
+C37 Window.Top 布林、C38 Bkgnd 句柄 0 回 0、C39 SetSc 色深值域、
+C40 插件座標捨入、C46 擷取上限。其餘皆有 command.xml/command.ini/
+plugin ini/lib qml/範例證據或 VBScript 標準語意。
+

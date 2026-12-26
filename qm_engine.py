@@ -64,16 +64,36 @@ SYNTAX_KEYWORDS = (
 class QMError(Exception):
     """腳本錯誤，帶行號（0 表示未知）。"""
 
-    def __init__(self, message, line=0, err_number=0):
+    def __init__(self, message, line=0, err_number=0, err_source=""):
         super().__init__(message)
         self.message = message
         self.line = line or 0
         self.err_number = err_number  # Err.Raise 指定編號（0=一般錯誤）
+        self.err_source = err_source
 
     def __str__(self):
         if self.line:
             return "第 %d 行：%s" % (self.line, self.message)
         return self.message
+
+
+def _err_number_for(exc):
+    """Step16C：VBScript Err.Number 對映（原一律 1，腳本無法分辨）。
+    11 除以零、13 型別不符、9 索引超出範圍、6 溢位、35 未定義過程、
+    424 需要物件、438 物件不支援屬性/方法、53 找不到檔案、5 無效呼叫。"""
+    msg = getattr(exc, "message", str(exc))
+    table = (("除以零", 11), ("索引超出範圍", 9), ("溢位", 6),
+             ("未定義的函數或命令", 35), ("找不到檔案", 53),
+             ("找不到", 53), ("需要物件", 424), ("沒有方法", 438),
+             ("沒有屬性", 438), ("型別不符", 13), ("不是數字", 13),
+             ("不可轉成", 13), ("無法辨識的日期", 13),
+             ("參數過多", 5), ("缺少參數", 5), ("需要 %d", 5))
+    for needle, number in table:
+        if needle in msg:
+            return number
+    if "需要" in msg and "參數" in msg:
+        return 5
+    return 1
 
 
 class _Empty:
@@ -121,6 +141,14 @@ class Ref:
     def of_value(v):
         box = [v]
         return Ref(lambda: box[0], lambda x: box.__setitem__(0, x))
+
+
+class _DynamicArray(list):
+    """Dim a() 動態陣列標記（Erase 後釋放，VBScript 語意）。"""
+
+
+class _ErasedArray(list):
+    """Erase 後的動態陣列：UBound/索引應報索引超出範圍。"""
 
 
 def copy_array(value):
@@ -265,8 +293,9 @@ def _is_number_like(v):
     return isinstance(v, (int, float, bool)) or v is EMPTY
 
 
-def _compare(a, b, line=0):
-    """回傳 -1/0/1；Null 參與比較回傳 None。"""
+def _compare(a, b, line=0, text=False):
+    """回傳 -1/0/1；Null 參與比較回傳 None。
+    text=True 為 Option Compare Text（VBScript）：字串不分大小寫。"""
     if a is NULL or b is NULL:
         return None
     if a is EMPTY and b is EMPTY:
@@ -286,6 +315,8 @@ def _compare(a, b, line=0):
         na, nb = to_number(a, line), to_number(b, line)
         return (na > nb) - (na < nb)
     if isinstance(a, str) and isinstance(b, str):
+        if text:
+            a, b = a.casefold(), b.casefold()
         return (a > b) - (a < b)
     if _is_number_like(a) and isinstance(b, str):
         try:
@@ -305,15 +336,15 @@ def _compare(a, b, line=0):
     return (sa > sb) - (sa < sb)
 
 
-def _values_equal(a, b, line=0):
+def _values_equal(a, b, line=0, text=False):
     if a is EMPTY and b is EMPTY:
         return True
     if a is EMPTY:
         b = 0 if _is_number_like(b) else ("" if isinstance(b, str) else b)
         a = 0 if _is_number_like(b) else ""
     if b is EMPTY:
-        return _values_equal(b, a, line)
-    c = _compare(a, b, line)
+        return _values_equal(b, a, line, text)
+    c = _compare(a, b, line, text)
     return c == 0
 
 
@@ -413,6 +444,14 @@ def _lex(code):
                 line += 1
                 i = j + 1
                 continue
+        if ch in "：，（）":
+            # Step16C：全形標點（command.ini [UserVar] DropList 舉例
+            # 全形冒號；中文輸入法常見全形逗號/括號）正規化為半形運算子，
+            # 原被詞法當識別字（如「：0」）而語法錯誤。
+            toks.append(_Tok("op", {"：": ":", "，": ",",
+                                    "（": "(", "）": ")"}[ch], line))
+            i += 1
+            continue
         if ch.isalpha() or ch == "_" or ord(ch) >= 128:
             j = i
             while j < n and (code[j].isalnum() or code[j] == "_" or
@@ -576,7 +615,8 @@ class _Parser:
                 label = self.next().value
             self.skip_to_eol()
             return ("label", line, label) if label else None
-        if w in ("dim", "public", "private", "global", "dimenv", "const"):
+        if w in ("dim", "public", "private", "global", "dimenv", "const",
+                 "static"):
             return self._parse_decl()
         if w == "redim":
             self.next()
@@ -661,8 +701,15 @@ class _Parser:
             # VBScript Option Explicit（VBSBegin 塊可使用任何 VBScript 語句，
             # command.ini [VBSBegin]）；原引擎報「未定義的函數或命令：Option」
             self.next()
-            self.expect_word("explicit")
-            return ("optionexplicit", line)
+            if self.accept_word("explicit"):
+                return ("optionexplicit", line)
+            # Step16C：Option Compare Text/Binary（VBScript 標準，
+            # command.xml VBS 函數/運算子章節）；原只收 Explicit。
+            self.expect_word("compare")
+            if self.accept_word("text"):
+                return ("optioncompare", line, True)
+            self.expect_word("binary")
+            return ("optioncompare", line, False)
         if w == "declare":
             return self._parse_declare(None)
         if w == "uservar":
@@ -814,11 +861,16 @@ class _Parser:
                 args.append(None)          # 省略的參數
                 self.next()
                 continue
+            named = None
             if self.peek().type == "id" and self.peek(1).type == "op" and \
                     self.peek(1).value == ":=":
+                named = self.next().value
                 self.next()
-                self.next()
-            args.append(self.parse_expr())
+            expr = self.parse_expr()
+            # Step16C：具名參數 F(b:=2,a:=1) 原丟棄名稱、照位置綁定，
+            # 結果與 VBScript/Q語言相反；保留名稱供 _call_proc 重排。
+            args.append(("named", expr[1], named, expr)
+                        if named else expr)
             if not self.accept_op(","):
                 return args
 
@@ -876,7 +928,8 @@ class _Parser:
             self.next()
         items = self._parse_decl_items()
         kind = {"dim": "dim", "public": "public", "private": "private",
-                "global": "global", "dimenv": "dimenv"}[scope]
+                "global": "global", "dimenv": "dimenv",
+                "static": "static"}[scope]
         return ("decl", line, kind, items)
 
     def _parse_params(self):
@@ -1075,7 +1128,10 @@ class _Parser:
             options = []
             while True:
                 label = self.parse_expr()
-                self.expect_op(":")
+                # Step16C：command.ini [UserVar] 下拉舉例用全形冒號「：」，
+                # 範例 .Q 用半形；parse_uservars 兩者皆收、引擎原只收半形。
+                if not (self.accept_op(":") or self.accept_op("：")):
+                    self.expect_op(":")
                 value = self.parse_expr()
                 options.append((label, value))
                 if not self.accept_op("|"):
@@ -1483,7 +1539,16 @@ class _Dictionary(QMObject):
 
     def set_member(self, name, value, line=0):
         if name.lower() == "comparemode":
-            self.compare_mode = int(to_number(value, line))
+            mode = int(to_number(value, line))
+            if mode not in (0, 1):
+                raise QMError("Dictionary.CompareMode 只能是 0（二進位）"
+                              "或 1（文字）", line)
+            if self._data and mode != self.compare_mode:
+                # Step16C：VBScript Dictionary 已有資料後不可改
+                # CompareMode（原默默改、舊鍵查找失效）。
+                raise QMError("Dictionary 已有資料，不可變更 CompareMode",
+                              line)
+            self.compare_mode = mode
             return
         super().set_member(name, value, line)
 
@@ -1512,6 +1577,9 @@ class _Dictionary(QMObject):
         if n == "items":
             return [v for _, v in self._data.values()]
         if n == "remove":
+            if self._key(vals[0]) not in self._data:
+                raise QMError("Dictionary 沒有鍵：%s"
+                              % to_string(vals[0], line), line)
             self._data.pop(self._key(vals[0]), None)
             return EMPTY
         if n == "removeall":
@@ -1979,8 +2047,12 @@ class _FSO(QMObject):
         if n == "getdrive":
             return _DriveObj(r(0))
         if n == "buildpath":
-            # BuildPath("C:\\a","b.txt") 應得到可用路徑而非反斜線字面
-            return self._resolve(s(0).rstrip("\\/") + "\\" + s(1))
+            # Step16C：FSO BuildPath 為純字串組合；Windows 磁碟路徑
+            # 原被 _resolve 映射成 Linux 路徑，腳本字串比對全錯。
+            base, name = s(0), s(1)
+            if re.match(r"^[A-Za-z]:", base) or "\\" in base:
+                return base.rstrip("\\/") + "\\" + name.lstrip("\\/")
+            return self._resolve(base.rstrip("\\/") + "\\" + name)
         if n == "getabsolutepathname":
             return r(0)
         if n == "getbasename":
@@ -1991,6 +2063,10 @@ class _FSO(QMObject):
         if n == "getfilename":
             return os.path.basename(s(0).replace("\\", "/").rstrip("/"))
         if n == "getparentfoldername":
+            raw = s(0)
+            if re.match(r"^[A-Za-z]:", raw) or "\\" in raw:
+                parent = raw.replace("/", "\\").rstrip("\\")
+                return parent.rsplit("\\", 1)[0] if "\\" in parent else ""
             return os.path.dirname(r(0))
         if n == "getdrivename":
             m = re.match(r"^([A-Za-z]:)", s(0))
@@ -2583,6 +2659,16 @@ class _Match(QMObject):
             return _Subs()
         return super().get_member(name, line)
 
+    def call_member(self, name, refs, line=0):
+        # Step16C：m.SubMatches(0) 括號寫法原報「物件沒有方法」
+        # （SubMatches 只實作 get_member）。
+        if name.lower() == "submatches":
+            subs = self.get_member("submatches", line)
+            return subs.default_call(refs, line) if refs else subs
+        if name.lower() == "item":
+            return self
+        return super().call_member(name, refs, line)
+
     def qm_default_string(self):
         return self._m.group(0)
 
@@ -2719,9 +2805,14 @@ class _ErrObject(QMObject):
             return EMPTY
         if n == "raise":
             self.number = int(to_number(vals[0], line)) if vals else 0
-            self.description = to_string(_arg(refs, 2, ""), line)
+            # Step16C：Err.Raise(number, source, description) 原丟棄
+            # source，Err.Source 永遠空字串。
+            self.source = to_string(_arg(refs, 1, ""), line) \
+                if len(vals) > 1 and vals[1] is not EMPTY else ""
+            self.description = to_string(_arg(refs, 2, ""), line) \
+                if len(vals) > 2 and vals[2] is not EMPTY else ""
             raise QMError(self.description or ("錯誤 %d" % self.number), line,
-                          err_number=self.number)
+                          err_number=self.number, err_source=self.source)
         return super().call_member(name, refs, line)
 
     def qm_default_string(self):
@@ -3190,6 +3281,8 @@ class QMEngine:
         self._rnd_state = random.Random()
         self._in_exit_handler = False
         self._option_explicit = False
+        self._compare_text = False   # Option Compare Text（Step16C）
+        self._statics = {}           # Static 區域變數 (proc,var)->Ref
         self._uservar_values = {}
         if not hasattr(self, "_env_keys"):
             self._env_keys = set()
@@ -3741,6 +3834,20 @@ class QMEngine:
 
     def _declare_var(self, name, kind, dims, init, line, is_const=False):
         frame = self._frame()
+        if kind == "static" and frame.is_proc:
+            # Step16C：Static 區域變數跨呼叫保留（VBScript/VB 語意；
+            # syntax.xml 未列 Static，Q語言/VBS 邊界寬容支援，推定）。
+            skey = (frame.func_name, name.lower())
+            if skey not in self._statics:
+                if dims is not None:
+                    value = self._make_array(dims, line)
+                elif init is not None:
+                    value = self._eval(init)
+                else:
+                    value = EMPTY
+                self._statics[skey] = Ref.of_value(value)
+            frame.locals[name.lower()] = _ByRefMarker(self._statics[skey])
+            return
         if kind in ("global", "dimenv", "public") or not frame.is_proc:
             store = self.globals
         elif kind == "private" and not frame.is_proc:
@@ -3789,7 +3896,7 @@ class QMEngine:
 
     def _make_array(self, dims, line):
         if not dims:
-            return []
+            return _DynamicArray()
         size = _bankers_int(self._eval(dims[0]), line)
         if size < 0:
             raise QMError("陣列大小不可為負數", line)
@@ -3841,14 +3948,16 @@ class QMEngine:
             except QMError as e:
                 frame = self._frame()
                 if frame.on_error == "resume":
-                    self.err.number = e.err_number or 1
+                    self.err.number = e.err_number or _err_number_for(e)
                     self.err.description = e.message
+                    self.err.source = getattr(e, "err_source", "") or self.err.source
                     if not e.line:
                         e.line = stmt[1]
                 elif frame.on_error == "goto" and \
                         frame.on_error_label in labels:
-                    self.err.number = e.err_number or 1
+                    self.err.number = e.err_number or _err_number_for(e)
                     self.err.description = e.message
+                    self.err.source = getattr(e, "err_source", "") or self.err.source
                     idx = labels[frame.on_error_label]
                     continue
                 else:
@@ -3869,6 +3978,9 @@ class QMEngine:
             return
         if kind == "optionexplicit":
             self._option_explicit = True
+            return
+        if kind == "optioncompare":
+            self._compare_text = bool(stmt[2])
             return
         if kind == "enum":
             value = 0
@@ -3893,6 +4005,8 @@ class QMEngine:
                 ref = self._var_ref(name, line)
                 old = ref.value
                 new = self._make_array(dims or [], line)
+                if isinstance(old, (_DynamicArray, _ErasedArray)):
+                    new = _DynamicArray(new)
                 if preserve and isinstance(old, list):
                     # 多維 Preserve：逐維複製重疊範圍（VBScript 只允許
                     # 改最後一維；此處寬容複製，UBound 以新形狀為準）
@@ -3915,8 +4029,13 @@ class QMEngine:
                 return EMPTY
             for name in stmt[2]:
                 ref = self._var_ref(name, line)
-                ref.value = _reset(ref.value) \
-                    if isinstance(ref.value, list) else EMPTY
+                if isinstance(ref.value, _DynamicArray):
+                    # Step16C：動態陣列 Erase 釋放（原保留形狀，UBound
+                    # 仍回舊值；VBScript Erase 後 UBound 報錯）。
+                    ref.value = _ErasedArray()
+                else:
+                    ref.value = _reset(ref.value) \
+                        if isinstance(ref.value, list) else EMPTY
             return
         if kind == "assign":
             ref = self._eval_ref(stmt[2])
@@ -3977,12 +4096,16 @@ class QMEngine:
                     continue
                 for cond in conds:
                     if cond[0] == "eq":
-                        matched = _values_equal(value, self._eval(cond[1]), line)
+                        matched = _values_equal(value, self._eval(cond[1]), line,
+                                                self._compare_text)
                     elif cond[0] == "range":
-                        matched = _compare(value, self._eval(cond[1]), line) >= 0 \
-                            and _compare(value, self._eval(cond[2]), line) <= 0
+                        matched = _compare(value, self._eval(cond[1]), line,
+                                           self._compare_text) >= 0 \
+                            and _compare(value, self._eval(cond[2]), line,
+                                         self._compare_text) <= 0
                     else:            # Is 運算子
-                        c = _compare(value, self._eval(cond[2]), line)
+                        c = _compare(value, self._eval(cond[2]), line,
+                                     self._compare_text)
                         matched = {"=": c == 0, "<>": c != 0, "<": c < 0,
                                    ">": c > 0, "<=": c <= 0, ">=": c >= 0}[cond[1]]
                     if matched:
@@ -4321,12 +4444,16 @@ class QMEngine:
                 return to_string(a, line)
             return to_string(a, line) + to_string(b, line)
         if op in ("=", "<>", "<", ">", "<=", ">="):
-            c = _compare(a, b, line)
+            c = _compare(a, b, line, getattr(self, "_compare_text", False))
             if c is None:
                 return NULL
             return {"=": c == 0, "<>": c != 0, "<": c < 0, ">": c > 0,
                     "<=": c <= 0, ">=": c >= 0}[op]
         if op == "is":
+            # Step16C：VBScript Is 只用於物件/Nothing；1 Is 1 原回 True。
+            if not (a is None or b is None or isinstance(a, QMObject)
+                    or isinstance(b, QMObject)):
+                raise QMError("Is 運算子需要物件（型別不符）", line)
             return a is b
         if op in ("and", "or", "xor", "eqv", "imp"):
             # 布林三值邏輯（VBScript）：Empty 視為 False；
@@ -4438,6 +4565,8 @@ class QMEngine:
     def _arg_refs(self, arg_nodes):
         refs = []
         for node in arg_nodes:
+            if node is not None and node[0] == "named":
+                node = node[3]
             if node is None:
                 refs.append(None)
             elif node[0] == "paren":
@@ -4500,7 +4629,10 @@ class QMEngine:
                     return self._call_value(instance.fields[key],
                                             arg_nodes, line)
             if key in self.procs:
-                return self._call_proc(key, self._arg_refs(arg_nodes), line)
+                names = [a[2] if a is not None and a[0] == "named" else None
+                         for a in arg_nodes]
+                return self._call_proc(key, self._arg_refs(arg_nodes), line,
+                                       arg_names=names)
             if key in self.declared:
                 return self._call_declared(key, self._arg_refs(arg_nodes), line)
             builtin = _BUILTINS.get(key)
@@ -4538,7 +4670,8 @@ class QMEngine:
         return self._call_value(value, arg_nodes, line)
 
     def _call_value(self, value, arg_nodes, line):
-        args = [self._eval(a) if a is not None else EMPTY for a in arg_nodes]
+        args = [self._eval(a[3] if a is not None and a[0] == "named" else a)
+                if a is not None else EMPTY for a in arg_nodes]
         if isinstance(value, list):
             return array_get(value, args, line)
         if isinstance(value, QMObject):
@@ -4556,9 +4689,27 @@ class QMEngine:
                                proc=(kind, params, body, line),
                                this=instance)
 
-    def _call_proc(self, key, refs, line, proc=None, this=None):
+    def _call_proc(self, key, refs, line, proc=None, this=None,
+                   arg_names=None):
         proc_kind, params, body, _pline = proc if proc is not None \
             else self.procs[key]
+        if arg_names and any(arg_names):
+            # Step16C：具名參數依參數名重排（VBScript named argument）；
+            # 未知名稱明確報錯，不照位置默默綁定。
+            pindex = {p[0].lower(): i for i, p in enumerate(params)}
+            reordered = [None] * max(len(params), len(refs))
+            for i, (ref, nm) in enumerate(zip(refs, arg_names)):
+                if nm is None:
+                    reordered[i] = ref
+                elif nm.lower() in pindex:
+                    reordered[pindex[nm.lower()]] = ref
+                else:
+                    raise QMError("呼叫 %s 時具名參數不存在：%s"
+                                  % (key, nm), line)
+            while reordered and reordered[-1] is None and \
+                    len(reordered) > len(params):
+                reordered.pop()
+            refs = reordered
         ctx = self._ctx()
         if len(ctx.frames) > 500:
             raise QMError("呼叫層次太深（可能無限遞迴）", line)
@@ -5188,12 +5339,14 @@ def _b_instr(eng, refs, line):
     if len(vals) >= 3 and isinstance(vals[0], (int, float)):
         start = int(vals[0]) - 1
         hay, needle = to_string(vals[1], line), to_string(vals[2], line)
-        compare = int(to_number(vals[3], line)) if len(vals) > 3 else 0
+        compare = int(to_number(vals[3], line)) if len(vals) > 3 else -1
     else:
         start = 0
         hay = _str(refs, 0, line)
         needle = _str(refs, 1, line)
-        compare = _int(refs, 2, line, 0)
+        compare = _int(refs, 2, line, -1)
+    if compare == -1:
+        compare = 1 if getattr(eng, "_compare_text", False) else 0
     if compare == 1:
         hay, needle = hay.lower(), needle.lower()
     if needle == "":
@@ -5206,7 +5359,9 @@ def _b_instr(eng, refs, line):
 def _b_instrrev(eng, refs, line):
     hay, needle = _str(refs, 0, line), _str(refs, 1, line)
     start = _int(refs, 2, line, -1)
-    compare = _int(refs, 3, line, 0)
+    compare = _int(refs, 3, line, -1)
+    if compare == -1:
+        compare = 1 if getattr(eng, "_compare_text", False) else 0
     if compare == 1:
         hay, needle = hay.lower(), needle.lower()
     if start > 0:
@@ -5283,7 +5438,10 @@ def _b_replace(eng, refs, line):
 @_builtin("StrComp")
 def _b_strcomp(eng, refs, line):
     a, b = _str(refs, 0, line), _str(refs, 1, line)
-    if _int(refs, 2, line, 0) == 1:
+    compare = _int(refs, 2, line, -1)
+    if compare == -1:
+        compare = 1 if getattr(eng, "_compare_text", False) else 0
+    if compare == 1:
         a, b = a.lower(), b.lower()
     return (a > b) - (a < b)
 
@@ -5353,6 +5511,8 @@ def _b_filter(eng, refs, line):
 
 @_builtin("UBound")
 def _b_ubound(eng, refs, line):
+    if isinstance(_arg(refs, 0), _ErasedArray):
+        raise QMError("陣列索引超出範圍：陣列已 Erase 釋放", line)
     arr = _arg(refs, 0)
     if not isinstance(arr, list):
         raise QMError("UBound 參數必須是陣列", line)
@@ -5374,12 +5534,16 @@ def _b_lbound(eng, refs, line):
 
 @_builtin("IsArray")
 def _b_isarray(eng, refs, line):
-    return isinstance(_arg(refs, 0), list)
+    value = _arg(refs, 0)
+    return isinstance(value, list) and not isinstance(value, _ErasedArray)
 
 
 # ---- 型別轉換與判斷
 @_builtin("CBool")
 def _b_cbool(eng, refs, line):
+    if _arg(refs, 0) is NULL:
+        raise QMError("型別不符：Null 不可轉成布林（Invalid use of Null）",
+                      line)
     return truthy(_arg(refs, 0), line)
 
 
@@ -5708,8 +5872,13 @@ def _b_datediff(eng, refs, line):
             (start.month - 1) // 3
     if interval == "m":
         return (end.year - start.year) * 12 + end.month - start.month
-    if interval in ("y", "d", "w"):
+    if interval in ("y", "d"):
         return delta.days
+    if interval == "w":
+        # Step16C：VBScript DateDiff "w"（Weekday）計完整週數，
+        # "ww" 計週界數；原 "w" 同 "d" 回天數（推定 VBS 標準語意）。
+        days = delta.days
+        return days // 7 if days >= 0 else -((-days) // 7)
     if interval == "ww":
         first = _int(refs, 3, line, 1) or 1
         if not 1 <= first <= 7:
@@ -5925,6 +6094,30 @@ def _b_execute(eng, refs, line):
     eng._register_procs(stmts)
     eng._exec_block(stmts)
     return EMPTY
+
+
+class _ProcRef(QMObject):
+    """GetRef("過程名") 回傳的可呼叫參照（VBScript 標準函數）。"""
+    qm_type_name = "Object"
+
+    def __init__(self, engine, name):
+        self.engine = engine
+        self.name = name
+
+    def default_call(self, refs, line=0):
+        return self.engine._call_proc(self.name.lower(), refs, line)
+
+    def call_member(self, name, refs, line=0):
+        return self.default_call(refs, line)
+
+
+@_builtin("GetRef")
+def _b_getref(eng, refs, line):
+    # Step16C：command.xml VBS 函數章節 GetRef 原未實作。
+    name = _str(refs, 0, line)
+    if name.lower() not in eng.procs:
+        raise QMError("GetRef 找不到過程：%s" % name, line)
+    return _ProcRef(eng, name)
 
 
 @_builtin("ScriptEngine")
@@ -6850,7 +7043,7 @@ for _n in ("instr instrrev filter ifcolor split").split():
 for _n in ("formatnumber formatpercent formatcurrency msgbox").split():
     _BUILTIN_MAX_ARGS[_n] = 5
 _BUILTIN_MAX_ARGS.update({
-    "rnd": 1, "randomize": 1, "replace": 6, "inputbox": 7,
+    "rnd": 1, "randomize": 1, "replace": 6, "inputbox": 7, "getref": 1,
     "dateadd": 5, "datediff": 7, "datepart": 5,
     "now": 0, "date": 0, "time": 0, "timer": 0,
     "scriptengine": 0, "scriptenginemajorversion": 0,
@@ -6883,7 +7076,11 @@ _NULL_PROPAGATE = set(
 
 # 不帶括號也可用的函數（x = WaitKey、x = Date 等）
 _BARE_FUNCTIONS = {"waitkey", "getlastkey", "waitclick", "getlastclick",
-                   "date", "time", "now", "rnd", "timer", "getthreadid"}
+                   "date", "time", "now", "rnd", "timer", "getthreadid",
+                   # Step16C：ScriptEngine* 無括號寫法原回 Empty
+                   "scriptengine", "scriptenginemajorversion",
+                   "scriptengineminorversion",
+                   "scriptenginebuildversion"}
 
 
 class _LibModule(QMObject):

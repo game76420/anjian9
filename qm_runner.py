@@ -321,7 +321,10 @@ def auto_run_plan(config):
 
 def countdown_next(remaining):
     """倒數一秒（純邏輯）：回傳 (新剩餘, 是否到時該執行)。"""
-    remaining = int(remaining) - 1
+    try:
+        remaining = int(remaining) - 1
+    except (TypeError, ValueError):
+        remaining = -1
     return max(remaining, 0), remaining <= 0
 
 
@@ -330,13 +333,20 @@ def stop_hotkey_for(config, general):
     DIALOG 352 預設）；無 ini→腳本自身 StopHotkey。回傳 (vk, mod)。"""
     config = config or {}
     general = general or {}
-    if int(config.get("stop_hotkey") or 0):
-        return int(config["stop_hotkey"]), \
-            int(config.get("stop_hotkey_mod") or 0)
+    def _safe_int(value, fallback=0):
+        try:
+            return int(value or fallback)
+        except (TypeError, ValueError):
+            return fallback
+
+    if _safe_int(config.get("stop_hotkey")):
+        return _safe_int(config["stop_hotkey"]), \
+            _safe_int(config.get("stop_hotkey_mod"))
     if config.get("has_ini"):
         return 123, 0
-    return int(general.get("StopHotkey", 123) or 123), \
-        int(general.get("StopHotkeyMod", 0) or 0)
+    # Step16C：.Q StopHotkey 非數字原 int() 崩潰小精靈啟動。
+    return _safe_int(general.get("StopHotkey", 123), 123) or 123, \
+        _safe_int(general.get("StopHotkeyMod", 0))
 
 
 def hotkey_action(hotkey_id):

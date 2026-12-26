@@ -59,6 +59,13 @@ except Exception:
     def set_window_icon(window, name="app"):
         return False
 
+try:
+    # Step16B：工具列提示原文表（STRING 33021-33035/33067/33068）
+    from qm_help import DESIGNER_ALIGN_TIPS, dialog_keys as _dialog_keys
+except Exception:  # pragma: no cover
+    DESIGNER_ALIGN_TIPS = {}
+    _dialog_keys = None
+
 def _theme_color():
     """Step5：選取框色跟隨主視窗主題（qmacro_py.ini theme 綠/藍）。"""
     parser = configparser.ConfigParser()
@@ -802,6 +809,26 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                                                 pady=2)
         return bar
 
+    def _bind_wheel(self, widget, canvas, recursive=True):
+        """Step16：滾輪捲 canvas（Windows <MouseWheel>+Linux Button-4/5），
+        遞迴綁子控件含下拉框；recursive=False 只綁本體防雙倍捲動。"""
+        def handler(event):
+            if getattr(event, "num", None) == 4:
+                units = -3
+            elif getattr(event, "num", None) == 5:
+                units = 3
+            else:
+                units = -3 if event.delta > 0 else 3
+            canvas.yview_scroll(units, "units")
+            return "break"
+        stack = [widget]
+        while stack:
+            w = stack.pop()
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                w.bind(seq, handler, add="+")
+            if recursive:
+                stack.extend(w.winfo_children())
+
     def _build(self):
         self.configure(bg="#f0f0f0")
         self._icon_refs = []
@@ -818,6 +845,43 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                            highlightthickness=1, highlightbackground="#c6c6c6")
         toolbox.grid(row=1, column=0, sticky="nsew")
         toolbox.pack_propagate(False)
+        # Step16：工具箱改 Canvas 捲動（小視窗高不足時 18 項不裁切），
+        # 捲軸先 pack 保留寬度，否則 expand canvas 佔滿擠掉捲軸。
+        self._tool_canvas = tk.Canvas(toolbox, bg="white",
+                                      highlightthickness=0,
+                                      yscrollincrement=25)
+        self._tool_scroll = ttk.Scrollbar(
+            toolbox, orient="vertical", command=self._tool_canvas.yview)
+        self._tool_canvas.configure(yscrollcommand=self._tool_scroll.set)
+        self._tool_scroll.pack(side="right", fill="y")
+        self._tool_canvas.pack(side="left", fill="both", expand=True)
+        _tool_inner = tk.Frame(self._tool_canvas, bg="white")
+        self._tool_inner = _tool_inner
+        _tool_win = self._tool_canvas.create_window(
+            (0, 0), window=_tool_inner, anchor="nw")
+        def _tool_configured(_e=None):
+            # Step16：內容溢出才顯示捲軸（正常高度不佔工具箱寬）；
+            # re-pack 用 before=canvas 保持先保留寬度，不被擠掉。
+            total = max(_tool_inner.winfo_reqheight(), 1)
+            self._tool_canvas.configure(
+                scrollregion=(0, 0,
+                              max(self._tool_canvas.winfo_width(), 1),
+                              total))
+            overflow = total > self._tool_canvas.winfo_height() + 2
+            if overflow and not self._tool_scroll.winfo_manager():
+                self._tool_scroll.pack(side="right", fill="y",
+                                       before=self._tool_canvas)
+            elif not overflow and self._tool_scroll.winfo_manager():
+                self._tool_scroll.pack_forget()
+                self._tool_canvas.yview_moveto(0)
+        self._tool_configured = _tool_configured
+        _tool_inner.bind("<Configure>", _tool_configured)
+        self._tool_canvas.bind(
+            "<Configure>",
+            lambda e: (self._tool_canvas.itemconfigure(_tool_win,
+                                                       width=e.width),
+                       _tool_configured()))
+        self._toolbox = toolbox
         self._tool_buttons = {}
         try:
             pointer = tk.PhotoImage(master=self, data=self._POINTER_B64)
@@ -829,7 +893,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         for ctype, label, img in tools:
             if img is not None:
                 self._icon_refs.append(img)
-            btn = tk.Button(toolbox, text=" " + label, image=img or "",
+            btn = tk.Button(_tool_inner, text=" " + label, image=img or "",
                             compound="left", anchor="w", relief="flat",
                             borderwidth=0, highlightthickness=0,
                             bg="white", activebackground="#cce8ff",
@@ -841,6 +905,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                          lambda _e, t=ctype: self._add_control(t, 20, 20))
                 btn.bind("<Enter>", lambda _e, t=ctype: self._update_help(t))
             self._tool_buttons[ctype] = btn
+        self._bind_wheel(_tool_inner, self._tool_canvas)
+        self._bind_wheel(self._tool_canvas, self._tool_canvas,
+                         recursive=False)
         # ---- 頂部工具列：預覽/設置界面＋編輯工具（照原圖順序）
         top = tk.Frame(self, bg="#f5f5f5", height=32,
                        highlightthickness=1, highlightbackground="#c6c6c6")
@@ -849,13 +916,24 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         run_img = get_icon("run", master=self)
         if run_img is not None:
             self._icon_refs.append(run_img)
-        tk.Button(top, text="預覽", image=run_img or "", compound="left",
-                  relief="flat", bg="#f5f5f5", font=FONT_SMALL, padx=6,
-                  command=self.preview).pack(side="left", pady=1)
+        _preview_btn = tk.Button(
+            top, text="預覽", image=run_img or "", compound="left",
+            relief="flat", bg="#f5f5f5", font=FONT_SMALL, padx=6,
+            command=self.preview)
+        _preview_btn.pack(side="left", pady=1)
+        # Step16B：STRING 33032 預覽 / 33033 設置界面提示
+        _preview_btn.bind(
+            "<Enter>", lambda _e: self._tip(
+                DESIGNER_ALIGN_TIPS.get("preview", "預覽")))
         self._setup_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(top, text="設置界面", variable=self._setup_var,
-                       bg="#f5f5f5", font=FONT_SMALL, relief="flat",
-                       command=self._setup_toggled).pack(side="left", padx=4)
+        _setup_check = tk.Checkbutton(
+            top, text="設置界面", variable=self._setup_var,
+            bg="#f5f5f5", font=FONT_SMALL, relief="flat",
+            command=self._setup_toggled)
+        _setup_check.pack(side="left", padx=4)
+        _setup_check.bind(
+            "<Enter>", lambda _e: self._tip(
+                DESIGNER_ALIGN_TIPS.get("setup", "設置界面")))
         self._align_btns = []
 
         def sep():
@@ -873,8 +951,11 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             btn.bind("<Enter>", lambda _e, t=tip: self._tip(t))
             return btn
         sep()
-        self._btn_delete = icon_btn("side_delete", "刪除選取控件",
-                                    self._delete_selected)
+        # Step16B：STRING 33035 刪除提示原文
+        self._btn_delete = icon_btn(
+            "side_delete",
+            DESIGNER_ALIGN_TIPS.get("delete", "刪除選取控件"),
+            self._delete_selected)
         sep()
         self._btn_cut = icon_btn("side_cut", "剪下", self.cut_selected)
         self._btn_copy = icon_btn("side_copy", "複製", self.copy_selected)
@@ -884,22 +965,34 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._btn_undo = icon_btn("side_undo", "撤銷", self._undo)
         self._btn_redo = icon_btn("side_redo", "重做", self._redo)
         sep()
-        # 對齊組（原圖灰色小圖示）：左/水平置中/右/上/垂直置中/下
-        for kind, tip in (("left", "左對齊"), ("hcenter", "水平置中對齊"),
-                          ("right", "右對齊"), ("top", "上對齊"),
-                          ("vcenter", "垂直置中對齊"), ("bottom", "下對齊")):
-            self._align_btn(top, kind, tip, lambda k=kind: self._align(k))
+        # 對齊組（原圖灰色小圖示）：左/居中/右/頂端/中間/底部。
+        # Step16B 提示照 STRING 33021/33068/33022/33023/33067/33024
+        # 原文（短提示+狀態說明），舊版自創「水平置中對齊/上對齊」。
+        for kind in ("left", "hcenter", "right", "top", "vcenter",
+                     "bottom"):
+            self._align_btn(top, kind,
+                            DESIGNER_ALIGN_TIPS.get(kind, kind),
+                            lambda k=kind: self._align(k))
         sep()
-        # 等寬/等高/等大小/水平居中/垂直居中（多選功能，單選時灰色同原圖）
-        for kind, tip in (("eqw", "等寬"), ("eqh", "等高"),
-                          ("eqboth", "等大小")):
-            self._align_btn(top, kind, tip, lambda k=kind: self._align(k))
+        # 同樣寬度/高度/寬度和高度（STRING 33025/33026/33027）
+        for kind in ("eqw", "eqh", "eqboth"):
+            self._align_btn(top, kind,
+                            DESIGNER_ALIGN_TIPS.get(kind, kind),
+                            lambda k=kind: self._align(k))
         sep()
-        for kind, tip in (("hcenter", "水平居中"), ("vcenter", "垂直居中")):
-            self._align_btn(top, kind, tip, lambda k=kind: self._align(k))
+        # 水準居中/垂直居中（STRING 33028/33029；與第一組置中鈕
+        # 同功能、提示原文不同，依 STRING 群組推定對映）
+        for kind, tip_key in (("hcenter", "hcenter2"),
+                              ("vcenter", "vcenter2")):
+            self._align_btn(top, kind,
+                            DESIGNER_ALIGN_TIPS.get(tip_key, kind),
+                            lambda k=kind: self._align(k))
         sep()
-        for kind, tip in (("hspace", "水平間距"), ("vspace", "垂直間距")):
-            self._align_btn(top, kind, tip, lambda k=kind: self._align(k))
+        # 水準/垂直等距放置（STRING 33030/33031）
+        for kind in ("hspace", "vspace"):
+            self._align_btn(top, kind,
+                            DESIGNER_ALIGN_TIPS.get(kind, kind),
+                            lambda k=kind: self._align(k))
         # ---- 中：畫布（白底＋605x246 窗體＋標尺箭頭）
         center = tk.Frame(self, bg="white", highlightthickness=1,
                           highlightbackground="#c6c6c6")
@@ -919,6 +1012,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             self.canvas.bind("<%s>" % _keysym,
                              lambda _e, a=_dx, b=_dy: self._nudge_selected(a, b))
         self.canvas.bind("<Button-3>", self._canvas_menu)
+        # Step16B：雙擊選項卡開 DIALOG 568 索引標籤設置頁面（推定入口，
+        # 原版入口無直接證據；屬性「自定義/更多設置」欄同義）
+        self.canvas.bind("<Double-Button-1>", self._canvas_double_click)
         self.canvas.bind("<Control-x>", lambda _e: self.cut_selected())
         self.canvas.bind("<Control-c>", lambda _e: self.copy_selected())
         self.canvas.bind("<Control-v>", lambda _e: self.paste_control())
@@ -942,12 +1038,17 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         holder = tk.Frame(props, bg="white")
         holder.pack(fill="both", expand=True)
         self._prop_canvas = tk.Canvas(holder, bg="white",
-                                      highlightthickness=0, width=253)
-        self._prop_canvas.pack(side="left", fill="both", expand=True)
+                                      highlightthickness=0, width=253,
+                                      yscrollincrement=24)
         self._prop_scroll = ttk.Scrollbar(
             holder, orient="vertical", command=self._prop_canvas.yview)
-        self._prop_scroll.pack(side="right", fill="y")
         self._prop_canvas.configure(yscrollcommand=self._prop_scroll.set)
+        # Step16：捲軸先 pack 保留寬度（舊順序 canvas expand 先佔滿、
+        # 捲軸被擠成 0 寬；自動顯示 re-pack 又不改順序，永遠不出現）
+        self._prop_scroll.pack(side="right", fill="y")
+        self._prop_canvas.pack(side="left", fill="both", expand=True)
+        self._bind_wheel(self._prop_canvas, self._prop_canvas,
+                         recursive=False)
         self._prop_grid = tk.Frame(self._prop_canvas, bg="white")
         self._prop_grid.columnconfigure(0, minsize=118)
         self._prop_grid.columnconfigure(1, weight=1)
@@ -989,15 +1090,16 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._help_text = tk.Text(self._help_body, height=5, font=FONT,
                                   relief="flat", bg="white", wrap="word",
                                   padx=10, pady=6)
-        self._help_text.pack(side="left", fill="both", expand=True)
         self._help_text.tag_configure(
             "title", foreground="#0a7d4f", font=("微軟正黑體", 14, "bold"))
         self._help_text.tag_configure("body", font=FONT, spacing3=4)
         scroll = ttk.Scrollbar(self._help_body, orient="vertical",
                                command=self._help_text.yview)
-        scroll.pack(side="right", fill="y")
+        scroll.pack(side="right", fill="y")  # Step16 捲軸先 pack
+        self._help_text.pack(side="left", fill="both", expand=True)
         self._help_text.configure(yscrollcommand=scroll.set,
                                   state="disabled")
+        self._help_scroll = scroll
         for widget in (self._help_text, self._help_body):
             widget.bind("<MouseWheel>", self._help_wheel)
             widget.bind("<Button-4>", self._help_wheel)
@@ -1062,15 +1164,25 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._prop_row += 1
 
     def _prop_grid_configured(self, _event=None):
-        self._prop_canvas.configure(
-            scrollregion=self._prop_canvas.bbox("all"))
+        # Step16：以 reqheight 同步 window 高度（收合分組後舊高度殘留
+        # 會讓 scrollregion 不縮、底部留白可捲），並夾住 yview。
+        total = max(self._prop_grid.winfo_reqheight(), 1)
         try:
-            overflow = (self._prop_grid.winfo_reqheight()
-                        > self._prop_canvas.winfo_height() + 2)
-            if overflow and not self._prop_scroll.winfo_ismapped():
-                self._prop_scroll.pack(side="right", fill="y")
-            elif not overflow and self._prop_scroll.winfo_ismapped():
+            self._prop_canvas.itemconfigure(self._prop_win, height=total)
+        except Exception:
+            pass
+        self._prop_canvas.configure(
+            scrollregion=(0, 0, max(self._prop_canvas.winfo_width(), 1),
+                          total))
+        try:
+            overflow = total > self._prop_canvas.winfo_height() + 2
+            if overflow and not self._prop_scroll.winfo_manager():
+                # before=canvas 保持捲軸在 pack 順序最前、先保留寬度
+                self._prop_scroll.pack(side="right", fill="y",
+                                       before=self._prop_canvas)
+            elif not overflow and self._prop_scroll.winfo_manager():
                 self._prop_scroll.pack_forget()
+                self._prop_canvas.yview_moveto(0)
         except Exception:
             pass
 
@@ -1133,7 +1245,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._prop_row += 1
 
     def _tip(self, text):
-        self.status.configure(text=text)
+        # STRING 提示格式「短提示\n狀態說明」；狀態列單行，攤平顯示
+        self._last_tip = text
+        self.status.configure(text=str(text).replace("\n", "："))
 
     def _setup_toggled(self):
         if not self._setup_var.get():
@@ -1877,6 +1991,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 for key, label, kind in fields:
                     self._field(key, label, kind)
             self._prop_canvas.yview_moveto(0)
+            # Step16：屬性欄重建後新子控件補滾輪（任意子控件可捲）
+            self._bind_wheel(self._prop_grid, self._prop_canvas)
+            self.after_idle(self._prop_grid_configured)
         for key, value in vals.items():
             if key in self._prop_vars:
                 self._prop_vars[key].set(value)
@@ -1939,15 +2056,16 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             if name != c["name"]:
                 if not name or any(ch in name
                                    for ch in ' \t=<>+-*/\\&(),."'):
+                    # STRING 62314 原文（舊版自創訊息）
                     self.status.configure(
-                        text="控件名稱不可空白或含運算符號：「%s」。" % name)
+                        text="控件命名不合法或者存在重名，請重新命名。")
                 elif name.lower() in _keywords:
                     self.status.configure(
-                        text="控件名稱不能以關鍵字來命名：「%s」。" % name)
+                        text="控件命名不合法或者存在重名，請重新命名。")
                 elif any(o is not c and o["name"] == name
                          for o in self.design["controls"]):
                     self.status.configure(
-                        text="已存在同名控件「%s」，請換一個名稱。" % name)
+                        text="控件命名不合法或者存在重名，請重新命名。")
                 else:
                     c["name"] = name
             c["visible"] = var("visible", "是") or "是"
@@ -2013,9 +2131,12 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
 
     @staticmethod
     def _sync_tab_pages(c, props):
-        """選項卡：頁數增減選項頁、頁名改目前頁（f040 預設頁1/2）。"""
+        """選項卡：頁數增減選項頁、頁名改目前頁（f040 預設頁1/2）。
+
+        Step16B：頁數上限照 STRING 62340「Tabs 設置選項頁數量，
+        範圍：1~100個」（舊版自創上限 20）。"""
         try:
-            count = max(1, min(20, int(props.get("page_count", 2))))
+            count = max(1, min(100, int(props.get("page_count", 2))))
         except (TypeError, ValueError):
             count = 2
         props["page_count"] = str(count)
@@ -2034,6 +2155,140 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             props["page_name"] = options[index]
         c["options"] = options
 
+    def _canvas_double_click(self, event):
+        index = self._hit(*self._to_logical(event))
+        if index is not None and \
+                self.design["controls"][index]["type"] == "tab":
+            self._selected = index
+            self._selected_set = {index}
+            self._redraw()
+            return self.open_tab_pages_dialog(index)
+        return None
+
+    def open_tab_pages_dialog(self, index=None):
+        """索引標籤控制項設置頁面（DIALOG 568，224x150）。
+
+        標題/確定/取消/「滑鼠按兩下清單可修改選項頁名」照模板；
+        新增/刪除選項頁照 STRING 62333「對選項卡進行添加、刪除
+        等操作」（按鈕名推定）；頁數上限 100 照 STRING 62340；
+        刪除時頁面範圍內有其他控件（中心點落入選項卡範圍，
+        推定歸屬）照 STRING 62338 確認。確定才寫回，取消不改。"""
+        if index is None:
+            index = self._selected
+        if index is None or index >= len(self.design["controls"]):
+            return None
+        ctrl = self.design["controls"][index]
+        if ctrl["type"] != "tab":
+            return None
+        pages = list(ctrl.get("options") or ["選項頁1"])
+        win = tk.Toplevel(self)
+        win.title("索引標籤控制項設置頁面")  # DIALOG 568
+        win.configure(bg=COLOR_BG)
+        win.transient(self)
+        win.resizable(False, False)
+        win.geometry("360x300")  # 224x150 DLU 換算（Linux 字體較寬）
+        lst = tk.Listbox(win, font=FONT, height=8, exportselection=False)
+        lst.pack(fill="both", expand=True, padx=10, pady=(10, 4))
+        name_var = tk.StringVar()
+        entry = ttk.Entry(win, textvariable=name_var, font=FONT)
+        entry.pack(fill="x", padx=10, pady=2)
+
+        def refresh(select=0):
+            lst.delete(0, "end")
+            for page in pages:
+                lst.insert("end", page)
+            if pages:
+                select = max(0, min(select, len(pages) - 1))
+                lst.selection_set(select)
+                lst.activate(select)
+                name_var.set(pages[select])
+
+        def current():
+            sel = lst.curselection()
+            return sel[0] if sel else None
+
+        def rename(_event=None):
+            i = current()
+            if i is not None:
+                name = name_var.get().strip()
+                if name:
+                    pages[i] = name
+                    refresh(i)
+            return "break" if _event is not None else None
+
+        def add_page():
+            if len(pages) >= 100:  # STRING 62340 範圍 1~100
+                self.status.configure(
+                    text="Tabs\n設置選項頁數量，範圍：1~100個。")
+                return
+            pages.append("選項頁%d" % (len(pages) + 1))
+            refresh(len(pages) - 1)
+
+        def delete_page():
+            i = current()
+            if i is None or len(pages) <= 1:
+                return
+            inside = [o for o in self.design["controls"]
+                      if o is not ctrl
+                      and ctrl["x"] <= o["x"] + o["w"] // 2
+                      <= ctrl["x"] + ctrl["w"]
+                      and ctrl["y"] <= o["y"] + o["h"] // 2
+                      <= ctrl["y"] + ctrl["h"]]
+            if inside and not messagebox.askyesno(
+                    "索引標籤控制項設置頁面",
+                    "你刪除的選項頁中有控件存在，是否要刪除？",  # 62338
+                    parent=win):
+                return
+            pages.pop(i)
+            refresh(min(i, len(pages) - 1))
+
+        def ok():
+            rename()
+            self._push_history()
+            ctrl["options"] = list(pages)
+            props = dict(ctrl.get("props") or {})
+            props["page_count"] = str(len(pages))
+            props["page_index"] = str(current() or 0)
+            props["page_name"] = pages[current() or 0]
+            ctrl["props"] = props
+            self._props_sig = None
+            self._redraw()
+            self._changed()
+            self._sync_props()
+            win.destroy()
+
+        lst.bind("<<ListboxSelect>>",
+                 lambda _e: name_var.set(
+                     pages[current()] if current() is not None else ""))
+        # DIALOG 568 提示：滑鼠按兩下清單可修改選項頁名
+        lst.bind("<Double-1>",
+                 lambda _e: (entry.focus_set(),
+                             entry.select_range(0, "end")))
+        entry.bind("<Return>", rename)
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", padx=10, pady=(4, 10))
+        ttk.Label(bar, text="滑鼠按兩下清單可修改選項頁名",
+                  font=FONT_SMALL).pack(side="left")
+        add_btn = ttk.Button(bar, text="新增", width=8,
+                             command=add_page)
+        add_btn.pack(side="right", padx=2)
+        del_btn = ttk.Button(bar, text="刪除", width=8,
+                             command=delete_page)
+        del_btn.pack(side="right", padx=2)
+        ok_btn = ttk.Button(bar, text="確定", width=10, command=ok)
+        ok_btn.pack(side="right", padx=2)
+        cancel_btn = ttk.Button(bar, text="取消", width=10,
+                                command=win.destroy)
+        cancel_btn.pack(side="right", padx=2)
+        refresh()
+        center_window(win, self)
+        if _dialog_keys is not None:
+            _dialog_keys(win, [lst, entry, add_btn, del_btn, ok_btn,
+                               cancel_btn],
+                         focus=lst, on_escape=win.destroy,
+                         on_return=ok)
+        win.grab_set()
+        return win
 
     def _draw_control(self, cv, c, x, y, selected):
         """畫布控件外觀照 video5：標籤純文字、單選○、多選☐、熱鍵

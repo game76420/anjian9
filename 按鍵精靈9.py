@@ -12,6 +12,7 @@ import configparser
 import difflib
 import zipfile
 import os
+import re  # Step16B 登錄帳號驗證（STRING 62303）
 import shutil
 import subprocess
 import sys
@@ -59,7 +60,7 @@ try:
     # Step15C：qmacro.ini 額外鍵 + STRING 未用訊息/篩選（qm_help）
     from qm_help import (qmacro_extra_apply, qmacro_extra_extract,
                          STRING_MESSAGES, tk_filetypes, show_update_reminder,
-                         SENTENCE_COLOR_CATEGORIES)
+                         SENTENCE_COLOR_CATEGORIES, PROP_DESCRIPTIONS)
 except Exception:
     _show_about_dialog = None
     _show_beginner_help = _show_whatsnew = _show_wqm_info = None
@@ -68,6 +69,7 @@ except Exception:
     upgrade_status_text = None
     qmacro_extra_apply = qmacro_extra_extract = None
     STRING_MESSAGES = {}
+    PROP_DESCRIPTIONS = {}
     tk_filetypes = None
     show_update_reminder = None
     SENTENCE_COLOR_CATEGORIES = ()
@@ -274,6 +276,27 @@ def _dialog_keys(win, widgets=(), focus=None, on_escape=None,
     if target is not None:
         win.after_idle(target.focus_set)
     return win
+
+
+def _bind_wheel_scroll(widget, canvas, recursive=True):
+    """Step16：滾輪捲 canvas（Windows <MouseWheel>+Linux Button-4/5），
+    遞迴綁子控件含下拉框；recursive=False 只綁本體防雙倍捲動。"""
+    def handler(event):
+        if getattr(event, "num", None) == 4:
+            units = -3
+        elif getattr(event, "num", None) == 5:
+            units = 3
+        else:
+            units = -3 if event.delta > 0 else 3
+        canvas.yview_scroll(units, "units")
+        return "break"
+    stack = [widget]
+    while stack:
+        w = stack.pop()
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            w.bind(seq, handler, add="+")
+        if recursive:
+            stack.extend(w.winfo_children())
 
 
 class MainWindow:
@@ -980,7 +1003,9 @@ class MainWindow:
                  ("發佈", "main_publish", 1, None, "對腳本發佈"),
                  ("神盾", "main_shield", 1, self._shendun,
                   "啟動按鍵精靈保護系統，讓按鍵精靈不受其他程式攻擊"),
-                 ("學習中心", "main_study", 1, self.show_help, "學習中心")]
+                 # STRING 33020 按鍵精靈學習資料（狀態列短提示）
+                 ("學習中心", "main_study", 1, self.show_help,
+                  "按鍵精靈學習資料")]
         self._banner_tools = []
         for text, icon, scale, func, tip in tools:
             img = self._icon(icon, scale=scale) if scale > 0 else \
@@ -1068,7 +1093,11 @@ class MainWindow:
         self.page_scripts = tk.Frame(body, bg="white")
         self.page_guide = tk.Frame(body, bg="white")
         self.page_find = self._build_online_page(
-            body, "找腳本", "原版「找腳本」為線上腳本庫服務。本復刻版本地降級："
+            body, "找腳本",
+            # STRING 62028 免費按鍵精靈腳本 / 61936 腳本網提示原文
+            "免費按鍵精靈腳本\n"
+            "點擊這裡瀏覽按鍵精靈腳本網，可以直接從網站下載腳本。\n"
+            "原版「找腳本」為線上腳本庫服務。本復刻版本地降級："
             "不連網、不假裝搜尋；可改用本機「腳本庫」查看 lib 命令庫，"
             "或用右側屬性面板「快查」搜尋本機腳本。")
         self.page_sell = self._build_online_page(
@@ -1076,14 +1105,15 @@ class MainWindow:
             "不連網、不假裝上架；可透過「發佈」導出腳本或製作按鍵小精靈分享。")
         self.page_member = self._build_online_page(
             body, "會員", "原版「會員」為線上帳號服務。本復刻版本地降級："
-            "無需登錄，所有本機功能直接可用。")
+            "無需登錄，所有本機功能直接可用。",
+            extra=("登錄", self.open_login_dialog))  # DIALOG 426
         for page in (self.page_scripts, self.page_guide, self.page_find,
                      self.page_sell, self.page_member):
             page.grid(row=0, column=0, sticky="nsew")
         self._build_scripts_page(self.page_scripts)
         self._build_guide_page(self.page_guide)
 
-    def _build_online_page(self, parent, title, text):
+    def _build_online_page(self, parent, title, text, extra=None):
         page = tk.Frame(parent, bg="white")
         tk.Label(page, text=title, font=("微軟正黑體", 20, "bold"),
                  bg="white", fg=self.c_dark).pack(anchor="w", padx=36,
@@ -1094,11 +1124,116 @@ class MainWindow:
         # Step15B：說明寬隨視窗伸展（上限 920，避免最大化整頁空白）
         page.bind("<Configure>", lambda e: desc.configure(
             wraplength=max(320, min(920, e.width - 72))), add="+")
-        tk.Button(page, text="回到寫腳本", font=FONT, bg="white",
+        row = tk.Frame(page, bg="white")
+        row.pack(anchor="w", padx=36, pady=18)
+        tk.Button(row, text="回到寫腳本", font=FONT, bg="white",
                   relief="groove", bd=1, cursor="hand2",
                   command=lambda: self.show_page("scripts")).pack(
-                      anchor="w", padx=36, pady=18)
+                      side="left")
+        if extra is not None:
+            tk.Button(row, text=extra[0], font=FONT, bg="white",
+                      relief="groove", bd=1, cursor="hand2",
+                      command=extra[1]).pack(side="left", padx=(10, 0))
         return page
+
+    def open_login_dialog(self):
+        """登錄（DIALOG 426）：用戶名:/密 碼:/伺服器:/自動登錄/
+        記住密碼/免費註冊/忘記密碼/登錄，控件序照模板。
+
+        本機降級：不連網、不存明文密碼；驗證照 STRING
+        62282/62303/62304 原文；通過後僅記用戶名與勾選至 settings。"""
+        win = tk.Toplevel(self.root)
+        win.title("登錄")  # DIALOG 426
+        win.configure(bg=COLOR_BG)
+        win.transient(self.root)
+        win.resizable(False, False)
+        win.geometry("340x300")
+        user_var = tk.StringVar(
+            value=str(self.settings.get("login_user", "") or ""))
+        pass_var = tk.StringVar()
+        server_var = tk.StringVar(
+            value=str(self.settings.get("login_server", "") or ""))
+        auto_var = tk.BooleanVar(
+            value=bool(self.settings.get("login_auto")))
+        remember_var = tk.BooleanVar(
+            value=bool(self.settings.get("login_remember")))
+        widgets = []
+        for label, var, show in (("用戶名:", user_var, ""),
+                                 ("密 碼:", pass_var, "*"),
+                                 ("伺服器:", server_var, "")):
+            row = ttk.Frame(win)
+            row.pack(fill="x", padx=18, pady=(12, 0))
+            ttk.Label(row, text=label, font=FONT, width=9).pack(
+                side="left")
+            entry = ttk.Entry(row, textvariable=var, font=FONT,
+                              show=show)
+            entry.pack(side="left", fill="x", expand=True)
+            widgets.append(entry)
+        checks = ttk.Frame(win)
+        checks.pack(fill="x", padx=18, pady=(12, 0))
+        auto_check = ttk.Checkbutton(checks, text="自動登錄",
+                                     variable=auto_var)
+        auto_check.pack(side="left")
+        remember_check = ttk.Checkbutton(checks, text="記住密碼",
+                                         variable=remember_var)
+        remember_check.pack(side="left", padx=(18, 0))
+        widgets += [auto_check, remember_check]
+        links = ttk.Frame(win)
+        links.pack(fill="x", padx=18, pady=(10, 0))
+
+        def _offline(what):
+            messagebox.showinfo(
+                "登錄", "%s為原版線上服務，本復刻版不連網（本機降級）。"
+                % what, parent=win)
+
+        for text in ("免費註冊", "忘記密碼"):
+            link = tk.Label(links, text=text, font=FONT, fg="#0645ad",
+                            bg=COLOR_BG, cursor="hand2")
+            link.pack(side="left", padx=(0, 18))
+            link.bind("<Button-1>",
+                      lambda _e, t=text: _offline(t))
+
+        def do_login():
+            user = user_var.get().strip()
+            password = pass_var.get()
+            if not user or not password:
+                messagebox.showwarning(
+                    "登錄", "帳號或者密碼為空，請您輸入後再登錄",  # 62282
+                    parent=win)
+                return
+            if not re.fullmatch(r"[A-Za-z0-9_@.\-]{3,32}", user):
+                messagebox.showwarning(
+                    "登錄", "用戶名為空或包含非法字元，請重新輸入",  # 62303
+                    parent=win)
+                return
+            if len(password) < 6 or not re.fullmatch(
+                    r"[!-~]+", password):
+                messagebox.showwarning(
+                    "登錄", "密碼為空或包含非法字元，請重新輸入",  # 62304
+                    parent=win)
+                return
+            self.settings["login_user"] = user
+            self.settings["login_server"] = server_var.get().strip()
+            self.settings["login_auto"] = 1 if auto_var.get() else 0
+            self.settings["login_remember"] = \
+                1 if remember_var.get() else 0
+            self._save_settings()
+            messagebox.showinfo(
+                "登錄",
+                "已記錄本機登錄資訊（用戶名：%s）。\n"
+                "本復刻版不連網驗證、不保存明文密碼（本機降級），"
+                "所有本機功能直接可用。" % user, parent=win)
+            win.destroy()
+
+        login_btn = ttk.Button(win, text="登錄", width=14,
+                               command=do_login)
+        login_btn.pack(pady=(16, 4))
+        widgets.append(login_btn)
+        center_window(win, self.root)
+        _dialog_keys(win, widgets, focus=widgets[0],
+                     on_escape=win.destroy, on_return=do_login)
+        win.grab_set()
+        return win
 
     def show_page(self, page):
         self.current_page = page
@@ -1147,8 +1282,11 @@ class MainWindow:
         cat_scroll = ttk.Scrollbar(left, orient="vertical",
                                    command=self.category_tree.yview)
         self.category_tree.configure(yscrollcommand=cat_scroll.set)
-        self.category_tree.pack(side="left", fill="both", expand=True)
+        # Step16：捲軸先 pack 保留寬度，expand 樹先佔滿會把捲軸
+        # 擠成 0 寬未 mapped（編輯器基本命令捲軸消失同根因）
         cat_scroll.pack(side="right", fill="y")
+        self.category_tree.pack(side="left", fill="both", expand=True)
+        self._cat_scroll = cat_scroll
         self.category_tree.bind("<<TreeviewSelect>>", self._on_category_select)
         self.category_tree.bind("<Button-3>", self._on_category_right_click)
         cat_bar = tk.Frame(self._cat_bar_holder, bg="white")
@@ -1208,8 +1346,10 @@ class MainWindow:
             yscroll.set(a, b), self._update_prop_button()),
             xscrollcommand=xscroll.set)
         xscroll.pack(side="bottom", fill="x")
+        yscroll.pack(side="right", fill="y")  # Step16 捲軸先於 expand 表格
         self.script_list.pack(side="left", fill="both", expand=True)
-        yscroll.pack(side="right", fill="y")
+        self._script_yscroll = yscroll
+        self._script_xscroll = xscroll
         self.script_list.bind("<Double-1>", lambda e: self.edit_selected())
         self.script_list.bind("<Button-1>", self._on_list_click)
         self.script_list.bind("<Button-3>", self._on_list_right_click)
@@ -1293,22 +1433,34 @@ class MainWindow:
         self._prop_tabs = {"prop": tab_prop, "desc": tab_desc}
         self._prop_comment = tk.Text(tab_desc, font=FONT_SMALL, wrap="word",
                                      relief="flat", bd=0)
-        self._prop_comment.pack(fill="both", expand=True, padx=6, pady=6)
+        _comment_scroll = ttk.Scrollbar(
+            tab_desc, orient="vertical",
+            command=self._prop_comment.yview)  # Step16 補捲軸
+        self._prop_comment.configure(yscrollcommand=_comment_scroll.set)
+        _comment_scroll.pack(side="right", fill="y", padx=(0, 6), pady=6)
+        self._prop_comment.pack(side="left", fill="both", expand=True,
+                                padx=(6, 0), pady=6)
+        self._prop_comment_scroll = _comment_scroll
         # 保存/恢復列（高49，白底，灰階圖+灰字，無按鈕框）
         btn_row = tk.Frame(tab_prop, bg="white", height=49)
         btn_row.pack(fill="x")
         btn_row.pack_propagate(False)
         # Step12F：bmp236 原圖兩格（63x24，含圖+保存/恢復文字，192 色鍵
         # 透明）換掉執行期灰階 save/up；列高49與右側樹格版面不動。
-        for text, icon, cmd, padx in (
-                ("保存", "prop_save", self._save_prop_panel, (26, 0)),
-                ("恢復", "prop_restore", self._update_prop_panel, (52, 0))):
+        # STRING 32827 保存當前腳本的屬性 / 32830 恢復到預設的屬性
+        for text, icon, cmd, padx, tip in (
+                ("保存", "prop_save", self._save_prop_panel, (26, 0),
+                 "保存當前腳本的屬性"),
+                ("恢復", "prop_restore", self._update_prop_panel, (52, 0),
+                 "恢復到預設的屬性")):
             img = self._icon(icon)
             btn = tk.Label(btn_row, text="" if img else text, image=img or "",
                            font=FONT_SMALL, bg="white",
                            fg="#666666", cursor="hand2")
             btn.pack(side="left", padx=padx)
             btn.bind("<Button-1>", lambda _e, c=cmd: c())
+            btn.bind("<Enter>",
+                     lambda _e, t=tip: self._set_status(t))
         # 屬性樹格（自繪格線，列高20）
         self._prop_state = {
             "desc": "", "file": "", "begin": (121, 0), "pause": (0, 0),
@@ -1321,17 +1473,20 @@ class MainWindow:
         self._prop_value_labels = {}
         self._prop_custom_open = False
         # Step15B：格區改 Canvas 捲動，保存列與說明框釘住不被擠出
-        _prop_canvas = tk.Canvas(tab_prop, bg="white", highlightthickness=0)
+        _prop_canvas = tk.Canvas(tab_prop, bg="white", highlightthickness=0,
+                                 yscrollincrement=20)
         _prop_scroll = ttk.Scrollbar(tab_prop, orient="vertical",
                                      command=_prop_canvas.yview)
         _prop_canvas.configure(yscrollcommand=_prop_scroll.set)
+        _prop_scroll.pack(side="right", fill="y")  # Step16 捲軸先 pack
         _prop_canvas.pack(side="left", fill="both", expand=True)
-        _prop_scroll.pack(side="right", fill="y")
         grid = tk.Frame(_prop_canvas, bg="white")
         _prop_win = _prop_canvas.create_window((0, 0), window=grid,
                                                anchor="nw")
-        grid.bind("<Configure>", lambda _e: _prop_canvas.configure(
-            scrollregion=_prop_canvas.bbox("all")))
+        self._prop_canvas = _prop_canvas
+        self._prop_scroll = _prop_scroll
+        self._prop_win = _prop_win
+        grid.bind("<Configure>", lambda _e: self._refresh_prop_scroll())
         _prop_canvas.bind("<Configure>", lambda e: _prop_canvas.itemconfigure(
             _prop_win, width=e.width))
         self._prop_grid = grid
@@ -1366,12 +1521,14 @@ class MainWindow:
                             highlightbackground="#c4c4c4",
                             highlightthickness=1)
         desc_box.pack(side="bottom", fill="x", padx=6, pady=6,
-                      before=_prop_canvas)
+                      before=_prop_scroll)
         desc_box.pack_propagate(False)
         self._prop_hint = tk.Label(desc_box, text="", font=FONT_SMALL,
                                    bg="#e9e9e9", fg="#888888",
                                    wraplength=240, justify="left")
         self._prop_hint.pack(anchor="nw", padx=6, pady=4)
+        _bind_wheel_scroll(grid, _prop_canvas)  # Step16 任意子控件滾輪
+        _bind_wheel_scroll(_prop_canvas, _prop_canvas, recursive=False)
         self._show_prop_tab("prop")
         self._refresh_prop_labels()
         if not self._prop_panel_visible:
@@ -1403,6 +1560,26 @@ class MainWindow:
             row._group_text = text
         return row
 
+    def _refresh_prop_scroll(self):
+        """Step16：屬性格 scrollregion 同步（收合自定義後舊高度殘留
+        會讓 scrollregion 不縮），並夾住 yview。"""
+        canvas = getattr(self, "_prop_canvas", None)
+        grid = getattr(self, "_prop_grid", None)
+        if canvas is None or grid is None or not canvas.winfo_exists():
+            return
+        total = max(grid.winfo_reqheight(), 1)
+        try:
+            canvas.itemconfigure(self._prop_win, height=total)
+        except Exception:
+            pass
+        canvas.configure(scrollregion=(
+            0, 0, max(canvas.winfo_width(), grid.winfo_reqwidth(), 1),
+            total))
+        max_first = max(0.0, (total - max(canvas.winfo_height(), 1))
+                        / float(total))
+        if canvas.yview()[0] > max_first:
+            canvas.yview_moveto(max_first)
+
     def _toggle_prop_custom(self, _event=None):
         self._prop_custom_open = not self._prop_custom_open
         head = self._prop_custom_head
@@ -1413,6 +1590,7 @@ class MainWindow:
             self._prop_custom.pack(fill="x", after=head)
         else:
             self._prop_custom.pack_forget()
+        self.root.after_idle(self._refresh_prop_scroll)  # Step16
 
     def _prop_field(self, parent, key, label_text, kind, values=None,
                     action=None):
@@ -1430,6 +1608,15 @@ class MainWindow:
         tk.Frame(row, bg="#f0f0f0", height=1).place(
             relx=0, rely=1.0, relwidth=1.0, anchor="sw")
         self._prop_value_labels[key] = value
+        # 欄位說明灰框：STRING 61991/61992/61994/61997/62007/
+        # 62024/62040/62084 原文（對映見 qm_help.PROP_DESCRIPTIONS）
+        _desc = PROP_DESCRIPTIONS.get(key)
+        if _desc:
+            def _show_desc(_e=None, t=_desc):
+                if hasattr(self, "_prop_hint"):
+                    self._prop_hint.configure(text=t)
+            row.bind("<Enter>", _show_desc)
+            value.bind("<Enter>", _show_desc)
         if kind:
             value.configure(cursor="hand2")
             value.bind("<Button-1>", lambda _e, k=key, kd=kind, v=values,
@@ -1970,8 +2157,9 @@ class MainWindow:
         ttk.Checkbutton(left, variable=self.no_guide_var, text="不再顯示",
                         command=self._on_no_guide).pack(
                             side="bottom", anchor="w", pady=4)
+        _recent_scroll.pack(side="right", fill="y", pady=4)  # Step16 先 pack
         self.recent_list.pack(side="left", fill="both", expand=True, pady=4)
-        _recent_scroll.pack(side="right", fill="y", pady=4)
+        self._recent_scroll = _recent_scroll
         self.recent_list.bind("<Double-1>", self._open_recent)
         # 右側吉祥物：原版藍機器人圖（缺檔退回文字）
         mascot = tk.Frame(bottom, bg="white")
@@ -2750,10 +2938,10 @@ class MainWindow:
                        padx=(0, 4) if side == "left" else (4, 0))
             txt = tk.Text(frame, font=FONT, wrap="none", bg="white", width=40,
                           relief="sunken", borderwidth=1)
-            txt.pack(side="left", fill="both", expand=True)
             scroll = ttk.Scrollbar(frame, orient="vertical",
                                    command=txt.yview)
-            scroll.pack(side="right", fill="y")
+            scroll.pack(side="right", fill="y")  # Step16 捲軸先 pack
+            txt.pack(side="left", fill="both", expand=True)
             txt.configure(yscrollcommand=scroll.set)
             txt.tag_configure("diff", background="#ffe1e1")
             txt.tag_configure("same", background="white")
@@ -2849,7 +3037,11 @@ class MainWindow:
         tk.Label(win, text="正在備份下面的腳本：", font=FONT,
                  bg=COLOR_BG).pack(anchor="w", padx=10, pady=(10, 4))
         listbox = tk.Listbox(win, font=FONT_SMALL)
-        listbox.pack(fill="both", expand=True, padx=10, pady=4)
+        _bk_scroll = ttk.Scrollbar(win, orient="vertical",
+                                   command=listbox.yview)  # Step16 補捲軸
+        listbox.configure(yscrollcommand=_bk_scroll.set)
+        _bk_scroll.pack(side="right", fill="y", pady=4)
+        listbox.pack(fill="both", expand=True, padx=(10, 0), pady=4)
         for path in paths:
             listbox.insert("end", os.path.relpath(path, self.script_dir))
         state = {"cancelled": False, "done": False}
@@ -3207,9 +3399,10 @@ class MainWindow:
         group.pack(fill="both", expand=True, padx=10, pady=6)
         text = tk.Text(group, font=FONT, wrap="none", bg="white",
                        relief="sunken", borderwidth=1)
-        text.pack(side="left", fill="both", expand=True, padx=6, pady=6)
         scroll = ttk.Scrollbar(group, orient="vertical", command=text.yview)
-        scroll.pack(side="right", fill="y", pady=6)
+        scroll.pack(side="right", fill="y", padx=(0, 6), pady=6)
+        text.pack(side="left", fill="both", expand=True, padx=(6, 0),
+                  pady=6)  # Step16 捲軸先 pack
         text.configure(yscrollcommand=scroll.set)
         name_row = tk.Frame(win, bg=COLOR_BG)
         name_row.pack(fill="x", padx=10, pady=4)
@@ -3540,6 +3733,16 @@ class MainWindow:
             filetypes=[("按鍵精靈腳本", "*.Q"), ("所有檔案", "*.*")],
             initialdir=os.path.dirname(path), parent=self.root)
         if target:
+            # STRING 62142：存到腳本目錄外警告（確認續存推定）
+            _dir = os.path.abspath(os.path.dirname(target))
+            _base = os.path.abspath(self.script_dir)
+            if os.path.commonpath([_dir, _base]) != _base:
+                if not messagebox.askokcancel(
+                        "另存為",
+                        "#1024：你所保存的路徑不在按鍵精靈的QMScript"
+                        "目錄下，請確認路徑！",
+                        parent=self.root):
+                    return
             try:
                 shutil.copyfile(path, target)
                 self.refresh()
@@ -3610,13 +3813,18 @@ class MainWindow:
                     data = base64.b64encode(fh.read())
                 with open(target, "wb") as fh:
                     fh.write(b"QM-PY-ENCRYPTED-1\n" + data)
+            # STRING 62161 加密已成功完成。（降級格式註明保留）
             messagebox.showinfo(
                 "製作加密腳本",
-                "已輸出：%s\n（此為本復刻版的簡單封裝格式，非原版加密格式，"
+                "加密已成功完成。\n已輸出：%s\n"
+                "（此為本復刻版的簡單封裝格式，非原版加密格式，"
                 "原版按鍵精靈無法直接開啟；本程式可開啟運行。）" % target,
                 parent=self.root)
         except OSError as exc:
-            messagebox.showerror("製作加密腳本", "失敗：%s" % exc, parent=self.root)
+            # STRING 62160 出現問題，加密不成功。
+            messagebox.showerror(
+                "製作加密腳本", "出現問題，加密不成功。\n%s" % exc,
+                parent=self.root)
 
     # ------------------------------------------------------------ UserVar 設置
     def _uservar_ini_path(self, path):
@@ -3788,6 +3996,15 @@ class MainWindow:
                 self.bridge.call_in_main(lambda: self._log_run(
                     name, "錯誤%s：%s" % (("第 %s 行" % line) if line else "",
                                           exc)))
+                # STRING 62159：腳本錯誤問是否打開編輯器查看
+                def _ask_open_editor():
+                    if messagebox.askyesno(
+                            "運行腳本",
+                            "您的腳本存在錯誤，無法正常運行。\n\n"
+                            "您需要現在就打開腳本編輯器查看錯誤嗎？",
+                            parent=self.root):
+                        self._open_editor(qs)
+                self.bridge.call_in_main(_ask_open_editor)
                 # Step13 神盾：引擎異常自動重啟（用戶主動停止不重啟）
                 if self._shield is not None and not stop_flag.is_set():
                     self.bridge.call_in_main(
@@ -3887,7 +4104,11 @@ class MainWindow:
                                  ("elapsed", "已運行", 90)):
             tree.heading(col, text=text)
             tree.column(col, width=width, anchor="center" if col != "name" else "w")
-        tree.pack(fill="both", expand=True, padx=8, pady=8)
+        _task_scroll = ttk.Scrollbar(win, orient="vertical",
+                                     command=tree.yview)  # Step16 補捲軸
+        tree.configure(yscrollcommand=_task_scroll.set)
+        _task_scroll.pack(side="right", fill="y", pady=8)
+        tree.pack(fill="both", expand=True, padx=(8, 0), pady=8)
         row_paths = {}
 
         def selected():
@@ -4124,10 +4345,25 @@ class MainWindow:
                 icon_file=elf.get("icon_file"),
                 stop_hotkey=choice.get("stop_hotkey", 123),
                 stop_hotkey_mod=choice.get("stop_hotkey_mod", 0))
-            messagebox.showinfo("製作按鍵小精靈",
-                                result.get("message") or
-                                ("已產出小精靈：%s" % result.get("path")),
-                                parent=self.root)
+            # STRING 62038 恭喜您，小精靈製作成功！…是否打開資料夾
+            _out = result.get("path") or choice["out_zip"]
+            if messagebox.askyesno(
+                    "製作按鍵小精靈",
+                    "恭喜您，小精靈製作成功！\n%s\n"
+                    "是否打開生成小精靈所在的資料夾？" % _out,
+                    parent=self.root):
+                folder = os.path.dirname(os.path.abspath(_out))
+                try:
+                    if sys.platform == "win32":
+                        subprocess.Popen(
+                            ["explorer", "/select,",
+                             os.path.abspath(_out)])
+                    elif sys.platform == "darwin":
+                        subprocess.Popen(["open", folder])
+                    else:
+                        subprocess.Popen(["xdg-open", folder])
+                except Exception:
+                    pass
         except Exception as exc:
             messagebox.showerror("製作按鍵小精靈", "打包失敗：%s" % exc,
                                  parent=self.root)
@@ -4250,9 +4486,15 @@ class MainWindow:
         win.title("刪除工具")
         win.configure(bg=COLOR_BG)
         win.transient(self.root)
-        listbox = tk.Listbox(win, width=36, height=min(10, len(tools)),
-                             font=FONT)
-        listbox.pack(padx=10, pady=10)
+        _lb_frame = tk.Frame(win, bg=COLOR_BG)
+        _lb_frame.pack(padx=10, pady=10)
+        listbox = tk.Listbox(_lb_frame, width=36,
+                             height=min(10, len(tools)), font=FONT)
+        _lb_scroll = ttk.Scrollbar(_lb_frame, orient="vertical",
+                                   command=listbox.yview)  # Step16 補捲軸
+        listbox.configure(yscrollcommand=_lb_scroll.set)
+        _lb_scroll.pack(side="right", fill="y")
+        listbox.pack(side="left", fill="both", expand=True)
         for name, path in tools:
             listbox.insert("end", "%s（%s）" % (name, path))
         listbox.selection_set(0)
@@ -4519,9 +4761,16 @@ class MainWindow:
              "循環", "其它控制", "副程式/函數"), _color_keys))
         color_vars = {key: tk.StringVar(value=str(s.get(key, "#000000")))
                       for _label, key in color_categories}
-        color_box = tk.Listbox(fmt, height=6, width=24, font=FONT,
+        _color_frame = ttk.Frame(fmt)
+        _color_frame.grid(row=2, column=1, sticky="w", padx=4, pady=4)
+        color_box = tk.Listbox(_color_frame, height=6, width=24, font=FONT,
                                exportselection=False)
-        color_box.grid(row=2, column=1, sticky="w", padx=4, pady=4)
+        _color_scroll = ttk.Scrollbar(
+            _color_frame, orient="vertical",
+            command=color_box.yview)  # Step16 補捲軸
+        color_box.configure(yscrollcommand=_color_scroll.set)
+        _color_scroll.pack(side="right", fill="y")
+        color_box.pack(side="left", fill="both", expand=True)
         for label, _key in color_categories:
             color_box.insert("end", label)
         color_box.selection_set(0)
@@ -4822,6 +5071,11 @@ class MainWindow:
             autocomplete_var.set(True)
             strip_blank_var.set(False)
             upgrade_var.set(True)
+            # Step16B：Step15C 新增三勾選漏重置（預設值照 settings
+            # 預設：recompose 0 / blank_tips 1 / system_log 0）
+            recompose_open_var.set(False)
+            blank_tips_var.set(True)
+            system_log_var.set(False)
 
         frame = ttk.Frame(win)
         frame.pack(fill="x", padx=10, pady=(0, 12))
@@ -4933,14 +5187,44 @@ class MainWindow:
         tk.Label(win, text=IMPORTER_STRINGS.get(117, ""), font=FONT_SMALL,
                  bg=COLOR_BG, justify="left").pack(
             anchor="w", padx=12, pady=2)
+        # Importer DIALOG 130 群組標題 + STRING 118
+        tk.Label(win, text=wizard.get("add_label", "添加需要導入的腳本"),
+                 font=FONT_BOLD, bg=COLOR_BG).pack(
+                     anchor="w", padx=12, pady=(6, 0))
+        tk.Label(win, text=IMPORTER_STRINGS.get(
+            118, "按兩下檔可以查看導入前後改動"),
+            font=FONT_SMALL, bg=COLOR_BG, fg="#666666").pack(
+                anchor="w", padx=12, pady=2)
         listbox = tk.Listbox(win, font=FONT, height=12)
-        listbox.pack(fill="both", expand=True, padx=12, pady=6)
+        _imp_scroll = ttk.Scrollbar(win, orient="vertical",
+                                    command=listbox.yview)  # Step16 補捲軸
+        listbox.configure(yscrollcommand=_imp_scroll.set)
+        _imp_scroll.pack(side="right", fill="y", pady=6)
+        listbox.pack(fill="both", expand=True, padx=(12, 0), pady=6)
         files = []
 
         def refresh_list():
             listbox.delete(0, "end")
             for path in files:
                 listbox.insert("end", path)
+
+        def view_original(_event=None):
+            # STRING 117.2 按兩下檔列表可以直接查看原始檔案
+            sel = listbox.curselection()
+            if not sel or sel[0] >= len(files):
+                return
+            path = files[sel[0]]
+            try:
+                with open(path, "rb") as fh:
+                    raw = fh.read(200000)
+                text = decode_text(raw) if decode_text else \
+                    raw.decode("utf-8", "replace")
+            except OSError as exc:
+                messagebox.showerror(win.title(), str(exc), parent=win)
+                return
+            show_text_dialog(win, os.path.basename(path), text)
+
+        listbox.bind("<Double-1>", view_original)
 
         def add_paths(paths):
             for path in paths:
@@ -4977,13 +5261,34 @@ class MainWindow:
                 return
             win.title(wizard.get("steps", ("", "正在導入"))[1]
                       if len(wizard.get("steps", ())) > 1 else win.title())
+            # Importer DIALOG 132 正在導入：progress + %d/%d + log 清單
+            progress_frame.pack(fill="x", padx=12, pady=(0, 6),
+                                before=bar)
+            progress_bar.configure(maximum=max(1, len(files)), value=0)
+            progress_label.configure(
+                text="%s 0/%d" % (wizard.get("importing", "正在導入"),
+                                   len(files)))
+            win.update_idletasks()
             started = time.time()
             ok = fail = 0
             log_lines = []
+            done_count = [0]
+
+            def _progress(path, note):
+                done_count[0] += 1
+                progress_bar.configure(value=done_count[0])
+                progress_label.configure(
+                    text="%s %d/%d" % (
+                        wizard.get("importing", "正在導入"),
+                        done_count[0], len(files)))
+                log_list.insert("end", "%s：%s" % (note, path))
+                log_list.see("end")
+                win.update_idletasks()
             lib_dir = os.path.join(resource_base_dir(), "lib")
             for path in list(files):
                 if not os.path.isfile(path):
                     fail += 1
+                    _progress(path, "失敗")
                     messagebox.showerror(
                         win.title(),
                         IMPORTER_STRINGS.get(115, "檔%s不存在！")
@@ -5001,6 +5306,7 @@ class MainWindow:
                         break
                     if choice == "ignore":  # Importer 忽略=放棄當前
                         fail += 1
+                        _progress(path, "忽略")
                         continue
                     if choice == "retry":
                         target = self._unique_path(
@@ -5019,9 +5325,11 @@ class MainWindow:
                         shutil.copyfile(path, target)
                         log_lines.append((1, "skip", path))
                     ok += 1
+                    _progress(path, "成功")
                 except Exception as exc:
                     fail += 1
                     log_lines.append((1, "fail", "%s（%s）" % (path, exc)))
+                    _progress(path, "失敗")
             elapsed = int((time.time() - started) * 1000)
             log_path = os.path.join(
                 app_base_dir(), wizard.get("log_file", "Import.log"))
@@ -5037,14 +5345,43 @@ class MainWindow:
             self.refresh()
             win.title(wizard.get("steps", ("", "", "完成"))[2]
                       if len(wizard.get("steps", ())) > 2 else win.title())
-            messagebox.showinfo(
-                win.title(),
-                "%s\n成功 %d 條，失敗 %d 條，用時 %d 毫秒\n日誌：%s"
+            # Importer DIALOG 133 完成：導入完成 + 查看日誌檔鈕
+            done_label.configure(
+                text="%s\n成功 %d 條，失敗 %d 條，用時 %d 毫秒\n日誌：%s"
                 % (IMPORTER_STRINGS.get(113, "檔導入成功！")
                    if fail == 0 else wizard.get("done", "導入完成"),
-                   ok, fail, elapsed, log_path), parent=win)
-            win.destroy()
+                   ok, fail, elapsed, log_path))
+            done_frame.pack(fill="x", padx=12, pady=(0, 6), before=bar)
+            view_log_btn.configure(
+                command=lambda: show_text_dialog(
+                    win, wizard.get("view_log", "查看日誌檔"),
+                    _read_log(log_path)))
+            view_log_btn.focus_set()
 
+        def _read_log(path):
+            try:
+                with open(path, "rb") as fh:
+                    return fh.read().decode("big5", "replace")
+            except OSError as exc:
+                return str(exc)
+
+        # DIALOG 132/133 進度/完成區（導入前隱藏）
+        progress_frame = ttk.Frame(win)
+        progress_label = tk.Label(progress_frame, font=FONT,
+                                  bg=COLOR_BG, text="")
+        progress_label.pack(anchor="w")
+        progress_bar = ttk.Progressbar(progress_frame, orient="horizontal",
+                                       mode="determinate")
+        progress_bar.pack(fill="x", pady=2)
+        log_list = tk.Listbox(progress_frame, font=FONT_SMALL, height=5)
+        log_list.pack(fill="x")
+        done_frame = ttk.Frame(win)
+        done_label = tk.Label(done_frame, font=FONT, bg=COLOR_BG,
+                              justify="left", text="")
+        done_label.pack(anchor="w")
+        view_log_btn = ttk.Button(
+            done_frame, text=wizard.get("view_log", "查看日誌檔"))
+        view_log_btn.pack(anchor="w", pady=4)
         bar = ttk.Frame(win)
         bar.pack(pady=(0, 10))
         buttons = []

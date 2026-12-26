@@ -350,6 +350,8 @@ class Backend:
 
     def mouse_down(self, button="left", sim=0):
         button = str(button).lower()
+        if button not in self._BTN_FLAGS:
+            button = "left"
         sim = int(sim or 0)
         if sim:
             self._record("mouse_down_hs", button, sim)
@@ -362,6 +364,8 @@ class Backend:
 
     def mouse_up(self, button="left", sim=0):
         button = str(button).lower()
+        if button not in self._BTN_FLAGS:
+            button = "left"
         sim = int(sim or 0)
         if sim:
             self._record("mouse_up_hs", button, sim)
@@ -373,7 +377,13 @@ class Backend:
 
     def mouse_click(self, button="left", count=1, double=False, sim=0):
         button = str(button).lower()
-        count = max(1, int(count))
+        if button not in self._BTN_FLAGS:
+            button = "left"
+        count = int(count)
+        if count <= 0:
+            # Step16C：LeftClick 0/負次數原被 max(1) 強制點 1 次
+            # （command.ini LeftClick {次數}；引擎層已擋、後端直呼未擋）。
+            return
         sim = int(sim or 0)
         if not sim:
             self._record("mouse_click", button, count, bool(double))
@@ -404,6 +414,8 @@ class Backend:
 
     def mouse_wheel(self, amount):
         amount = int(amount)
+        if amount == 0:
+            return
         self._record("mouse_wheel", amount)
         if self.is_windows:
             # 原版 MouseWheel 1 = 向上滾一格；WHEEL_DELTA=120
@@ -524,7 +536,10 @@ class Backend:
 
     def key_press(self, vk, count=1, sim=0):
         vk = int(vk)
-        count = max(1, int(count))
+        count = int(count)
+        if count <= 0 or vk <= 0:
+            # Step16C：KeyPress 次數 0/負或鍵碼 0 原強制按 1 次。
+            return
         sim = int(sim or 0)
         self._last_key = vk
         if not sim:
@@ -700,6 +715,10 @@ class Backend:
             y1, y2 = y2, y1
         w, h = x2 - x1 + 1, y2 - y1 + 1
         if w <= 0 or h <= 0:
+            return (0, 0, b"")
+        if w * h > 64 * 1024 * 1024:
+            # Step16C：超大區域原配置巨量記憶體 MemoryError 崩潰；
+            # 回空圖讓找色/找圖走找不到路徑（推定上限 64M 像素）。
             return (0, 0, b"")
         if not self.is_windows:
             buf = bytearray(w * h * 3)

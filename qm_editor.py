@@ -48,6 +48,7 @@ import configparser
 import os
 import re
 import shutil
+import subprocess  # Step16B 導出命令庫開資料夾（STRING 62324）
 import sys
 import tempfile
 import threading
@@ -1665,13 +1666,17 @@ class EditorWindow(tk.Toplevel):
             with open(target, "wb") as fh:
                 fh.write(b"QM-PY-ENCRYPTED-1\n" + data)
         except OSError as exc:
-            messagebox.showerror("製作加密腳本", "失敗：%s" % exc,
-                                 parent=self)
+            # STRING 62160 出現問題，加密不成功。
+            messagebox.showerror(
+                "製作加密腳本", "出現問題，加密不成功。\n%s" % exc,
+                parent=self)
             return
         self.status.configure(text="已製作加密腳本：%s" % target)
+        # STRING 62161 加密已成功完成。（降級格式註明保留）
         messagebox.showinfo(
             "製作加密腳本",
-            "已輸出：%s\n（本復刻版簡單封裝格式，非原版加密格式，"
+            "加密已成功完成。\n已輸出：%s\n"
+            "（本復刻版簡單封裝格式，非原版加密格式，"
             "原版按鍵精靈無法直接開啟；本程式可開啟運行。）" % target,
             parent=self)
 
@@ -1693,7 +1698,13 @@ class EditorWindow(tk.Toplevel):
         text = tk.Text(win, font=FONT, wrap="none", bg="white",
                        relief="sunken", borderwidth=1)
         text.insert("1.0", self.get_code())
-        text.pack(fill="both", expand=True, padx=10, pady=4)
+        _ys = self._thin_scrollbar(win, command=text.yview)  # Step16 補捲軸
+        _xs = self._thin_scrollbar(win, orient="horizontal",
+                                   command=text.xview)
+        text.configure(yscrollcommand=_ys.set, xscrollcommand=_xs.set)
+        _xs.pack(side="bottom", fill="x", padx=10)
+        _ys.pack(side="right", fill="y", pady=4)
+        text.pack(fill="both", expand=True, padx=(10, 0), pady=4)
         bar = tk.Frame(win, bg=COLOR_BG)
         bar.pack(fill="x", padx=10, pady=8)
 
@@ -1942,9 +1953,12 @@ class EditorWindow(tk.Toplevel):
                             borderwidth=0, elementborderwidth=0,
                             highlightthickness=0)
 
-    def _bind_wheel(self, widget, scroll):
+    def _bind_wheel(self, widget, scroll, recursive=True,
+                    include_all=False):
         """滑鼠滾輪捲動：Windows <MouseWheel> + Linux <Button-4/5>。
-        scroll(units) 由呼叫端提供；遞迴綁子控件（自有捲動的列表除外）。"""
+        scroll(units) 由呼叫端提供；遞迴綁子控件（自有捲動的列表除外；
+        include_all=True 時連下拉框等子控件也捲外層面板，Step16）。
+        recursive=False 只綁本體，避免 canvas+inner 重複綁造成雙倍捲動。"""
         def handler(event):
             if getattr(event, "num", None) == 4:
                 units = -3
@@ -1957,12 +1971,14 @@ class EditorWindow(tk.Toplevel):
         stack = [widget]
         while stack:
             w = stack.pop()
-            if w is not widget and w.winfo_class() in (
-                    "Listbox", "Text", "Treeview", "TCombobox"):
+            if (not include_all and w is not widget
+                    and w.winfo_class() in (
+                        "Listbox", "Text", "Treeview", "TCombobox")):
                 continue
             for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
                 w.bind(seq, handler, add="+")
-            stack.extend(w.winfo_children())
+            if recursive:
+                stack.extend(w.winfo_children())
 
     def _build_commands_panel(self):
         panel = ttk.Frame(self._left_holder)
@@ -2037,12 +2053,22 @@ class EditorWindow(tk.Toplevel):
         tree_frame = ttk.Frame(all_tab)
         tree_frame.pack(fill="both", expand=True, padx=4)
         self.cmd_tree = tk.Canvas(tree_frame, bg="white",
-                                  highlightthickness=0)
+                                  highlightthickness=0,
+                                  yscrollincrement=21,
+                                  xscrollincrement=24)
         tree_scroll = self._thin_scrollbar(tree_frame,
                                            command=self.cmd_tree.yview)
-        self.cmd_tree.configure(yscrollcommand=tree_scroll.set)
-        self.cmd_tree.pack(side="left", fill="both", expand=True)
+        tree_xscroll = self._thin_scrollbar(
+            tree_frame, orient="horizontal", command=self.cmd_tree.xview)
+        self.cmd_tree.configure(yscrollcommand=tree_scroll.set,
+                                xscrollcommand=tree_xscroll.set)
+        # Step16：捲軸先 pack 保留寬度，否則 expand 的 canvas 先佔滿
+        # 整欄、捲軸被擠成 0 寬未 mapped（基本命令捲軸消失同根因）。
+        tree_xscroll.pack(side="bottom", fill="x")
         tree_scroll.pack(side="right", fill="y")
+        self.cmd_tree.pack(side="left", fill="both", expand=True)
+        self._cmd_tree_scroll = tree_scroll
+        self._cmd_tree_xscroll = tree_xscroll
         self.cmd_tree.bind("<Button-1>", self._cmd_tree_click)
         self.cmd_tree.bind("<Double-1>", self._cmd_tree_double)
         self._bind_wheel(self.cmd_tree,
@@ -2070,7 +2096,7 @@ class EditorWindow(tk.Toplevel):
         if not hasattr(self, "_accordions"):
             self._accordions = []
         entry = {"title": title, "state": state, "body": body,
-                 "header": None, "arrow": None}
+                 "header": None, "arrow": None, "holder": holder}
         self._accordions.append(entry)
         header = tk.Canvas(holder, height=30, bg="white",
                            highlightthickness=0, cursor="hand2")
@@ -2110,6 +2136,14 @@ class EditorWindow(tk.Toplevel):
                 body.pack(fill="x", pady=(2, 0))
             else:
                 body.pack_forget()
+            # Step16：開合後更新 scrollregion（收合時 inner 高度不會
+            # 自動縮回，舊 scrollregion 殘留）；展開自動捲到該分類頂部，
+            # 分類按鈕（holder）隨內容一起捲動。
+            refresh = getattr(self, "_refresh_basic_scroll", None)
+            if refresh is not None:
+                self.after_idle(
+                    lambda: refresh(scroll_to=holder if state["open"]
+                                    else None))
         entry["toggle"] = toggle
         entry["header"] = header
         entry["arrow"] = header
@@ -2139,28 +2173,59 @@ class EditorWindow(tk.Toplevel):
                   activebackground="#dde3f2", relief="ridge", borderwidth=1,
                   command=func).pack(side="right", padx=2, ipadx=4, ipady=1)
 
+    def _refresh_basic_scroll(self, scroll_to=None):
+        """Step16：同步基本命令 scrollregion 並夾住 yview。
+
+        inner 實際高度在收合後不會自動縮回（canvas window 尺寸殘留），
+        故以 reqheight 明確設定 window 高度再算 scrollregion；
+        scroll_to 給分類 holder 時捲到該分類頂部。"""
+        canvas = getattr(self, "_basic_canvas", None)
+        inner = getattr(self, "_basic_inner", None)
+        if canvas is None or inner is None or not canvas.winfo_exists():
+            return
+        if getattr(self, "_basic_refreshing", False):
+            return
+        self._basic_refreshing = True
+        try:
+            inner.update_idletasks()
+            total = max(inner.winfo_reqheight(), 1)
+            width = max(canvas.winfo_width(), inner.winfo_reqwidth(), 1)
+            canvas.itemconfigure(self._basic_window_id,
+                                 width=canvas.winfo_width() or width,
+                                 height=total)
+            canvas.configure(scrollregion=(0, 0, width, total))
+            view_h = max(canvas.winfo_height(), 1)
+            max_first = max(0.0, (total - view_h) / float(total))
+            if scroll_to is not None:
+                inner.update_idletasks()
+                top = scroll_to.winfo_y()
+                canvas.yview_moveto(min(top / float(total), max_first))
+            elif canvas.yview()[0] > max_first:
+                canvas.yview_moveto(max_first)
+        finally:
+            self._basic_refreshing = False
+
     def _build_basic_commands(self, parent):
-        canvas = tk.Canvas(parent, bg="white", highlightthickness=0)  # video6 左內容白底內縮
+        canvas = tk.Canvas(parent, bg="white", highlightthickness=0,
+                           yscrollincrement=24)  # video6 左內容白底內縮
         scrollbar = self._thin_scrollbar(parent, command=canvas.yview)
         self._basic_canvas = canvas
         inner = tk.Frame(canvas, bg="white")
         self._basic_inner = inner
-        inner.bind("<Configure>",
-                   lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        self._basic_window_id = window_id
+        inner.bind("<Configure>",
+                   lambda _e: self._refresh_basic_scroll())
         canvas.bind("<Configure>",
                     lambda e: canvas.itemconfigure(window_id, width=e.width))
-        def _basic_scroll_set(first, last):
-            scrollbar.set(first, last)
-            # Step15B 內容未溢出時隱藏捲軸，不佔左欄寬
-            if float(first) <= 0.0 and float(last) >= 1.0:
-                if scrollbar.winfo_ismapped():
-                    scrollbar.pack_forget()
-            elif not scrollbar.winfo_ismapped():
-                scrollbar.pack(side="right", fill="y")
-        canvas.configure(yscrollcommand=_basic_scroll_set)
-        canvas.pack(side="left", fill="both", expand=True)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        # Step16 根因修正：捲軸必須先 pack 保留 12px。舊順序 canvas
+        # (expand, req 寬>欄寬) 先佔滿整欄，捲軸 parcel=0 未 mapped；
+        # 自動隱藏邏輯又以 winfo_ismapped 判斷、re-pack 不改順序，
+        # 展開後永遠叫不回來。改恆顯示細捲軸（width=12 照原版），
+        # 展開溢出必可見可拖、版面不跳動。
         scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
         self._basic_scrollbar = scrollbar
 
         # ---- 鍵盤命令（Step10 表單欄位照原版截圖）
@@ -2650,9 +2715,17 @@ class EditorWindow(tk.Toplevel):
             _lb.pack(side="left", padx=(0, 10))
             _lb.bind("<Button-1>", lambda _e: self.open_learning())
 
-        # 連續捲動：滾輪在表單任一處（插件列表除外）捲動整表
-        self._bind_wheel(inner, lambda u: canvas.yview_scroll(u, "units"))
-        self._bind_wheel(canvas, lambda u: canvas.yview_scroll(u, "units"))
+        # 連續捲動：滾輪在左欄任意子控件（含下拉框）上捲動整表；
+        # canvas 只綁本體（recursive=False），舊版與 inner 重複綁
+        # 每個子控件有兩個 handler、一次滾輪捲雙倍（Step16）。
+        self._bind_wheel(inner, lambda u: canvas.yview_scroll(u, "units"),
+                         include_all=True)
+        self._bind_wheel(canvas, lambda u: canvas.yview_scroll(u, "units"),
+                         recursive=False)
+        self._bind_wheel(scrollbar,
+                         lambda u: canvas.yview_scroll(u, "units"),
+                         recursive=False)
+        self.after_idle(self._refresh_basic_scroll)
 
     def _browse_run_app(self):
         path = filedialog.askopenfilename(title="運行程式", parent=self)
@@ -3399,6 +3472,7 @@ class EditorWindow(tk.Toplevel):
         scroll = self._thin_scrollbar(list_frame, orient="vertical",
                                       command=self.attach_list.yview)
         scroll.grid(row=0, column=1, sticky="ns")
+        self._attach_scroll = scroll
         self.attach_list.configure(yscrollcommand=scroll.set)
         self.attach_list.bind("<<TreeviewSelect>>",
                               lambda _e: self._attach_selection_changed())
@@ -3745,9 +3819,28 @@ class EditorWindow(tk.Toplevel):
     def _build_props_form_panel(self):
         panel = ttk.Frame(self._left_holder)
         self._left_panels["props"] = panel
-        ttk.Label(panel, text="腳本屬性", font=FONT_BOLD).pack(
+        # Step16：屬性表單改 Canvas 捲動（小視窗高不足時不裁切），
+        # 捲軸先 pack 保留寬度（見基本命令根因註解）。
+        _pf_canvas = tk.Canvas(panel, highlightthickness=0,
+                               yscrollincrement=24)
+        _pf_scroll = self._thin_scrollbar(panel, command=_pf_canvas.yview)
+        _pf_canvas.configure(yscrollcommand=_pf_scroll.set)
+        _pf_scroll.pack(side="right", fill="y")
+        _pf_canvas.pack(side="left", fill="both", expand=True)
+        _pf_inner = ttk.Frame(_pf_canvas)
+        _pf_win = _pf_canvas.create_window((0, 0), window=_pf_inner,
+                                           anchor="nw")
+        _pf_inner.bind("<Configure>", lambda _e: _pf_canvas.configure(
+            scrollregion=(0, 0, _pf_inner.winfo_reqwidth(),
+                          _pf_inner.winfo_reqheight())))
+        _pf_canvas.bind("<Configure>", lambda e: _pf_canvas.itemconfigure(
+            _pf_win, width=e.width))
+        self._props_form_canvas = _pf_canvas
+        self._props_form_scroll = _pf_scroll
+        self._props_form_inner = _pf_inner
+        ttk.Label(_pf_inner, text="腳本屬性", font=FONT_BOLD).pack(
             anchor="w", padx=8, pady=6)
-        form = ttk.Frame(panel)
+        form = ttk.Frame(_pf_inner)
         form.pack(fill="x", padx=8)
         form.columnconfigure(1, weight=1)
         row = 0
@@ -3802,10 +3895,16 @@ class EditorWindow(tk.Toplevel):
             row += 1
         ttk.Button(form, text="套用屬性", command=self._apply_props).grid(
             row=row, column=1, sticky="w", padx=4, pady=10)
-        ttk.Label(panel, text="右側「腳本屬性」樹也可雙擊編輯；\n"
+        ttk.Label(_pf_inner, text="右側「腳本屬性」樹也可雙擊編輯；\n"
                               "全部中止熱鍵存入腳本 StopAllHotkey 欄位。",
                   font=FONT_SMALL, foreground="#555555").pack(
                       anchor="w", padx=8, pady=6)
+        self._bind_wheel(_pf_inner,
+                         lambda u: _pf_canvas.yview_scroll(u, "units"),
+                         include_all=True)
+        self._bind_wheel(_pf_canvas,
+                         lambda u: _pf_canvas.yview_scroll(u, "units"),
+                         recursive=False)
 
     def _general(self):
         if not isinstance(getattr(self.qscript, "general", None), dict):
@@ -3958,6 +4057,11 @@ class EditorWindow(tk.Toplevel):
                                                anchor="nw", width=34)
         _side_inner.bind("<Configure>", lambda _e: _side_canvas.configure(
             scrollregion=_side_canvas.bbox("all")))
+        _side_canvas.configure(yscrollincrement=18)
+        self._side_canvas = _side_canvas
+        self._bind_wheel(_side_canvas,
+                         lambda u: _side_canvas.yview_scroll(u, "units"),
+                         recursive=False)
         side = _side_inner
         self._side_buttons = {}
         # Step12 工人E：icon 改 bmp217 圖條原圖 side_*（18x19，192 色鍵），
@@ -4007,6 +4111,10 @@ class EditorWindow(tk.Toplevel):
             self._side_buttons[key] = btn
             btn.bind("<Button-4>", lambda _e: _side_canvas.yview_scroll(-2, "units"), add="+")
             btn.bind("<Button-5>", lambda _e: _side_canvas.yview_scroll(2, "units"), add="+")
+            # Step16：Windows 滾輪是 <MouseWheel>，舊版只有 Linux 鍵
+            btn.bind("<MouseWheel>",
+                     lambda e: _side_canvas.yview_scroll(
+                         -2 if e.delta > 0 else 2, "units"), add="+")
             if key in ("delete", "breakpoint", "paste", "comment_del",
                        "redo", "replace"):   # 截圖分組分隔線
                 tk.Frame(side, bg="#c8c8c8", height=1).pack(
@@ -4048,7 +4156,8 @@ class EditorWindow(tk.Toplevel):
         yscroll = self._thin_scrollbar(frame, orient="vertical")
         yscroll.pack(side="right", fill="y")
         xscroll = self._thin_scrollbar(parent, orient="horizontal")
-        xscroll.pack(side="bottom", fill="x")
+        # Step16：before=frame 先保留高度，否則 expand frame 佔滿擠掉橫捲軸
+        xscroll.pack(side="bottom", fill="x", before=frame)
         self.code = tk.Text(frame, font=CODE_FONT, bg="white", wrap="none", padx=8,
                             relief="flat", borderwidth=0, undo=True,
                             yscrollcommand=self._on_code_scroll,
@@ -4097,6 +4206,10 @@ class EditorWindow(tk.Toplevel):
         self.code.bind("<Control-Button-1>", self._ctrl_click_jump)
         self._bind_wheel(self.code, lambda u: self._scroll_both(
             "scroll", u, "units"))
+        # Step16：滾輪在行號欄上也要捲（舊版無反應）
+        self._bind_wheel(self.gutter, lambda u: self._scroll_both(
+            "scroll", u, "units"))
+        self._code_xscroll = xscroll
 
     def _build_normal_tab(self, parent):
         frame = ttk.Frame(parent)
@@ -4118,7 +4231,7 @@ class EditorWindow(tk.Toplevel):
         _nx = self._thin_scrollbar(parent, orient="horizontal",
                                    command=self.normal.xview)
         self.normal.configure(xscrollcommand=_nx.set)  # Step15B 橫捲軸
-        _nx.pack(side="bottom", fill="x")
+        _nx.pack(side="bottom", fill="x", before=frame)  # Step16 先保留高度
         self.normal.pack(side="left", fill="both", expand=True)
         yscroll.configure(command=lambda *a: (self.normal.yview(*a),
                                               self.normal_gutter.yview(*a)))
@@ -4150,6 +4263,11 @@ class EditorWindow(tk.Toplevel):
         self._bind_wheel(self.normal, lambda u: (
             self.normal.yview_scroll(u, "units"),
             self.normal_gutter.yview_scroll(u, "units")))
+        self._bind_wheel(self.normal_gutter, lambda u: (
+            self.normal.yview_scroll(u, "units"),
+            self.normal_gutter.yview_scroll(u, "units")))
+        self._normal_scroll = yscroll
+        self._normal_xscroll = _nx
 
     def _schedule_normal(self):
         if self._normal_job:
@@ -5040,9 +5158,11 @@ class EditorWindow(tk.Toplevel):
         tk.Frame(props_tab, bg="#e3e3e3", height=64, relief="sunken",
                  borderwidth=1).pack(side="bottom", fill="x",
                                      padx=4, pady=(0, 4))
+        # Step16：捲軸先 pack（expand 樹先佔滿會擠掉捲軸）
+        props_scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
         self.props_tree.pack(side="left", fill="both", expand=True,
                              padx=(4, 0), pady=4)
-        props_scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
+        self._props_scroll = props_scroll
         # icon 條接線（推定，見上）
         for icon, tip, func in (
                 ("side_copy", "腳本屬性",
@@ -5082,9 +5202,10 @@ class EditorWindow(tk.Toplevel):
         comment_scroll = self._thin_scrollbar(comment_tab,
                                               command=self.comment_text.yview)
         self.comment_text.configure(yscrollcommand=comment_scroll.set)
+        comment_scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
         self.comment_text.pack(side="left", fill="both", expand=True,
                                padx=(4, 0), pady=4)
-        comment_scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
+        self._comment_scroll = comment_scroll
         self.comment_text.bind("<<Modified>>", self._comment_modified)
 
     def _comment_modified(self, _event=None):
@@ -5186,13 +5307,22 @@ class EditorWindow(tk.Toplevel):
         # MENU 447 三模式：使用按鍵精靈製作界面/選擇OCX界面.../沒有設置界面
         menu = tk.Menu(self, tearoff=0, font=FONT)
         menu.add_command(label="使用按鍵精靈製作界面",
-                         command=lambda: self._switch_left("ui"))
+                         command=self._use_designer_ui)
         menu.add_command(label="選擇OCX界面...",
                          command=self._choose_ocx_ui)
         menu.add_command(label="沒有設置界面",
                          command=self._clear_setup_ui)
         menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
         return menu
+
+    def _use_designer_ui(self):
+        # STRING 62305 原文確認後才切到設計界面
+        if messagebox.askokcancel(
+                "設置界面",
+                "點擊確定將直接設置界面，是否繼續？ \n"
+                "或者您可以通過腳本屬性->其他->設置界面來進行設置。",
+                parent=self):
+            self._switch_left("ui")
 
     def _clear_setup_ui(self):
         """MENU 447「沒有設置界面」：清 QUI、Type=2（Step14 接線，
@@ -5213,8 +5343,10 @@ class EditorWindow(tk.Toplevel):
         """MENU 447「選擇OCX界面...」：存 SetupOCXFile、Type=0。
         本復刻版不載入 OCX 執行（與原版界面不互通，明說降級）。"""
         path = filedialog.askopenfilename(
-            title="選擇OCX界面",
-            filetypes=[("ActiveX控件", "*.ocx"), ("所有檔", "*.*")],
+            # STRING 62302 標題 + 62085 篩選原文
+            title="請選擇.OCX文件！",
+            filetypes=[("ActiveX控件(*.ocx)", "*.ocx"),
+                       ("所有檔(*.*)", "*.*")],
             parent=self)
         if not path:
             return
@@ -5398,8 +5530,9 @@ class EditorWindow(tk.Toplevel):
                                  state="disabled")
         _scroll = self._thin_scrollbar(help_tab, command=self.help_text.yview)
         self.help_text.configure(yscrollcommand=_scroll.set)
+        _scroll.pack(side="right", fill="y")  # Step16 捲軸先 pack
         self.help_text.pack(side="left", fill="both", expand=True)
-        _scroll.pack(side="right", fill="y")
+        self._help_scroll = _scroll
         info_tab = ttk.Frame(notebook)
         self._info_tab = info_tab
         notebook.add(info_tab, text="腳本資訊")
@@ -5409,16 +5542,18 @@ class EditorWindow(tk.Toplevel):
                                  state="disabled")
         _scroll = self._thin_scrollbar(info_tab, command=self.info_text.yview)
         self.info_text.configure(yscrollcommand=_scroll.set)
+        _scroll.pack(side="right", fill="y")  # Step16 捲軸先 pack
         self.info_text.pack(side="left", fill="both", expand=True)
-        _scroll.pack(side="right", fill="y")
+        self._info_scroll = _scroll
         out_tab = ttk.Frame(notebook)
         self._out_tab = out_tab
         self.output = tk.Text(out_tab, height=6, font=CODE_FONT, bg="white",
                               relief="flat", borderwidth=0, state="disabled")
         _scroll = self._thin_scrollbar(out_tab, command=self.output.yview)
         self.output.configure(yscrollcommand=_scroll.set)
+        _scroll.pack(side="right", fill="y")  # Step16 捲軸先 pack
         self.output.pack(side="left", fill="both", expand=True)
-        _scroll.pack(side="right", fill="y")
+        self._output_scroll = _scroll
         var_tab = ttk.Frame(notebook)
         self._var_tab = var_tab
         self.var_tree = ttk.Treeview(var_tab, columns=("value",),
@@ -5429,9 +5564,15 @@ class EditorWindow(tk.Toplevel):
         self.var_tree.column("value", width=520, stretch=True)  # Step15B
         var_scroll = self._thin_scrollbar(var_tab, orient="vertical",
                                    command=self.var_tree.yview)
-        self.var_tree.configure(yscrollcommand=var_scroll.set)
-        self.var_tree.pack(side="left", fill="both", expand=True)
+        var_xscroll = self._thin_scrollbar(var_tab, orient="horizontal",
+                                           command=self.var_tree.xview)
+        self.var_tree.configure(yscrollcommand=var_scroll.set,
+                                xscrollcommand=var_xscroll.set)
+        var_xscroll.pack(side="bottom", fill="x")  # Step16 捲軸先 pack
         var_scroll.pack(side="right", fill="y")
+        self.var_tree.pack(side="left", fill="both", expand=True)
+        self._var_scroll = var_scroll
+        self._var_xscroll = var_xscroll
         self._bottom_notebook = notebook
         self._debug_tabs_added = False
         self._bottom_collapsed = False
@@ -5923,15 +6064,19 @@ class EditorWindow(tk.Toplevel):
         body = ttk.Frame(win)
         body.pack(fill="both", expand=True, padx=8, pady=8)
         body.rowconfigure(0, weight=1)
-        body.columnconfigure(1, weight=1)
         self._lesson_list = tk.Listbox(body, width=24, font=FONT,
                                        activestyle="none",
                                        selectbackground=GREEN_LIGHT)
-        self._lesson_list.grid(row=0, column=0, sticky="ns", padx=(0, 8))
+        self._lesson_list.grid(row=0, column=0, sticky="ns", padx=(0, 0))
+        _lesson_scroll = self._thin_scrollbar(
+            body, command=self._lesson_list.yview)  # Step16 補捲軸
+        self._lesson_list.configure(yscrollcommand=_lesson_scroll.set)
+        _lesson_scroll.grid(row=0, column=1, sticky="ns", padx=(0, 8))
+        body.columnconfigure(2, weight=1)
         for title, _icon, _text in self._LESSONS:
             self._lesson_list.insert("end", "  " + title)
         right = ttk.Frame(body)
-        right.grid(row=0, column=1, sticky="nsew")
+        right.grid(row=0, column=2, sticky="nsew")
         head = ttk.Frame(right)
         head.pack(fill="x")
         self._lesson_icon = tk.Label(head, bg=COLOR_BG)
@@ -5941,7 +6086,12 @@ class EditorWindow(tk.Toplevel):
         self._lesson_text = tk.Text(right, font=FONT, bg="white",
                                     wrap="word", relief="sunken",
                                     borderwidth=1, state="disabled")
-        self._lesson_text.pack(fill="both", expand=True, pady=4)
+        _lt_scroll = self._thin_scrollbar(
+            right, command=self._lesson_text.yview)  # Step16 補捲軸
+        self._lesson_text.configure(yscrollcommand=_lt_scroll.set)
+        _lt_scroll.pack(side="right", fill="y", pady=4)
+        self._lesson_text.pack(side="left", fill="both", expand=True,
+                               pady=4)
         bar = ttk.Frame(right)
         bar.pack(fill="x", pady=(4, 0))
         self._lesson_open_btn = self._icon_button(
@@ -6043,7 +6193,10 @@ class EditorWindow(tk.Toplevel):
         ttk.Label(win, text="lib 命令庫（.qml）與其中函數，雙擊插入呼叫範例：",
                   font=FONT).pack(anchor="w", padx=10, pady=8)
         tree = ttk.Treeview(win, show="tree", selectmode="browse")
-        tree.pack(fill="both", expand=True, padx=10, pady=4)
+        _lib_scroll = self._thin_scrollbar(win, command=tree.yview)
+        tree.configure(yscrollcommand=_lib_scroll.set)  # Step16 補捲軸
+        _lib_scroll.pack(side="right", fill="y", pady=4)
+        tree.pack(fill="both", expand=True, padx=(10, 0), pady=4)
         entries = {}
 
         def read_text(path):
@@ -6112,9 +6265,11 @@ class EditorWindow(tk.Toplevel):
                     path = entries[parent][2]
             if not path or not os.path.isfile(path):
                 return
+            # STRING 62222 原文（whatsnew 9.50：刪除放入回收站）
             if not messagebox.askyesno(
                     "刪除命令庫",
-                    "把命令庫檔案「%s」放入回收站？" % os.path.basename(path),
+                    "刪除所選中命令庫,您確認嗎?\n"
+                    "「%s」將放入回收站。" % os.path.basename(path),
                     parent=win):
                 return
             if _send_to_trash(path):
@@ -6163,13 +6318,17 @@ class EditorWindow(tk.Toplevel):
             os.makedirs(folder, exist_ok=True)
             path = os.path.join(folder, name + ".qml")
             if os.path.exists(path):
-                messagebox.showwarning(
-                    "新建", "命令庫已存在：%s" % os.path.basename(path),
-                    parent=win)
-                return
+                # STRING 62221 已有同名命令庫檔存在,是否覆蓋?
+                if not messagebox.askyesno(
+                        "新建", "已有同名命令庫檔存在,是否覆蓋?",
+                        parent=win):
+                    return
             try:
                 with open(path, "w", encoding="utf-8") as fh:
-                    fh.write("// %s 命令庫\n" % name)
+                    # STRING 62219 新建命令庫模板原文
+                    fh.write("//請在下面寫上您的副程式或函數\n"
+                             "//寫完保存後，在任一命令庫上點擊右鍵並"
+                             "選擇“刷新”即可\n")
             except OSError as exc:
                 messagebox.showerror("新建", "建立失敗：%s" % exc,
                                      parent=win)
@@ -6185,17 +6344,40 @@ class EditorWindow(tk.Toplevel):
                 return
             target = filedialog.asksaveasfilename(
                 title="導出命令庫", defaultextension=".qml",
-                filetypes=[("命令庫", "*.qml"), ("所有檔案", "*.*")],
+                # STRING 62322 命令庫文件(*.qml)|*.qml||
+                filetypes=[("命令庫文件(*.qml)", "*.qml")],
                 initialfile=os.path.basename(path), parent=win)
             if not target:
                 return
             try:
                 shutil.copyfile(path, target)
-            except OSError as exc:
-                messagebox.showerror("導出", "導出失敗：%s" % exc,
-                                     parent=win)
+            except OSError:
+                # STRING 62323 原文
+                messagebox.showerror(
+                    "導出",
+                    "#1017：導出命令庫出錯！您可以在按鍵精靈QMScript"
+                    "目錄下的Lib目錄中直接複製.qml檔進行導出。",
+                    parent=win)
                 return
             self.status.configure(text="已導出命令庫：%s" % target)
+            # STRING 62324 導出成功問開資料夾
+            if messagebox.askokcancel(
+                    "導出命令庫",
+                    "導出命令庫成功！命令庫名是%s\n"
+                    "點擊[確定]會打開導出命令庫所在的資料夾。"
+                    % os.path.basename(target), parent=win):
+                folder = os.path.dirname(os.path.abspath(target))
+                try:
+                    if sys.platform == "win32":
+                        subprocess.Popen(
+                            ["explorer", "/select,",
+                             os.path.abspath(target)])
+                    elif sys.platform == "darwin":
+                        subprocess.Popen(["open", folder])
+                    else:
+                        subprocess.Popen(["xdg-open", folder])
+                except Exception:
+                    pass
 
         def refresh_lib():
             win.destroy()
@@ -6256,7 +6438,13 @@ class EditorWindow(tk.Toplevel):
             win.destroy()
             return None
         text.insert("1.0", content)
-        text.pack(fill="both", expand=True, padx=10, pady=8)
+        _ys = self._thin_scrollbar(win, command=text.yview)  # Step16 補捲軸
+        _xs = self._thin_scrollbar(win, orient="horizontal",
+                                   command=text.xview)
+        text.configure(yscrollcommand=_ys.set, xscrollcommand=_xs.set)
+        _xs.pack(side="bottom", fill="x", padx=10)
+        _ys.pack(side="right", fill="y", pady=8)
+        text.pack(fill="both", expand=True, padx=(10, 0), pady=8)
         bar = ttk.Frame(win)
         bar.pack(fill="x", padx=10, pady=(0, 10))
 
@@ -6427,7 +6615,8 @@ class EditorWindow(tk.Toplevel):
     def _debug_finished(self):
         self._set_break_ui(None)
         self._set_debug_title(False)
-        self.status.configure(text="就緒")
+        # STRING 61909 腳本已經停止執行
+        self.status.configure(text="腳本已經停止執行")
 
     def _set_break_ui(self, line):
         """主執行緒：更新斷點暫停 UI（line=None 表示未暫停）。"""
@@ -6443,8 +6632,10 @@ class EditorWindow(tk.Toplevel):
             self.code.tag_add("break_line", "%d.0" % line, "%d.end" % line)
             self.code.mark_set("insert", "%d.0" % line)
             self.code.see("%d.0" % line)
+            # STRING 62049 已暫停到第%d行的中斷點上 + 61908 目前執行到
             self.status.configure(
-                text="中斷點暫停：第 %d 行（繼續/單步/步過/中止）" % line)
+                text="已暫停到第%d行的中斷點上，目前執行到第%d條語句"
+                     % (line, line))
             self._select_bottom(self._var_tab)  # 變數查看
         self._refresh_normal()
 
@@ -6556,7 +6747,8 @@ class EditorWindow(tk.Toplevel):
         if replace and self._debug_blocked("查找並替換"):
             return None
         win = tk.Toplevel(self)
-        win.title("查找並替換" if replace else "查找")  # MENU 214
+        # STRING 32765 查找... / 32766 查找並替換...（MENU 214）
+        win.title("查找並替換..." if replace else "查找...")
         win.configure(bg=COLOR_BG)
         win.transient(self)
         ttk.Label(win, text="查找：", font=FONT).grid(row=0, column=0, padx=8, pady=6, sticky="e")
@@ -6951,11 +7143,16 @@ class EditorWindow(tk.Toplevel):
                                bg="white", relief="sunken", borderwidth=1)
         initial_content = self._selected_or_word()
         content_text.insert("1.0", initial_content)
-        content_text.grid(row=0, column=1, rowspan=2, padx=(0, 6),
+        content_text.grid(row=0, column=1, rowspan=2, padx=(0, 0),
                           pady=8, sticky="nw")
+        _ann_scroll = self._thin_scrollbar(
+            win, command=content_text.yview)  # Step16 補捲軸
+        content_text.configure(yscrollcommand=_ann_scroll.set)
+        _ann_scroll.grid(row=0, column=2, rowspan=2, padx=(0, 6),
+                         pady=8, sticky="ns")
         content_text.focus_set()
         ttk.Label(win, text="高亮：", font=FONT).grid(
-            row=0, column=2, padx=4, pady=8, sticky="ne")
+            row=0, column=3, padx=4, pady=8, sticky="ne")
         # 已批註內容預載原高亮色（舊版恆第一色，確定會改色）
         existing_color = self._annotations.get(initial_content)
         color_name = next((name for name, color in ANNOTATION_COLORS
@@ -6966,11 +7163,11 @@ class EditorWindow(tk.Toplevel):
         swatch = tk.Label(win, text="    ",
                           bg=dict(ANNOTATION_COLORS)[color_name],
                           relief="ridge")
-        swatch.grid(row=0, column=3, padx=(0, 10), pady=8, sticky="nw")
+        swatch.grid(row=0, column=4, padx=(0, 10), pady=8, sticky="nw")
         combo = ttk.Combobox(
             win, textvariable=color_var, state="readonly", width=16,
             font=FONT, values=[name for name, _c in ANNOTATION_COLORS])
-        combo.grid(row=1, column=2, columnspan=2, padx=4, pady=2, sticky="nw")
+        combo.grid(row=1, column=3, columnspan=2, padx=4, pady=2, sticky="nw")
 
         def color_changed(_event=None):
             swatch.configure(bg=dict(ANNOTATION_COLORS)[color_var.get()])
@@ -6978,7 +7175,7 @@ class EditorWindow(tk.Toplevel):
         combo.bind("<<ComboboxSelected>>", color_changed)
         # annotation.xml 九色色票列（點選即選高亮）
         palette = ttk.Frame(win)
-        palette.grid(row=2, column=1, columnspan=3, sticky="w", pady=2)
+        palette.grid(row=2, column=1, columnspan=4, sticky="w", pady=2)
         for name, color in ANNOTATION_COLORS:
             cell = tk.Label(palette, text="  ", bg=color, relief="ridge",
                             cursor="hand2")
@@ -6992,7 +7189,7 @@ class EditorWindow(tk.Toplevel):
         global_check.grid(row=3, column=0, columnspan=2, padx=10,
                           pady=6, sticky="w")
         bar = ttk.Frame(win)
-        bar.grid(row=4, column=0, columnspan=4, padx=10, pady=(2, 12),
+        bar.grid(row=4, column=0, columnspan=5, padx=10, pady=(2, 12),
                  sticky="ew")
 
         def content():
@@ -7070,9 +7267,15 @@ class EditorWindow(tk.Toplevel):
         right.grid(row=0, column=1, padx=(4, 10), pady=10, sticky="nsew")
         ttk.Label(right, text="第二步．選擇具體的類型", font=FONT_BOLD).pack(
             anchor="w")
-        item_list = tk.Listbox(right, font=FONT, height=11, width=44,
+        _item_frame = ttk.Frame(right)
+        _item_frame.pack(fill="x", pady=(2, 6))
+        item_list = tk.Listbox(_item_frame, font=FONT, height=11, width=44,
                                bg="white")
-        item_list.pack(fill="x", pady=(2, 6))
+        _item_scroll = self._thin_scrollbar(
+            _item_frame, command=item_list.yview)  # Step16 補捲軸
+        item_list.configure(yscrollcommand=_item_scroll.set)
+        _item_scroll.pack(side="right", fill="y")
+        item_list.pack(side="left", fill="both", expand=True)
         ttk.Label(right, text="第三步．如果下面有提示，請按兩下並填寫",
                   font=FONT_BOLD).pack(anchor="w")
         fill_var = tk.StringVar()

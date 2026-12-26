@@ -50,7 +50,10 @@ def _num(v, default=0):
 
 
 def _int(v, default=0):
-    return int(_num(v, default))
+    # Step16C：插件座標/次數浮點轉整數原截斷，與引擎命令銀行家捨入
+    # 不一致（MoveTo 10.6→11、Plugin.Window.Move 10.6→10）；對齊推定。
+    value = _num(v, default)
+    return int(round(value))
 
 
 def _str(v):
@@ -1127,13 +1130,20 @@ def _sys_plugin(engine, method, refs):
                               "正數，收到 (%s,%s,%s)（Sys.ini）"
                               % (_str(v[0]), _str(v[1]),
                                  _str(v[2]) if len(v) > 2 else ""))
-        return _backend(engine).set_screen(_int(v[0]), _int(v[1]),
-                                  _int(v[2], 32) if len(v) > 2 else 32)
+        depth = _int(v[2], 32) if len(v) > 2 else 32
+        if depth not in (8, 16, 24, 32):
+            # Step16C：Sys.ini「設置屏幕(寬,高,色深)」色深為顏色質量
+            # 位數；原任意值（如 7）直接送 backend（推定值域）。
+            raise PluginError("Sys.SetSc（設置屏幕）色深應為 8/16/24/32"
+                              " 位，收到 %s（Sys.ini）" % depth)
+        return _backend(engine).set_screen(_int(v[0]), _int(v[1]), depth)
     if m == "getclb":
         return backend.clipboard_get()
     if m == "setclb":
         return backend.clipboard_set(_str(v[0]))
-    if m == "getdir":
+    if m in ("getdir", "getpath"):
+        # Step16C：Sys.ini「得到路徑」英文名 GetDir（範例證據）；
+        # GetPath 為常見別名寫法，原報沒有方法（推定別名）。
         # GetDir 代碼：0=當前路徑（證據：全面測試.Q「獲得當前路徑」、
         # 範例接 \QMScript）；Sys.ini「得到路徑[系統System32/Windows/
         # 臨時Temp/當前路徑]」列序對映 1=System32、2=Windows、4=臨時Temp
@@ -1313,6 +1323,9 @@ def _window_plugin(engine, method, refs):
         # Window.ini「把窗口總放在最前面(窗口句柄,置頂/取消)」；
         # 範例 Top(hwnd,0)=置前、Top(hwnd,1)=取消置前，文字寫法亦收
         raw = _str(v[1]).strip() if len(v) > 1 and v[1] is not None else "0"
+        if isinstance(v[1], bool) if len(v) > 1 else False:
+            # Step16C：Top(hwnd, True/False) 布林寫法（True=置頂，推定）
+            raw = "0" if v[1] else "1"
         if raw in ("0", "置頂"):
             on_top = True
         elif raw in ("1", "取消"):
@@ -1370,6 +1383,11 @@ def _bkgnd_plugin(engine, method, refs):
     b = _backend(engine)
     m = method.lower()
     hwnd = _int(v[0]) if v else 0
+    if hwnd == 0 and m not in ("findcolor", "findcolorex",
+                               "findcentercolor", "findpic", "findpicex"):
+        # Step16C：Bkgnd.ini 皆以窗口句柄為首參；句柄 0 原 Mock 假裝
+        # 成功回 1（PostMessage(0,...) 原版必失敗，推定回 0）。
+        return 0
     if m == "leftclick":
         return b.bkgnd_click(hwnd, _int(v[1]), _int(v[2]), "left")
     if m == "leftdoubleclick":
