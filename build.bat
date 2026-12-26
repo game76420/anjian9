@@ -1,0 +1,1 @@
+python -m pip install pyinstaller -q & python -c "import glob,subprocess,sys; f=[x for x in glob.glob(chr(42)+'9.py') if not x.startswith('qm_')][0]; subprocess.run([sys.executable,'-m','PyInstaller','--noconsole','--onefile','--name','QM9','--icon=app.ico','--add-data','image;image','--add-data','QMScript;QMScript','--add-data','lib;lib',f])" & pause

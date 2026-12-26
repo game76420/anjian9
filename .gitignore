@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+qmacro_py.ini
+build/
+dist/
+*.spec
+build.log
