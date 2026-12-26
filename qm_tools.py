@@ -1204,6 +1204,18 @@ def _bgr_to_rgb(bgr):
     return int(text[4:6], 16), int(text[2:4], 16), int(text[0:2], 16)
 
 
+def _rgb_to_hls240(r, g, b):
+    """Windows HLS 0~240 刻度（清單16：原版截圖灰 FCFCFC 顯示
+    H:160 S:0 L:237，無彩色 hue=160 為 Windows ColorRGBToHLS 慣例，
+    colorsys 灰色 hue=0 與原版不符）。回傳 (H,S,L) 整數。"""
+    import colorsys
+    h, l, sat = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+    if r == g == b:
+        return 160, 0, int(l * 240 + 0.5)
+    return (int(h * 240 + 0.5) % 240, int(sat * 240 + 0.5),
+            int(l * 240 + 0.5))
+
+
 def _rgb_to_bgr(r, g, b):
     return "%02X%02X%02X" % (max(0, min(255, _safe_int(b))),
                              max(0, min(255, _safe_int(g))),
@@ -1279,7 +1291,7 @@ class PickerWindow(tk.Toplevel):
         self.following = True
         self._x = self._y = 0
         self._bgr = "000000"
-        self._zoom = 11  # 影片3：放大鏡獨立小視窗，預覽約187px
+        self._zoom = 9  # 清單16 反編譯：擷取19x19像素，截圖每格約9px
         self._saved_points = []      # list[dict(x,y,bgr)]
         self._test_running = False
         self._overlay = None
@@ -1423,6 +1435,18 @@ class PickerWindow(tk.Toplevel):
                           lambda _e, n=i: self._save_point(n))
         self.bind_all("<Control-Alt-KeyPress-0>",
                       lambda _e: self._save_point(10))
+        # 清單16 反編譯：原版主窗 RegisterHotKey id0-9（Ctrl+Alt+0..9
+        # 抓第10/1..9列）＋Alt+方向微調；tk bind_all 只在聚焦時有效，
+        # 補全域 listener（Windows RegisterHotKey，Linux no-op）。
+        import queue as _queue
+        self._point_hotkey_queue = _queue.Queue()
+        self._point_listener = HotkeyModeListener(
+            self._point_hotkey_queue.put, mode=1)
+        for _i in range(10):
+            self._point_listener.register(_i, ord("0") + _i, 3)
+        for _i, _vk in enumerate((0x25, 0x26, 0x27, 0x28)):
+            self._point_listener.register(11 + _i, _vk, 1)
+        self._point_listener.start()
         self._bind_picker_hotkeys()
         # DIALOG 289 抓圖說明：PrintScreen 截屏（抓抓聚焦時）
         self.bind("<Print>", lambda _e: self._img_screenshot())
@@ -1592,6 +1616,12 @@ class PickerWindow(tk.Toplevel):
                     _win.destroy()
             except tk.TclError:
                 pass
+        _listener = getattr(self, "_point_listener", None)
+        if _listener is not None:
+            try:
+                _listener.unregister_all(); _listener.stop()
+            except Exception:
+                pass
         for i in list(range(1, 10)) + [0]:
             try:
                 self.unbind_all("<Control-Alt-KeyPress-%d>" % i)
@@ -1678,6 +1708,10 @@ class PickerWindow(tk.Toplevel):
         try:
             from qm_script import load_qmacro_ini, save_qmacro_ini
             data = load_qmacro_ini(path)
+            if not any(points):
+                data.pop("Position", None)  # 清單16：原版清空刪整個section
+                save_qmacro_ini(path, data)
+                return
             section = data.setdefault("Position", {})
             for i in range(10):
                 for key in ("Position%dX" % i, "Position%dY" % i,
@@ -1995,37 +2029,40 @@ class PickerWindow(tk.Toplevel):
         win = tk.Toplevel(self)
         self._mag_win = win
         win.title("放大鏡")
-        win.configure(bg="#4a90c2")
+        win.configure(bg="#c0c0c0")  # 清單16：原版灰框，非藍邊框
         _set_win_icon(win, "picker_app")
-        win.geometry("335x600")  # Step15B 原321寬偏移量/下拉被裁,照原圖335
-        win.minsize(330, 560)
+        win.geometry("336x628")  # 清單16：原版截圖336x630含標題列
+        win.minsize(336, 600)
         win.withdraw()  # Step15B 建構即隱藏,show_magnifier 才定位顯示(舊版與主窗重疊)
-        try:
-            win.attributes("-topmost", True)
+        try:  # 清單16：原版放大鏡預設不置前（PickerMonitorDlgTop=0）
+            win.attributes("-topmost", bool(
+                self.picker_settings.get("picker_magnifier_topmost")))
         except tk.TclError:
             pass
+        for _seq in ("<Escape>", "<Return>"):
+            win.bind(_seq, lambda _e: "break")  # 原版吞 Esc/Enter
         win.protocol("WM_DELETE_WINDOW",
                      lambda: self.show_magnifier(False))
         tab = tk.Frame(win, bg="#f3f3f3")
-        tab.pack(fill="both", expand=True, padx=3, pady=3)
-        top = tk.Frame(tab, bg="white")
-        top.pack(fill="x", padx=8, pady=(6, 0))
-        self.magnifier = tk.Canvas(top, width=17 * self._zoom,
-                                   height=17 * self._zoom, bg="#f2eef2",
+        tab.pack(fill="both", expand=True, padx=2, pady=2)
+        top = tk.Frame(tab, bg="#f3f3f3")
+        top.pack(fill="x", padx=6, pady=(4, 0))
+        self.magnifier = tk.Canvas(top, width=19 * self._zoom,
+                                   height=19 * self._zoom, bg="white",
                                    highlightthickness=1,
-                                   highlightbackground="#888888")
+                                   highlightbackground="#666666")
         self.magnifier.pack(side="left")
         # 中心紅框（無後端時也顯示）
-        c = 8 * self._zoom
+        c = 9 * self._zoom
         self.magnifier.create_rectangle(c, c, c + self._zoom, c + self._zoom,
-                                        outline="red", width=2)
-        info = tk.Frame(top, bg="white")
+                                        outline="red", width=1)
+        info = tk.Frame(top, bg="#f3f3f3")
         self._mag_info = info
         self._mag_info_visible = True
-        info.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        info.pack(side="left", fill="both", expand=True, padx=(8, 0))
 
         def ilabel(text, **kw):
-            return tk.Label(info, text=text, font=FONT_SMALL, bg="white", **kw)
+            return tk.Label(info, text=text, font=FONT_SMALL, bg="#f3f3f3", **kw)
 
         ilabel("當前螢幕坐標").pack(anchor="w")
         self.mag_x = ilabel("  x:0"); self.mag_x.pack(anchor="w")
@@ -2034,15 +2071,21 @@ class PickerWindow(tk.Toplevel):
         self.mag_rh = ilabel("  R:0  H:0"); self.mag_rh.pack(anchor="w")
         self.mag_gs = ilabel("  G:0  S:0"); self.mag_gs.pack(anchor="w")
         self.mag_bl = ilabel("  B:0  L:0"); self.mag_bl.pack(anchor="w")
-        ilabel("定位起點坐標").pack(anchor="w", pady=(6, 2))
+        ilabel("定位起點坐標").pack(anchor="w", pady=(4, 1))
         for text, attr in (("x:", "entry_x"), ("y:", "entry_y")):
-            row = tk.Frame(info, bg="white")
-            row.pack(fill="x", pady=2)
-            tk.Label(row, text=text, font=FONT, bg="white", width=3).pack(
-                side="left")
-            entry = ttk.Entry(row, width=11, font=FONT)
+            row = tk.Frame(info, bg="#f3f3f3")
+            row.pack(fill="x", pady=0)
+            tk.Label(row, text=text, font=FONT_SMALL, bg="#f3f3f3",
+                     width=2).pack(side="left")
+            entry = tk.Entry(row, width=10, font=FONT_SMALL,
+                             relief="sunken", bd=1,
+                             validate="key",
+                             validatecommand=(self.register(
+                                 lambda v: v == "" or (v.isdigit()
+                                                       and len(v) <= 4)),
+                                 "%P"))  # 原版 ES_NUMBER+EM_LIMITTEXT 4
             entry.insert(0, "0")
-            entry.pack(side="left", fill="x", expand=True)
+            entry.pack(side="left")
             setattr(self, attr, entry)
         # 保留功能：放大倍率/跟隨/手動查詢/偏差（DIALOG 285/截圖無此列，
         # 預設隱藏，儲存點清單右鍵選單可顯示/隱藏）
@@ -2081,106 +2124,111 @@ class PickerWindow(tk.Toplevel):
                                 highlightthickness=0)
 
         # 增強取色/偏移抓點/偏移量=
-        row = tk.Frame(tab, bg="white")
+        row = tk.Frame(tab, bg="#f3f3f3")
         self._mag_enhance_row = row
-        row.pack(fill="x", padx=8, pady=(2, 0))
+        row.pack(fill="x", padx=6, pady=(3, 0))
         self.enhance_var = tk.BooleanVar(
             value=bool(self.picker_settings.get("picker_enhance_color")))
         tk.Checkbutton(row, text="增強取色", variable=self.enhance_var,
-                       font=FONT, bg="white", activebackground="white",
+                       font=FONT_SMALL, bg="#f3f3f3",
+                       activebackground="#f3f3f3", padx=1, pady=0,
                        command=self._save_offset_settings).pack(side="left")
         self.offset_var = tk.BooleanVar(
             value=bool(self.picker_settings.get("picker_offset_enabled")))
         tk.Checkbutton(row, text="偏移抓點", variable=self.offset_var,
-                       font=FONT, bg="white", activebackground="white",
+                       font=FONT_SMALL, bg="#f3f3f3",
+                       activebackground="#f3f3f3", padx=1, pady=0,
                        command=self._save_offset_settings).pack(
-                           side="left", padx=(14, 6))
-        tk.Label(row, text="偏移量=", font=FONT, bg="white").pack(side="left")
+                           side="left", padx=(10, 4))
+        tk.Label(row, text="偏移量=", font=FONT_SMALL, bg="#f3f3f3").pack(side="left")
         self.offset_value = tk.StringVar(
             value=str(self.picker_settings.get("picker_offset", 0)))
-        offset_entry = ttk.Entry(row, textvariable=self.offset_value,
-                                 width=5, font=FONT)  # Step15B 寬6被裁
+        offset_entry = tk.Entry(row, textvariable=self.offset_value,
+                                width=4, font=FONT_SMALL,
+                                relief="sunken", bd=1)
+        self._offset_entry = offset_entry
         offset_entry.pack(side="left")
+        # DIALOG 285 偏移量初始停用，但原版截圖未勾偏移時仍可見
+        # 黑字 0（執行期可能啟用），照截圖保持可用。
         offset_entry.bind("<FocusOut>",
                           lambda _e: self._save_offset_settings())
 
+        # 清單16：原版 id1337 分隔收合鈕（細橫線＋箭頭）
+        self._mag_collapsed = False
+        self._mag_collapse_btn = tk.Label(
+            tab, text="▲", font=("微軟正黑體", 7), bg="#f3f3f3", pady=0)
+        self._mag_collapse_btn.pack(fill="x", padx=6)
+        self._mag_collapse_btn.bind(
+            "<Button-1>", lambda _e: self._toggle_mag_collapse())
+        self._mag_lower = tk.Frame(tab, bg="#f3f3f3")
+        self._mag_lower.pack(fill="x")
         # 按下抓點熱鍵時：下拉
-        row = tk.Frame(tab, bg="white")
-        row.pack(fill="x", padx=8, pady=(4, 1))
-        tk.Label(row, text="按下抓點熱鍵時：", font=FONT, bg="white").pack(
+        row = tk.Frame(self._mag_lower, bg="#f3f3f3")
+        row.pack(fill="x", padx=6, pady=(3, 1))
+        tk.Label(row, text="按下抓點熱鍵時：", font=FONT_SMALL,
+                 bg="#f3f3f3").pack(
             side="left")
         self.hotkey_action = tk.StringVar(value="獲取顏色與坐標")
         # picker STRING 62016 順序：獲取顏色與坐標/只獲取顏色/只獲取坐標
-        ttk.Combobox(row, textvariable=self.hotkey_action, width=16,  # Step15B
-                     state="readonly", font=FONT,
+        ttk.Combobox(row, textvariable=self.hotkey_action, width=17,
+                     state="readonly", font=FONT_SMALL,
                      values=("獲取顏色與坐標", "只獲取顏色", "只獲取坐標")).pack(
-                         side="left")
+                         side="left", fill="x", expand=True)
 
         # 坐標與顏色值/顏色/抓點熱鍵 列表10列
-        _pstyle = ttk.Style(self)
-        _pstyle.configure("PickerPoints.Treeview", rowheight=15)
-        _points_frame = tk.Frame(tab, bg="white")
-        _points_frame.pack(fill="x", padx=8)
-        self.points_list = ttk.Treeview(
-            _points_frame, columns=("poscolor", "color", "hotkey"),
-            show="headings", height=10, selectmode="browse",
-            style="PickerPoints.Treeview")
-        self._points_scroll = ttk.Scrollbar(
-            _points_frame, orient="vertical",
-            command=self.points_list.yview)  # Step16 補捲軸
-        self.points_list.configure(yscrollcommand=self._points_scroll.set)
-        for col, text, width in (("poscolor", "坐標與顏色值", 140),
-                                 ("color", "顏色", 40),
-                                 ("hotkey", "抓點熱鍵", 100)):
-            self.points_list.heading(col, text=text)
-            self.points_list.column(col, width=width, anchor="w",
-                                    stretch=(col == "poscolor"))  # Step15B 伸展
-        self._points_scroll.pack(side="right", fill="y")  # 捲軸先 pack
-        self.points_list.pack(side="left", fill="both", expand=True)
-        self.points_list.bind("<Double-1>", self._point_double_click)
-
-        def _point_selected(_e=None):
-            self._refresh_deviation()
-            # picker STRING 62133 第一點熱鍵..第十點熱鍵
-            sel = self.points_list.selection()
-            if sel:
-                names = ("第一點熱鍵", "第二點熱鍵", "第三點熱鍵",
-                         "第四點熱鍵", "第五點熱鍵", "第六點熱鍵",
-                         "第七點熱鍵", "第八點熱鍵", "第九點熱鍵",
-                         "第十點熱鍵")
-                idx = int(sel[0])
-                if 0 <= idx < len(names):
-                    self.status.configure(
-                        text="%s：CTRL+ALT+%d"
-                             % (names[idx], (idx + 1) % 10))
-
-        self.points_list.bind("<<TreeviewSelect>>", _point_selected)
+        # 清單16：原版截圖為普通文字列標題＋寬色票＋列高約26，
+        # 非 Treeview 表頭/藍底選取；改自繪列（功能/選取狀態保留）。
+        self._point_sel = None
+        self._point_rows = []
+        _points_frame = tk.Frame(self._mag_lower, bg="#f3f3f3")
+        _points_frame.pack(fill="x", padx=6, pady=(2, 0))
+        _header = tk.Frame(_points_frame, bg="#f3f3f3")
+        _header.pack(fill="x")
+        for text, width in (("坐標與顏色值", 128), ("顏色", 52),
+                            ("抓點熱鍵", 92)):
+            tk.Label(_header, text=text, font=FONT_SMALL, bg="#f3f3f3",
+                     width=width // 8, anchor="w").pack(side="left")
+        tk.Frame(_points_frame, bg="#b8b8b8", height=1).pack(
+            fill="x", pady=(1, 2))
+        for i in range(10):
+            row = tk.Frame(_points_frame, bg="white", height=24,
+                           highlightthickness=1,
+                           highlightbackground="#d8d8d8")
+            row.pack(fill="x", pady=1)
+            row.pack_propagate(False)
+            pos = tk.Label(row, text="0,0 FFFFFF", font=FONT_SMALL,
+                           bg="white", anchor="w", width=16)
+            pos.pack(side="left", padx=(4, 0), fill="y")
+            swatch = tk.Canvas(row, width=36, height=17, bg="white",
+                               highlightthickness=1,
+                               highlightbackground="#888888")
+            swatch.pack(side="left", padx=(2, 12), pady=3)
+            hot = tk.Label(row, text="Ctrl+Alt+%d" % ((i + 1) % 10),
+                           font=FONT_SMALL, bg="white", anchor="w")
+            hot.pack(side="left", fill="y")
+            self._point_rows.append((row, pos, swatch, hot))
+            for widget in (row, pos, swatch, hot):
+                widget.bind("<Button-1>",
+                            lambda _e, n=i: self._select_point(n))
+                widget.bind("<Double-Button-1>",
+                            lambda _e, n=i: (self._select_point(n),
+                                             self._point_double_click()))
+        self.points_list = _points_frame  # 相容右鍵綁定/外部引用
         self._fill_points()
 
         # 清空＋綠字說明
-        row = tk.Frame(tab, bg="white")
-        row.pack(fill="x", padx=8, pady=(2, 2))
-        tk.Button(row, text="清空", font=FONT,
+        row = tk.Frame(self._mag_lower, bg="#f3f3f3")
+        row.pack(fill="x", padx=6, pady=(3, 2))
+        tk.Button(row, text="清空", font=FONT_SMALL, padx=6, pady=1,
+                  relief="groove",
                   command=self._clear_points).pack(side="left", anchor="n")
-        tk.Label(row, font=FONT, bg="white", fg="#0a8a2a", justify="left",
-                 wraplength=210,  # Step15B
+        tk.Label(row, font=FONT_SMALL, bg="#f3f3f3", fg="#008000",
+                 justify="left", wraplength=232,
                  text="把滑鼠移到目標點上，按下抓點熱鍵，"
                       "可以獲得這一點的坐標或者顏色").pack(
-                          side="left", padx=12)
-        # 抓到座標直接插入（網友反應：抓到不能直接插入）：
-        # 選取的儲存點優先，無選取用目前滑鼠點；有編輯器回呼
-        # 直接插入 MoveTo，否則複製到剪貼簿。抓點熱鍵存點時
-        # 另經 on_point 即時回填編輯器欄位（見 _save_point）。
-        row = tk.Frame(tab, bg="white")
-        row.pack(fill="x", padx=8, pady=(0, 4))
-        self.insert_moveto_btn = tk.Button(
-            row, text="插入MoveTo到編輯器" if self.on_insert is not None
-            else "複製MoveTo座標", font=FONT,
-            command=self._insert_moveto_point)
-        self.insert_moveto_btn.pack(side="left")
-        tk.Label(row, font=FONT_SMALL, bg="white", fg="#555555",
-                 text="抓點自動回填欄位").pack(
-                     side="left", padx=8)
+                          side="left", padx=6)
+        # 清單16：原版底部只有清空＋綠字；插入MoveTo/回填改右鍵
+        # 選單與雙擊列（功能保留，不佔版面）。
         # 原版放大鏡底部只有「清空」＋綠字說明（DIALOG 285）；保留功能
         # （加入/刪除/複製）改放儲存點清單右鍵選單，不佔版面高度。
         def points_menu(event):
@@ -2210,6 +2258,28 @@ class PickerWindow(tk.Toplevel):
                              command=self._toggle_mag_extra)
             menu.tk_popup(event.x_root, event.y_root)
         self.points_list.bind("<Button-3>", points_menu)
+        for _row_widgets in self._point_rows:
+            for _widget in _row_widgets:
+                _widget.bind("<Button-3>", points_menu)
+
+    def _toggle_mag_collapse(self):
+        self._mag_collapsed = not self._mag_collapsed
+        if self._mag_collapsed:
+            self._mag_lower.pack_forget()
+            self._mag_collapse_btn.configure(text="▼")
+            self._mag_win.geometry("336x300")
+        else:
+            self._mag_lower.pack(fill="x")
+            self._mag_collapse_btn.configure(text="▲")
+            self._mag_win.geometry("336x628")
+
+    def _origin(self):
+        def _val(attr):
+            try:
+                return int(getattr(self, attr).get() or 0)
+            except (ValueError, tk.TclError, AttributeError):
+                return 0
+        return _val("entry_x"), _val("entry_y")
 
     def _toggle_mag_info(self):
         # picker STRING 62100/62101 隱藏/顯示捕抓資訊
@@ -2231,8 +2301,8 @@ class PickerWindow(tk.Toplevel):
         try:
             self._zoom = int(self.zoom_var.get())
         except ValueError:
-            self._zoom = 11
-        self.magnifier.configure(width=17 * self._zoom, height=17 * self._zoom)
+            self._zoom = 9
+        self.magnifier.configure(width=19 * self._zoom, height=19 * self._zoom)
         self._refresh()
 
     def _toggle_follow(self):
@@ -2253,13 +2323,30 @@ class PickerWindow(tk.Toplevel):
     def _update(self):
         if not self.winfo_exists():
             return
+        # 清單16：原版主窗 100ms timer；全域抓點熱鍵在此切回 UI 執行緒
+        _q = getattr(self, "_point_hotkey_queue", None)
+        if _q is not None:
+            while True:
+                try:
+                    _hid = _q.get_nowait()
+                except Exception:
+                    break
+                if 0 <= _hid <= 9:
+                    self._save_point(10 if _hid == 0 else _hid)
+                elif 11 <= _hid <= 14 and self.backend is not None:
+                    _dx, _dy = ((-1, 0), (0, -1), (1, 0), (0, 1))[_hid - 11]
+                    try:
+                        _cx, _cy = self.backend.get_cursor_pos()
+                        self.backend.mouse_move(_cx + _dx, _cy + _dy)
+                    except Exception:
+                        pass
         if self.following and self.backend is not None:
             try:
                 self._x, self._y = self.backend.get_cursor_pos()
             except Exception:
                 pass
             self._refresh()
-        self.after(120, self._update)
+        self.after(100, self._update)
 
     def _save_offset_settings(self):
         self.picker_settings["picker_enhance_color"] = \
@@ -2267,8 +2354,9 @@ class PickerWindow(tk.Toplevel):
         self.picker_settings["picker_offset_enabled"] = \
             1 if self.offset_var.get() else 0
         try:
-            self.picker_settings["picker_offset"] = int(
-                self.offset_value.get() or 0)
+            self.picker_settings["picker_offset"] = max(-4, min(3, int(
+                self.offset_value.get() or 0)))  # 原版範圍推定 -4..3
+            self.offset_value.set(str(self.picker_settings["picker_offset"]))
         except ValueError:
             # 舊版靜默變 0 並寫回設定，使用者不知道打錯
             self.offset_value.set(
@@ -2276,28 +2364,36 @@ class PickerWindow(tk.Toplevel):
             self.status.configure(text="偏移量請輸入整數，已還原原值。")
             return
         self._save_picker_settings()
-        self._refresh()
+        _entry = getattr(self, "_offset_entry", None)
+        if _entry is not None:
+            _entry.configure(state="normal")
+        self._refresh(force=True)
 
-    def _refresh(self):
+    def _refresh(self, force=False):
         if self.backend is None:
             return
         try:
-            if getattr(self, "enhance_var", None) is not None \
-                    and self.enhance_var.get():
-                # 增強取色（DIALOG 285）：原版作法無證據，推定 3x3 平均
-                rs = gs = bs = n = 0
-                for dy in (-1, 0, 1):
-                    for dx in (-1, 0, 1):
-                        r, g, b = _bgr_to_rgb(self.backend.get_pixel_color(
-                            self._x + dx, self._y + dy))
-                        rs += r; gs += g; bs += b; n += 1
-                self._bgr = _rgb_to_bgr(rs // n, gs // n, bs // n)
-            else:
-                self._bgr = str(self.backend.get_pixel_color(
-                    self._x, self._y)).upper()
+            # 清單16 反編譯：增強取色非 3x3 平均，是 CAPTUREBLT
+            # （含 layered windows）擷取；顏色取中心像素原值。
+            self._bgr = str(self.backend.get_pixel_color(
+                self._x, self._y)).upper()
         except Exception as exc:
             self.status.configure(text="讀取顏色失敗：%s" % exc)
             return
+        _enhance = bool(getattr(self, "enhance_var", None) is not None
+                        and self.enhance_var.get())
+        _offset_on = bool(getattr(self, "offset_var", None) is not None
+                          and self.offset_var.get())
+        try:
+            _offset = int(self.offset_value.get() or 0) if _offset_on else 0
+        except (ValueError, AttributeError):
+            _offset = 0
+        _ox, _oy = self._origin() if hasattr(self, "entry_x") else (0, 0)
+        # 原版 handler 去重：x/y/color 全同跳過重繪
+        _key = (self._x, self._y, self._bgr, _enhance, _offset, _ox, _oy)
+        if not force and getattr(self, "_mag_last_key", None) == _key:
+            return
+        self._mag_last_key = _key
         bgr = self._bgr.zfill(6)[-6:]
         r, g, b = _bgr_to_rgb(bgr)
         self.pos_label.configure(text="坐標：(%d, %d)" % (self._x, self._y))
@@ -2305,36 +2401,63 @@ class PickerWindow(tk.Toplevel):
         self.rgb_label.configure(text="R：%d　G：%d　B：%d" % (r, g, b))
         self.swatch.configure(bg="#%02x%02x%02x" % (r, g, b))
         if hasattr(self, "mag_x"):
-            import colorsys
-            h, l, sat = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
-            # picker STRING 61960：兩空格縮排 x:/y:/顏色:/R: H:/G: S:/B: L:
-            self.mag_x.configure(text="  x:%d" % self._x)
-            self.mag_y.configure(text="  y:%d" % self._y)
+            hue, sat, light = _rgb_to_hls240(r, g, b)
+            # STRING 61960；顯示座標減定位起點（反編譯 §4）
+            self.mag_x.configure(text="  x:%d" % (self._x - _ox))
+            self.mag_y.configure(text="  y:%d" % (self._y - _oy))
             self.mag_color.configure(text="  顏色:%s" % bgr)
-            self.mag_rh.configure(text="  R:%d  H:%d" % (r, round(h * 240)))
-            self.mag_gs.configure(text="  G:%d  S:%d" % (g, round(sat * 240)))
-            self.mag_bl.configure(text="  B:%d  L:%d" % (b, round(l * 240)))
+            self.mag_rh.configure(text="  R:%d  H:%d" % (r, hue))
+            self.mag_gs.configure(text="  G:%d  S:%d" % (g, sat))
+            self.mag_bl.configure(text="  B:%d  L:%d" % (b, light))
         self._refresh_deviation()
-        # 放大鏡像素格：capture_region 每像素 BGR 三位元組（座標含端點）
+        # 擷取 19x19（游標±9）放大顯示；增強時 CAPTUREBLT
         self.magnifier.delete("all")
-        cell, half = self._zoom, 8
+        cell, half = self._zoom, 9
         try:
-            w, h, data = self.backend.capture_region(
-                self._x - half, self._y - half, self._x + half, self._y + half)
+            try:
+                w, h, data = self.backend.capture_region(
+                    self._x - half, self._y - half,
+                    self._x + half, self._y + half,
+                    capture_blt=_enhance)
+            except TypeError:
+                w, h, data = self.backend.capture_region(
+                    self._x - half, self._y - half,
+                    self._x + half, self._y + half)
         except Exception:
             return
-        for row in range(min(h, 17)):
-            for col in range(min(w, 17)):
-                i = (row * w + col) * 3
-                if i + 2 >= len(data):
-                    continue
-                color = "#%02x%02x%02x" % (data[i + 2], data[i + 1], data[i])
+        _sw = self.winfo_screenwidth(); _sh = self.winfo_screenheight()
+        for row in range(min(h, 19)):
+            for col in range(min(w, 19)):
+                # 螢幕外區域塗黑（原版 0x40AAE0）
+                if not (0 <= self._x - half + col < _sw
+                        and 0 <= self._y - half + row < _sh):
+                    color = "#000000"
+                else:
+                    i = (row * w + col) * 3
+                    if i + 2 >= len(data):
+                        continue
+                    color = "#%02x%02x%02x" % (data[i + 2], data[i + 1],
+                                               data[i])
                 self.magnifier.create_rectangle(
-                    col * cell, row * cell, (col + 1) * cell, (row + 1) * cell,
-                    fill=color, outline="")
+                    col * cell, row * cell, (col + 1) * cell,
+                    (row + 1) * cell, fill=color, outline="")
         cx = cy = half * cell
+        # icon153：紅框覆中心像素＋白底黑邊箭頭（非真游標）
         self.magnifier.create_rectangle(cx, cy, cx + cell, cy + cell,
-                                        outline="red", width=2)
+                                        outline="red", width=1)
+        _ax, _ay = cx + cell - 2, cy + cell - 2
+        self.magnifier.create_polygon(
+            _ax, _ay, _ax, _ay + 13, _ax + 4, _ay + 9, _ax + 7, _ay + 14,
+            _ax + 9, _ay + 13, _ax + 6, _ay + 8, _ax + 11, _ay + 8,
+            fill="white", outline="black", width=1)
+        if _offset_on and _offset:
+            # icon166 洋紅十字標記偏移格
+            _mx = cx + _offset * cell + cell // 2
+            _my = cy + _offset * cell + cell // 2
+            self.magnifier.create_line(_mx - 5, _my, _mx + 5, _my,
+                                       fill="#ff00ff", width=2)
+            self.magnifier.create_line(_mx, _my - 5, _mx, _my + 5,
+                                       fill="#ff00ff", width=2)
 
     def _refresh_deviation(self):
         point = self._selected_point()
@@ -2358,11 +2481,22 @@ class PickerWindow(tk.Toplevel):
         if getattr(self, "offset_var", None) is not None \
                 and self.offset_var.get():
             try:
-                offset = int(self.offset_value.get() or 0)
+                offset = max(-4, min(3, int(
+                    self.offset_value.get() or 0)))
             except ValueError:
                 offset = 0
-        point = {"x": int(self._x) + offset, "y": int(self._y) + offset,
-                 "bgr": self._bgr.zfill(6)[-6:]}
+        _ox, _oy = self._origin() if hasattr(self, "entry_x") else (0, 0)
+        _bgr = self._bgr
+        if offset > 0 and self.backend is not None:
+            # 原版偏移>0 取色點移到偏移點；負偏移只套儲存公式
+            try:
+                _bgr = str(self.backend.get_pixel_color(
+                    int(self._x) + offset, int(self._y) + offset)).upper()
+            except Exception:
+                pass
+        point = {"x": int(self._x) + offset - _ox,
+                 "y": int(self._y) + offset - _oy,
+                 "bgr": _bgr.zfill(6)[-6:]}
         # 放大鏡「按下抓點熱鍵時」下拉（picker STRING 62016：
         # 獲取顏色與坐標/只獲取顏色/只獲取坐標）舊版只改文字、
         # _save_point 從不讀，選了無效果。只取一項時另一項保留
@@ -2439,8 +2573,9 @@ class PickerWindow(tk.Toplevel):
                      "bgr": self._bgr.zfill(6)[-6:]}
             index = 1
         else:
-            sel = self.points_list.selection()
-            index = int(sel[0]) + 1 if sel else 1
+            index = (self._point_sel + 1
+                     if getattr(self, "_point_sel", None) is not None
+                     else 1)
         if self.on_point is not None:
             self.on_point(index, int(point["x"]), int(point["y"]),
                           str(point["bgr"]).zfill(6)[-6:],
@@ -2464,53 +2599,59 @@ class PickerWindow(tk.Toplevel):
         else:
             self._copy(code.strip(), "坐標")
 
+    def _select_point(self, index):
+        """選取儲存點列（原版無藍底，僅邊框提示＋狀態列說明）。"""
+        self._point_sel = index
+        for i, (row, _pos, _sw, _hot) in enumerate(
+                getattr(self, "_point_rows", [])):
+            row.configure(highlightbackground=(
+                "#4a90c2" if i == index else "#d8d8d8"),
+                highlightthickness=1)
+        self._refresh_deviation()
+        names = ("第一點熱鍵", "第二點熱鍵", "第三點熱鍵", "第四點熱鍵",
+                 "第五點熱鍵", "第六點熱鍵", "第七點熱鍵", "第八點熱鍵",
+                 "第九點熱鍵", "第十點熱鍵")
+        if 0 <= index < len(names):
+            self.status.configure(
+                text="%s：Ctrl+Alt+%d" % (names[index], (index + 1) % 10))
+
     def _fill_points(self):
-        # 原版固定10列：未抓點顯示 0,0 FFFFFF，熱鍵 CTRL+ALT+1..0
-        # （DIALOG 285 id=1429-1438 大寫原文；STRING 62133
-        # 第一點熱鍵..第十點熱鍵為同列序號說明）
-        _sel = self.points_list.selection()
-        self.points_list.delete(*self.points_list.get_children())
+        # 原版固定10列：未抓點顯示 0,0 FFFFFF，熱鍵 Ctrl+Alt+1..0
+        # （清單16 截圖大小寫；DIALOG 285 id=1429-1438）
         for i in range(10):
             point = (self._saved_points[i]
                      if i < len(self._saved_points) else None)
-            hotkey = "CTRL+ALT+%d" % ((i + 1) % 10)
-            # 截圖/DIALOG 285「顏色」欄為方框：有點■/無點□
-            # （ttk Treeview 無單格上色，整列上色會使淺色點文字消失，故不染列）
+            if not getattr(self, "_point_rows", None):
+                continue
+            _row, pos, swatch, _hot = self._point_rows[i]
             if point is None:
-                values = ("0,0 FFFFFF", "□", hotkey)
-                fg = "#999999"
+                pos.configure(text="0,0  FFFFFF", fg="#666666")
+                swatch.configure(bg="white")
             else:
-                values = ("%d,%d %s" % (point["x"], point["y"], point["bgr"]),
-                          "■", hotkey)
-                fg = "#000000"
-            tag = "point%d" % i
-            self.points_list.tag_configure(tag, foreground=fg)
-            self.points_list.insert("", "end", iid=str(i), values=values,
-                                    tags=(tag,))
-        # 截圖：已抓點列呈選取狀態；保留原選取，否則選第一個已抓點
-        if _sel and self.points_list.exists(_sel[0]):
-            self.points_list.selection_set(_sel[0])
-        else:
-            for i in range(10):
-                if i < len(self._saved_points) and self._saved_points[i]:
-                    self.points_list.selection_set(str(i))
-                    break
+                pos.configure(
+                    text="%d,%d  %s" % (point["x"], point["y"],
+                                       point["bgr"]),
+                    fg="#000000")
+                r, g, b = _bgr_to_rgb(point["bgr"])
+                swatch.configure(bg="#%02x%02x%02x" % (r, g, b))
+        # 保留原選取，否則不自動選取（原版首列無藍底選取）
+        if getattr(self, "_point_sel", None) is not None:
+            self._select_point(self._point_sel)
 
     def _selected_point(self):
-        sel = self.points_list.selection() if hasattr(self, "points_list") else ()
-        if not sel:
+        index = getattr(self, "_point_sel", None)
+        if index is None:
             return None
         try:
-            return self._saved_points[int(sel[0])]
-        except (ValueError, IndexError):
+            return self._saved_points[index]
+        except (TypeError, IndexError):
             return None
 
     def _delete_point(self):
-        sel = self.points_list.selection()
-        if not sel:
+        if getattr(self, "_point_sel", None) is None:
             self.status.configure(text="請先選取要刪除的儲存點。")
             return
-        idx = int(sel[0])
+        idx = self._point_sel
         if 0 <= idx < len(self._saved_points):
             self._saved_points[idx] = None
             while self._saved_points and self._saved_points[-1] is None:
@@ -2705,12 +2846,10 @@ class PickerWindow(tk.Toplevel):
         self.c_r.set(str(r)); self.c_g.set(str(g)); self.c_b.set(str(b))
         self.c_r_hex.set("%02X" % r); self.c_g_hex.set("%02X" % g)
         self.c_b_hex.set("%02X" % b)
-        import colorsys
-        h, l, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
-        # 與放大鏡一致採 0~240 刻度（截圖 H:237 S:76 L:222）
-        self.c_h.set(str(int(round(h * 240)) % 240))
-        self.c_s.set(str(int(round(s * 240))))
-        self.c_l.set(str(int(round(l * 240))))
+        hue, sat, light = _rgb_to_hls240(r, g, b)
+        # 與放大鏡一致採 Windows HLS 0~240（清單16 灰色 H=160）
+        self.c_h.set(str(hue)); self.c_s.set(str(sat))
+        self.c_l.set(str(light))
         self.c_swatch.configure(bg="#%02x%02x%02x" % (r, g, b))
 
     def _color_fetch(self):

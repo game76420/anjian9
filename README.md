@@ -8111,3 +8111,92 @@ F9. **錄製保存無內容提示**：錄製後按保存若無內容原靜默關
 - QMScript 61 支 Enable 全 0；build.bat 純 ASCII 一行、QM9.exe、icon app.ico、不含 QMScript；image 118、lib 11。
 - 未驗證/降級：Windows 真機（全域/滑鼠熱鍵、鍵鼠模擬、後台點擊截圖、錄製 hook、托盤、開機啟動、DPI、DACL/看門狗、PyInstaller、F10 選單鍵、行高、提示音聽感、遊戲收鍵）；神盾用戶態 vs 原版內核 hknm_tmp.sys；H/S 非真硬體；找圖找色公式推定；qmn/Media.OCR/Sys.GetProcessID 無原版證據；設計器 QUI JSON 與 OCX 不互通；.Qe 自有格式；線上服務本機降級；Excel 降級 CSV；SendSMS 失效。不宣稱腳本 100% 通用。
 - 待決未拍板：範例 Enable=1 與否、捲軸拇指 3px vs 12px、設計器切界面頁縮放、截圖/ 12 張保留與否。
+
+---
+
+## 反編譯修正清單16（Step16，版號不動，放大鏡介面＋邏輯）
+
+使用者提供復刻版（362x653）與原版（336x630）放大鏡截圖要求「把介面
+做得更接近」，並追加「請反編譯查看原版的邏輯」。原版 picker.exe
+靜態反編譯（絕不執行）：DIALOG 285（file_off 0x56A20，173x290 DU，
+MS Sans Serif 8pt，46 控件）、STRING 61960/62016、匯入表與
+capstone 反組譯呼叫點。完整證據與差異表在專案外 evidence
+`magnifier_ui/DECOMPILE.md`。
+
+### 版面修正（對照原版截圖量測）
+1. 視窗 335x600→336x628，藍邊框 #4a90c2→原版灰框，內容底 #f3f3f3，
+   綠字 #0a8a2a→原版 #008000（執行期設色 0x00008000）。
+2. 預覽白底黑框 173x173（原版截圖約 172），紅框 1px 覆中心格＋
+   白底黑邊箭頭（原版 icon153 內建圖形，非真游標，DrawIcon
+   @0x40A7DE）。
+3. 右側資訊/定位輸入改小字扁平 sunken 輸入框（原版 Edit
+   1100/1335，ES_NUMBER＋EM_LIMITTEXT 4，輸入限 4 位數字）。
+4. 增強取色/偏移抓點/偏移量列小字緊湊，偏移量輸入框窄（原版
+   Edit 1106 27DU 寬）。
+5. 「按下抓點熱鍵時」下拉小字、撐滿至右緣（原版 ComboBox 1184，
+   STRING 62016 三選項，預設第一項）。
+6. 列表改自繪列（原版非 Treeview：10 唯讀 Edit 1044–1053＋色票
+   Static 1072–1081＋熱鍵 Static＋GroupBox 標題）：普通文字列
+   標題、列高 24、色票 38x16 帶邊框真色填滿、熱鍵
+   Ctrl+Alt+1 混合大小寫（執行期格式化 0x409C20）、無藍底選取
+   （僅邊框提示）、無捲軸；列文字格式 `"%d,%d  %06X"` 兩空格。
+7. 底部只留「清空」小按鈕＋綠字兩行貼底；插入 MoveTo/回填移
+   右鍵選單與雙擊列（原版無此功能，屬保留追加，揭露非原版）。
+8. 補原版 id1337 分隔收合鈕（細線＋箭頭，收合/展開下半部）。
+9. 標題列青色為舊 Windows 主題，tkinter 不自繪假標題列，
+   此項不還原，內容區對齊為準。
+
+### 邏輯修正（反編譯證據）
+10. 擷取範圍 17x17→**19x19 像素**（游標±9，StretchBlt
+    @0x40A70C/0x40A7A2，目的地 152x152 恰 8 倍 @96dpi；截圖
+    約 125% DPI 故每格約 9px）。
+11. **增強取色不是 3x3 平均**：原版全螢幕 BitBlt
+    SRCCOPY|CAPTUREBLT（0x40CC0020 @0x40A694，含 layered
+    windows）後再放大；改 capture_region(capture_blt) 傳
+    CAPTUREBLT，顏色取中心像素原值。
+12. 更新 120ms→**100ms**（主窗 SetTimer @0x414CC2）＋x/y/color
+    去重（handler 0x40A480）。
+13. **定位起點顯示與儲存皆相減**（§4/§5 證據），舊版只供手動查詢。
+14. 偏移同時加 x 與 y（對角同量）；**偏移>0 取色點移到偏移點**，
+    負偏移儲存仍套公式（0x409DB0）；偏移量 clamp -4..3（推定，
+    主窗 clamp 證據）；偏移啟用時預覽畫洋紅十字標記（icon166）。
+15. 螢幕外擷取區域塗黑（0x40AAE0）。
+16. HSL Windows HLS 0–240、灰階 H=160、*240+0.5 四捨五入
+    （0x423350，常數 240.0 @0x443AE8；截圖 FCFCFC→H160 S0
+    L237 吻合），放大鏡與顏色頁共用。
+17. 放大鏡預設不置前（PickerMonitorDlgTop 預設 0），舊版固定
+    topmost；改讀設定。
+18. Esc/Enter 吞鍵不關窗（0x40B0C0）。
+19. 抓點熱鍵補全域 RegisterHotKey（原版主窗 id0–9
+    Ctrl+Alt+0..9 抓第 10/1..9 列 @0x4150D5，另 Alt+方向微調
+    游標 ±1）；tk bind_all 只在聚焦時有效，Windows 走
+    RegisterHotKey listener，Linux no-op。
+20. 清空刪除整個 [Position] section（0x40B4C0
+    WritePrivateProfileString NULL），列回 "0,0  FFFFFF"。
+21. 下拉三模式行為核對：只獲取顏色/只獲取坐標保留另一項舊值
+    （原版 mode1/2 經 ini 重載，行為等價）。
+
+### 驗證（與實質修正分開計）
+- Xvfb mock 後端逐顆驗證 26 項全 PASS：抓點熱鍵 10 點、回填
+  callback、下拉三模式、偏移儲存/取色/clamp、增強 CAPTUREBLT
+  旗標、選取/雙擊 IfColor/插入 MoveTo/回填、刪除/清空刪
+  section、定位起點相減、去重、收合/展開、HLS 灰階。
+- 量測：視窗 336x628、預覽 173x173、列 320x24、色票 38x16、
+  定位輸入 76x24；截圖與原版圖並排比對（專案外 evidence
+  `magnifier_ui/magnifier_after.png`）。
+- py_compile 全部 .py 通過；範例 Enable 維持全 0；build.bat
+  純 ASCII 不含 QMScript。
+
+### 未還原/未驗證/推定
+- 標題列青色主題不還原（見上 9）；字體原版 MS Sans Serif 8pt，
+  復刻微軟正黑體 9pt（125% DPI 下約等效，真機行高未驗）。
+- DIALOG 285 偏移量 Edit 初始停用，但原版截圖未勾偏移時仍黑字
+  可用，照截圖保持可用（執行期啟用路徑未解）。
+- 增強/偏移/Combo 原版不持久化，復刻增強/偏移仍持久化
+  （保留追加，揭露非原版）；右鍵選單/雙擊/回填/複製原版無，
+  保留追加。
+- 圖像模式標題「當前圖像坐標」（STRING 61961）未做；多點抓點
+  Ctrl+1 屬圖像頁既有功能；picker.dll ord3 消費者、主窗偏移
+  同步路徑未解。
+- Windows 真機未驗證：全域熱鍵註冊、CAPTUREBLT 擷取、DPI
+  縮放、行高。不宣稱真機驗證、不宣稱腳本 100% 通用。

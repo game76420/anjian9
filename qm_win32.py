@@ -825,7 +825,7 @@ class Backend:
             r = g = b = 0
         return _bgr_str(r, g, b)
 
-    def capture_region(self, x1, y1, x2, y2):
+    def capture_region(self, x1, y1, x2, y2, capture_blt=False):
         """擷取區域像素：回傳 (寬, 高, bytes)，每像素 BGR 三位元組、由上而下。"""
         x1, y1, x2, y2 = (_safe_int(x1), _safe_int(y1),
                           _safe_int(x2), _safe_int(y2))
@@ -861,7 +861,8 @@ class Backend:
             return (w, h, bytes(w * h * 3))  # 擷取失敗回黑圖，不崩潰
         old = gdi32.SelectObject(hdc_mem, hbmp)
         try:
-            gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x1, y1, 0x00CC0020)  # SRCCOPY
+            gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x1, y1,
+                         0x40CC0020 if capture_blt else 0x00CC0020)  # SRCCOPY|CAPTUREBLT（原版增強取色）
 
             class BITMAPINFOHEADER(ctypes.Structure):
                 _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
