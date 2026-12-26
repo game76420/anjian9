@@ -45,10 +45,12 @@ except Exception as _e:
     IMPORT_ERRORS.append("qm_designer 載入失敗：%s" % _e)
     qm_designer = None
 try:
-    from qm_win32 import Backend, HotkeyListener
+    from qm_win32 import (Backend, HotkeyListener, hotkey_beep,
+                           read_hotkey_beep)
 except Exception as _e:
     IMPORT_ERRORS.append("qm_win32 載入失敗：%s" % _e)
     Backend = HotkeyListener = None
+    hotkey_beep = read_hotkey_beep = None
 
 
 # ---------------------------------------------------------------- 整個關閉停止腳本
@@ -62,10 +64,23 @@ except Exception as _e:
 SHUTDOWN_JOIN_TIMEOUT = 3.0
 
 
+def _safe_int(value, fallback=0):
+    if isinstance(value, bool):
+        return fallback
+    try:
+        return int(float(str(value).strip())) if isinstance(value, str) \
+            else int(value)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
 def engine_child_threads(engine):
     """引擎 BeginThread 子執行緒清單（engine._threads 的 ctx.thread）。"""
     threads = []
-    for ctx in list(getattr(engine, "_threads", {}).values()):
+    _map = getattr(engine, "_threads", {})
+    _ctxs = list(_map.values()) if isinstance(_map, dict) else \
+        list(_map) if isinstance(_map, (list, tuple)) else []
+    for ctx in _ctxs:
         thread = getattr(ctx, "thread", None)
         if thread is not None:
             threads.append(thread)
@@ -87,8 +102,23 @@ def join_threads(threads, timeout=SHUTDOWN_JOIN_TIMEOUT, pump=None,
     restop() 反覆重送停止（防 engine.run() 開頭清掉 stop_event 的競態、
     OnScriptExit 清 stop）。回傳逾時仍存活的執行緒清單。"""
     current = threading.current_thread()
-    pending = [t for t in dict.fromkeys(threads or [])
-               if t is not None and t is not current]
+    # 清單15C：timeout 非數字/inf/nan、threads 含不可雜湊/非執行緒
+    # 原崩潰或永遠等待；只接受有 is_alive/join 的物件
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        timeout = SHUTDOWN_JOIN_TIMEOUT
+    if timeout != timeout or timeout == float("inf"):
+        timeout = SHUTDOWN_JOIN_TIMEOUT
+    _seen = set()
+    pending = []
+    for t in threads or []:
+        if t is None or t is current or id(t) in _seen:
+            continue
+        if not (hasattr(t, "is_alive") and hasattr(t, "join")):
+            continue
+        _seen.add(id(t))
+        pending.append(t)
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
         pending = [t for t in pending if t.is_alive()]
@@ -116,8 +146,14 @@ def shutdown_engine_threads(pairs, timeout=SHUTDOWN_JOIN_TIMEOUT,
     逾時內 join 主執行緒與子執行緒；等待期間 pump GUI 並反覆重送 stop。
     回傳逾時仍存活的執行緒清單（空清單＝全部已結束）。"""
     engines = []
-    threads = list(extra_threads or ())
-    for pair in pairs or ():
+    threads = list(extra_threads or ()) if isinstance(
+        extra_threads, (list, tuple)) else []
+    if isinstance(pairs, (str, bytes)) or not isinstance(
+            pairs, (list, tuple)):
+        pairs = []
+    for pair in pairs:
+        if isinstance(pair, (str, bytes)) or not hasattr(pair, "__len__"):
+            continue
         engine = pair[0] if len(pair) > 0 else None
         thread = pair[1] if len(pair) > 1 else None
         stop_flag = pair[2] if len(pair) > 2 else None
@@ -238,8 +274,11 @@ def load_elf_config(script_path=None, base_dir=None):
     config["name"] = _get("name").strip()
     config["elf_title"] = _get("elf_title").strip() or config["name"]
     config["description"] = _get("description")
-    config["include_ui"] = _int("include_ui", 1)
-    config["auto_run_seconds"] = max(0, _int("auto_run_seconds", 0))
+    config["include_ui"] = 1 if _int("include_ui", 1) else 0
+    # 自動執行秒數上限 3600（製作端驗證，清單14b 第29項）；
+    # 損壞 ini 原可寫 999999 秒倒數像永遠不執行
+    config["auto_run_seconds"] = min(
+        3600, max(0, _int("auto_run_seconds", 0)))
     if parser.has_option("Elf", "auto_run_enabled"):
         config["auto_run_enabled"] = 1 if _int("auto_run_enabled", 0) else 0
     else:   # 舊版 ini：秒數>0 即自動執行
@@ -281,19 +320,19 @@ def resolve_elf_scripts(config, fallback_path=None):
     """多腳本清單解析（純邏輯）：ini scripts 優先，否則單一 fallback。
     回傳 (scripts=[{name,path}], selected_index)。fallback 若與清單
     某項同檔名，選中改指該項（命令列指定腳本時）。"""
-    scripts = [dict(s) for s in (config or {}).get("scripts") or []]
+    _cfg = config if isinstance(config, dict) else {}
+    scripts = [dict(s) for s in _cfg.get("scripts") or []
+               if isinstance(s, dict) and s.get("path")]
     if not scripts:
-        if fallback_path:
+        if fallback_path and isinstance(
+                fallback_path, (str, os.PathLike)):
             scripts = [{"name": os.path.splitext(
-                            os.path.basename(fallback_path))[0],
-                        "path": fallback_path}]
+                            os.path.basename(str(fallback_path)))[0],
+                        "path": str(fallback_path)}]
         return scripts, 0
-    selected = (config or {}).get("selected_index", 0)
-    try:
-        selected = min(max(int(selected or 0), 0), len(scripts) - 1)
-    except (TypeError, ValueError):
-        selected = 0
-    if fallback_path:
+    selected = min(max(_safe_int(_cfg.get("selected_index", 0), 0), 0),
+                   len(scripts) - 1)
+    if fallback_path and isinstance(fallback_path, (str, os.PathLike)):
         base = os.path.basename(fallback_path)
         for i, item in enumerate(scripts):
             if os.path.abspath(item["path"]) == \
@@ -308,19 +347,14 @@ def resolve_elf_scripts(config, fallback_path=None):
 def auto_run_plan(config):
     """自動執行計畫（純邏輯）：(enabled, seconds, selected_index)。
     enabled 且 seconds=0＝啟動後立即執行選中腳本（DIALOG 352 勾選＋0 秒）。"""
-    config = config or {}
-    try:
-        seconds = max(0, int(config.get("auto_run_seconds") or 0))
-    except (TypeError, ValueError):
-        seconds = 0
+    config = config if isinstance(config, dict) else {}
+    seconds = min(3600, max(0, _safe_int(
+        config.get("auto_run_seconds"), 0)))
     if "auto_run_enabled" in config and config.get("has_ini", True):
         enabled = bool(config.get("auto_run_enabled"))
     else:
         enabled = seconds > 0
-    try:
-        selected = max(0, int(config.get("selected_index") or 0))
-    except (TypeError, ValueError):
-        selected = 0
+    selected = max(0, _safe_int(config.get("selected_index"), 0))
     return enabled, seconds, selected
 
 
@@ -341,8 +375,8 @@ def stop_hotkey_for(config, general):
     DIALOG 352 預設）；無 ini→腳本自身 StopHotkey。回傳 (vk, mod)。
     清單9：值正規化（'123.0'/mod 越界/滑鼠中止碼 32771 範例保留）；
     腳本 StopHotkey=0/非法→F12（STRING 62032 沒有指定中止熱鍵）。"""
-    config = config or {}
-    general = general or {}
+    config = config if isinstance(config, dict) else {}
+    general = general if isinstance(general, dict) else {}
     vk, mod = normalize_hotkey(config.get("stop_hotkey"),
                                config.get("stop_hotkey_mod"))
     if vk:
@@ -380,6 +414,8 @@ def dedupe_hotkey_specs(specs):
             hid, vk, mod = spec
         except (TypeError, ValueError):
             continue
+        if isinstance(hid, bool) or not isinstance(hid, int):
+            continue  # 清單15C：hid 非整數原比較崩潰/冒充 id
         vk, mod = normalize_hotkey(vk, mod)
         if not vk:
             dropped.append(hid)
@@ -399,8 +435,12 @@ def dedupe_hotkey_specs(specs):
 def move_script_entry(entries, index, delta):
     """腳本清單上移/下移（純邏輯，DIALOG 352）：回傳 (新清單, 新序號)，
     越界不動。delta=0 移除、delta=9 移除所有（製作對話框慣例）。"""
-    entries = list(entries or [])
-    if isinstance(index, bool) or delta not in (-1, 0, 1, 9):
+    if isinstance(entries, (str, bytes)) or not isinstance(
+            entries, (list, tuple)):
+        entries = []
+    entries = list(entries)
+    if isinstance(index, bool) or not isinstance(index, int) \
+            or isinstance(delta, bool) or delta not in (-1, 0, 1, 9):
         return entries, (min(max(int(index), 0), len(entries) - 1)
                          if entries and isinstance(index, int) else 0)
     if delta == 9:
@@ -631,6 +671,20 @@ class RunnerWindow:
                 self.backend = Backend()
             except Exception as exc:
                 self._append_output("後端初始化失敗：%s" % exc)
+        if self.backend is not None:
+            # F10回報：送鍵日誌接到運行輸出（節流在後端），
+            # 分辨熱鍵未觸發 vs 已送鍵遊戲沒收到
+            try:
+                self.backend.on_input_log = self.bridge.trace
+            except Exception:
+                pass
+        # F10回報：Enable=0（範例預設）主視窗全域熱鍵可能不觸發，
+        # 明說提示；小精靈為明確選中腳本仍可手動運行，不改 Enable 值
+        if str(general.get("Enable", "1")).strip() in ("0", "False", "否"):
+            self._append_output(
+                "提示：此腳本 Enable=0（未啟用）。主視窗中按啟動熱鍵"
+                "可能沒反應，請先在主視窗勾選「有效」；小精靈仍可按"
+                "「運行」或啟動熱鍵執行。")
         self._register_hotkeys(general)
         self._append_output("已載入腳本 %d/%d：%s" % (
             self.selected_index + 1, max(len(self.scripts), 1),
@@ -757,10 +811,22 @@ class RunnerWindow:
             # 清單9：滑鼠熱鍵（MENU 209，範例 BeginHotkey=32771 左鍵雙擊、
             # StopHotkey=32771）改走 HotkeyModeListener 增強模式
             # （鍵盤 RegisterHotKey＋滑鼠輪詢），不再跳過叫使用者按鈕。
+            def _hotkey_error(hid, vk, mod, err):
+                # RegisterHotKey 衝突（多支同 F10/被佔用）回報日誌，
+                # 不再靜默「按 F10 沒反應」（錯誤碼 1409=已被註冊）
+                self._hotkey_queue.put(("error", hid, vk, mod, err))
             if HotkeyModeListener is not None:
-                self.hotkeys = HotkeyModeListener(self._on_hotkey, 1)
+                try:
+                    self.hotkeys = HotkeyModeListener(
+                        self._on_hotkey, 1, on_error=_hotkey_error)
+                except TypeError:
+                    self.hotkeys = HotkeyModeListener(self._on_hotkey, 1)
             else:
-                self.hotkeys = HotkeyListener(self._on_hotkey)
+                try:
+                    self.hotkeys = HotkeyListener(
+                        self._on_hotkey, on_error=_hotkey_error)
+                except TypeError:
+                    self.hotkeys = HotkeyListener(self._on_hotkey)
             specs = []
             for hid, key, mod_key in (
                     (1, "BeginHotkey", "BeginHotkeyMod"),
@@ -780,6 +846,14 @@ class RunnerWindow:
             for hid, vk, mod in specs:
                 self.hotkeys.register(hid, vk, mod)
             self.hotkeys.start()
+            self._append_output(
+                "全域熱鍵已註冊：%s（若按啟動熱鍵沒反應，請看此處"
+                "是否有註冊失敗訊息）" % "、".join(
+                    "%s=%s" % ({1: "啟動", 2: "暫停/繼續",
+                                3: "中止"}.get(hid, hid),
+                               hotkey_display(vk, mod))
+                    for hid, vk, mod in specs) if specs else
+                "未註冊全域熱鍵（啟動/中止熱鍵未設定）。")
         except Exception as exc:
             self._append_output("全域熱鍵註冊失敗（仍可用視窗按鈕）：%s" % exc)
             self.hotkeys = None
@@ -792,7 +866,21 @@ class RunnerWindow:
             return
         try:
             while True:
-                self._handle_hotkey(self._hotkey_queue.get_nowait())
+                item = self._hotkey_queue.get_nowait()
+                if isinstance(item, tuple) and item and item[0] == "error":
+                    _tag, hid, vk, mod, err = item
+                    self._append_output(
+                        "【熱鍵註冊失敗】%s 熱鍵 %s 無法註冊（錯誤碼 "
+                        "%s）：可能已被其他腳本或程式佔用（例如多支"
+                        "腳本同設 F10），請改熱鍵或停用其他腳本後再試。"
+                        % ({1: "啟動", 2: "暫停/繼續",
+                            3: "中止"}.get(hid, hid),
+                           hotkey_display(vk, mod), err))
+                    self.status.configure(
+                        text="熱鍵 %s 註冊失敗，請看運行輸出。"
+                        % hotkey_display(vk, mod))
+                else:
+                    self._handle_hotkey(item)
         except queue.Empty:
             pass
         try:
@@ -802,6 +890,12 @@ class RunnerWindow:
 
     def _handle_hotkey(self, hotkey_id):
         action = hotkey_action(hotkey_id)
+        if action is None:
+            self._append_output("收到未知熱鍵 id=%r，已忽略。" % (hotkey_id,))
+            return
+        # F10回報：收到熱鍵先留日誌，證明註冊/監聽有觸發
+        self._append_output("收到%s熱鍵。" % {
+            "run": "啟動", "pause": "暫停/繼續", "stop": "中止"}[action])
         if action == "run":
             self.run()
         elif action == "pause":
@@ -828,6 +922,18 @@ class RunnerWindow:
             return
         self._cancel_auto(quiet=True)
         if self._thread and self._thread.is_alive():
+            # F10回報：已運行/暫停中再按啟動熱鍵（禁止重複）原靜默，
+            # 看起來像熱鍵沒反應；現明說狀態與中止方式
+            if self._paused:
+                self._append_output(
+                    "腳本已暫停，啟動熱鍵不重複啟動；請按暫停/繼續"
+                    "熱鍵繼續，或按中止熱鍵停止。")
+                self.status.configure(text="已暫停（啟動熱鍵不重複啟動）")
+            else:
+                self._append_output(
+                    "腳本已在運行中，禁止重複啟動；請先按中止熱鍵"
+                    "停止後再啟動。")
+                self.status.configure(text="正在運行…（禁止重複啟動）")
             return
         if self.qscript is None or QMEngine is None or self.backend is None:
             messagebox.showerror("小精靈", "腳本或引擎未載入，無法運行。\n"
@@ -848,7 +954,7 @@ class RunnerWindow:
         try:
             rtype = int(repeat.get("Type", 0))
             number = int(repeat.get("Number", 1))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             rtype, number = 0, 1
         if rtype in (0, 2) and number <= 0:
             # STRING 112「#1022：循環時間/次數不能為0！」（DIALOG136）
@@ -902,9 +1008,29 @@ class RunnerWindow:
                 self.bridge.call_in_main(self._run_finished)
 
         self._thread = threading.Thread(target=work, daemon=True)
+        self._sound_tip("begin")   # 一致性追加：小精靈啟動音 1000Hz
         self._thread.start()
 
+    def _sound_tip(self, kind):
+        """清單15E 提示音（一致性追加：原版小精靈 wqm.exe 無
+        HotkeyBeep 字串證據；沿用主視窗同一開關與 Beep 頻率表，
+        開關讀程式目錄 qmacro.ini [General] HotkeyBeep，缺鍵
+        預設開）。"""
+        if hotkey_beep is None:
+            return
+        try:
+            enabled = read_hotkey_beep(
+                os.path.dirname(os.path.abspath(__file__))) \
+                if read_hotkey_beep is not None else True
+            hotkey_beep(kind, enabled=enabled)
+        except Exception:
+            pass
+
     def _run_finished(self):
+        # 一致性追加：自然/錯誤結束補停止音（按停止者已發音不重複；
+        # _stop_flag 在 run() 開頭清除、stop() 設定）
+        if not self._stop_flag.is_set():
+            self._sound_tip("stop")
         if self._closed:
             return
         self._paused = False
@@ -917,6 +1043,8 @@ class RunnerWindow:
 
     def toggle_pause(self):
         if self.engine is None or not (self._thread and self._thread.is_alive()):
+            self._append_output("目前沒有運行中的腳本，無法暫停/繼續。")
+            self.status.configure(text="腳本已經停止執行")
             return
         try:
             if self._paused:
@@ -929,10 +1057,11 @@ class RunnerWindow:
                 self._paused = True
                 self.pause_btn.configure(text="繼續", image=self._icon("run"))
                 self.status.configure(text="已暫停")
+            self._sound_tip("pause")   # 一致性追加：暫停/繼續音 300Hz
         except Exception as exc:
             self._append_output("暫停/繼續失敗：%s" % exc)
 
-    def stop(self):
+    def stop(self, _beep=True):
         had_auto = self._auto_run_after_id is not None
         running = bool(self._thread and self._thread.is_alive())
         self._cancel_auto()
@@ -947,6 +1076,8 @@ class RunnerWindow:
         if running:
             self._append_output("已送出停止指令。")
             self.status.configure(text="正在停止…")
+            if _beep:   # 關閉小精靈時不發音
+                self._sound_tip("stop")   # 一致性追加：停止音 500Hz
         elif had_auto:
             self.status.configure(text="已取消自動執行。")
         elif not self._closed:
@@ -977,7 +1108,7 @@ class RunnerWindow:
             except Exception:
                 pass
             self.hotkeys = None
-        self.stop()
+        self.stop(_beep=False)
         shutdown_engine_threads(
             [(self.engine, self._thread, self._stop_flag)],
             pump=self.root.update, extra_threads=hotkey_threads)
@@ -992,11 +1123,17 @@ def show_work_manager(parent, runner=None):
     清單欄位照 STRING 62265「運行中」/62267「暫停」狀態文字；
     按鈕照 STRING 62293/62281/62283 運行/暫停/停止選中的腳本。
     """
-    win = tk.Toplevel(parent)
+    try:
+        _ok = parent is not None and parent.winfo_exists()
+    except Exception:
+        _ok = False
+    win = tk.Toplevel(parent if _ok else None)
     win.title("腳本工作管理員")
     win.configure(bg=COLOR_BG)
     win.geometry("300x300")          # 133x161 DLU 放大以容納按鈕列
-    win.transient(parent)
+    if _ok:
+        win.transient(parent)
+    win.bind("<Escape>", lambda _e: win.destroy())
     tree = ttk.Treeview(win, columns=("state",), show="tree headings",
                         height=8)
     tree.heading("#0", text="腳本")
@@ -1115,18 +1252,25 @@ def show_elf_maker(parent, script_names=None, config=None):
     可直接餵 qm_tools.make_package/build_elf_package），退出回傳 None。
     版面完整版另見 qm_tools.PackageDialog（工人H）。"""
     from tkinter import filedialog, messagebox
-    config = dict(config or {})
+    config = dict(config) if isinstance(config, dict) else {}
+    if isinstance(script_names, (str, bytes)):
+        script_names = [script_names]
 
     def _cfg_int(key, fallback=0):
         try:
             return int(float(config.get(key, fallback) or fallback))
         except (TypeError, ValueError, OverflowError):
             return fallback
-    win = tk.Toplevel(parent)
+    try:
+        _ok = parent is not None and parent.winfo_exists()
+    except Exception:
+        _ok = False
+    win = tk.Toplevel(parent if _ok else None)
     win.title("製作按鍵小精靈")
     win.configure(bg=COLOR_BG)
     win.geometry("680x680")
-    win.transient(parent)
+    if _ok:
+        win.transient(parent)
     result = {}
     banner = tk.Frame(win, bg=COLOR_GREEN, height=54)   # 351 橫幅 423x33
     banner.pack(fill="x")
@@ -1388,9 +1532,13 @@ def show_elf_maker(parent, script_names=None, config=None):
                command=win.destroy).pack(side="right", padx=4)  # 351 退出
     ttk.Button(bar, text="生成", width=12,
                command=_generate).pack(side="right", padx=4)
-    center_window(win, parent)
-    win.grab_set()
-    parent.wait_window(win)
+    win.bind("<Escape>", lambda _e: win.destroy())
+    center_window(win, parent if _ok else None)
+    try:
+        win.grab_set()
+    except tk.TclError:
+        pass
+    win.wait_window(win)
     return result or None
 
 

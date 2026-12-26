@@ -44,9 +44,14 @@ def _num(v, default=0):
     if isinstance(v, bool):
         return -1 if v else 0
     try:
-        return float(v)
+        value = float(v)
     except (TypeError, ValueError):
         return default
+    # 清單15A：插件數值參數 Inf/NaN 原在 _int round() 洩漏
+    # Python 英文例外（Window.Move(0,1e308*10,0)）；回預設值
+    # 並由各方法範圍驗證處理（推定）。
+    import math
+    return value if math.isfinite(value) else default
 
 
 def _int(v, default=0):
@@ -61,8 +66,20 @@ def _str(v):
         return ""
     if isinstance(v, bool):
         return "True" if v else "False"
-    if isinstance(v, float) and v == int(v):
-        return str(int(v))
+    # 清單15A：插件字串參數傳 Null/陣列/物件原以 Python repr
+    # 默默運算（Md5String(Null) 雜湊內部物件字串、SetCLB(陣列)
+    # 剪貼簿變 "[1]"）；VBScript 型別不符應明確報錯。
+    if isinstance(v, list) or type(v).__name__ in (
+            "_Null", "_Missing", "_Dictionary") or \
+            hasattr(v, "call_member"):
+        raise PluginError("插件參數型別不符：Null/陣列/物件不可"
+                          "轉成字串")
+    if isinstance(v, float):
+        import math
+        if not math.isfinite(v):
+            raise PluginError("插件參數溢位：數值超出 Double 範圍")
+        if v == int(v):
+            return str(int(v))
     return str(v)
 
 
@@ -860,9 +877,21 @@ def _file_plugin(engine, method, refs):
             raise PluginError("File.OpenFile（打開一個文件，以備讀寫使用）"
                               "需要文件全路徑（File.ini）")
         path = _resolve(engine, v[0])
+        if os.path.isdir(path):
+            # 清單15A：OpenFile(資料夾) 原洩漏 Python Errno 英文
+            # 訊息與絕對路徑；改繁中報錯（錯誤形式推定）。
+            raise PluginError("File.OpenFile（打開一個文件）路徑是"
+                              "資料夾，不是文件：「%s」（File.ini）"
+                              % _str(v[0]))
         parent = os.path.dirname(os.path.abspath(path))
         os.makedirs(parent, exist_ok=True)
-        f = open(path, "r+b") if os.path.exists(path) else open(path, "w+b")
+        try:
+            f = open(path, "r+b") if os.path.exists(path) \
+                else open(path, "w+b")
+        except OSError as exc:
+            raise PluginError("File.OpenFile（打開一個文件）無法"
+                              "打開：「%s」（%s）"
+                              % (_str(v[0]), exc.strerror or exc))
         fid = _next_file_id[0]
         _next_file_id[0] += 1
         _open_files[fid] = f
@@ -1034,6 +1063,15 @@ def _file_plugin(engine, method, refs):
         return ""
     if m == "writeini":  # WriteINI(小節, 鍵, 內容, 路徑)
         section, key, value = _str(v[0]), _str(v[1]), _str(v[2])
+        # 清單15A：WriteINI 小節/鍵含換行或 ] 原注入偽造小節
+        # （[Evil]），寫入後 ReadINI 讀不到；明確報錯不寫入。
+        import re as _re
+        if _re.search(r"[\r\n\[\]]", section) or \
+                _re.search(r"[\r\n=]", key):
+            raise PluginError("File.WriteINI（向配置文件裡寫一個"
+                              "鍵值）小節名/鍵名不可含換行、括號或"
+                              "等號（File.ini）")
+        value = _re.sub(r"[\r\n]+", " ", value)
         if not section.strip() or not key.strip() or not _str(v[3]).strip():
             raise PluginError("File.WriteINI（向配置文件裡寫一個鍵值）"
                               "需要小節名、鍵名與 INI文件路徑（File.ini）")

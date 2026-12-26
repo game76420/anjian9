@@ -254,6 +254,15 @@ _VBS_FUNCTIONS = {
     "isnull": "判斷是否為 Null", "isnumeric": "判斷是否為數字",
     "isobject": "判斷是否為物件", "loadpicture": "載入圖片",
     "typename": "取型別名稱", "vartype": "取型別代碼",
+    # 清單15A：Now/Date/Time/Timer/Eval/ScriptEngine* 賦值右側
+    # 原誤譯「設定變數 x = Now()」（清單10 註稱另譯，實測未涵蓋
+    # 賦值形式）；標籤同屬推定顯示用語。
+    "now": "取目前日期時間", "date": "取目前日期",
+    "time": "取目前時間", "timer": "取午夜起秒數",
+    "eval": "求運算式值", "scriptengine": "取腳本引擎名稱",
+    "scriptenginebuildversion": "取腳本引擎建置版號",
+    "scriptenginemajorversion": "取腳本引擎主版號",
+    "scriptengineminorversion": "取腳本引擎次版號",
 }
 
 
@@ -394,6 +403,12 @@ def translate_line(line):
     s = body.strip()
     if not s:
         return raw, "comment"
+    # 清單15A：命令庫 End/Exit 插入模板「End 關鍵字配對」普通
+    # 檢視原回原文未譯（command.ini [End]/[Exit] 格式行）。
+    if re.fullmatch(r"(?i)end\s+關鍵字配對", s):
+        return "結束配對（End＋關鍵字）", "other"
+    if re.fullmatch(r"(?i)exit\s+關鍵字配對", s):
+        return "退出配對（Exit＋關鍵字）", "other"
     low = s.lower()
     # 清單10：冒號多語句逐句翻譯（範例 一鍵獲得當前系統時間.Q
     # 「Y=Year(Date):Mon=Month(Date):…」、全面測試.Q
@@ -1214,6 +1229,28 @@ def parse_editable(line):
     def m(pattern):
         return re.match(pattern, s, re.I)
 
+    # 清單15A：LogStart/LogStop/線程命令雙擊參數表單原缺
+    # （parse_editable 回 None）；格式依 command.ini
+    # [LogStart]/[StopThread] 等（推定表單標題用語）。
+    mm = m(r"logstart\s+(.+)$")
+    if mm:
+        return _spec("logstart", "開始記錄日誌",
+                     [("file", "日誌文件名", mm.group(1).strip())], extra)
+    if m(r"logstop\s*$"):
+        return _spec("logstop", "停止記錄日誌", [], extra)
+    mm = m(r"(stopthread|pausethread|continuethread)\s+(.+)$")
+    if mm:
+        cmd = {"stopthread": "StopThread", "pausethread": "PauseThread",
+               "continuethread": "ContinueThread"}[mm.group(1).lower()]
+        title = {"StopThread": "停止線程", "PauseThread": "暫停線程",
+                 "ContinueThread": "繼續線程"}[cmd]
+        return _spec("thread", title,
+                     [("tid", "線程ID", mm.group(2).strip())],
+                     dict(extra, cmd=cmd))
+    mm = m(r"beginthread\s+([^\s(]+)\s*$")
+    if mm:
+        return _spec("beginthread", "啟動線程",
+                     [("name", "過程名", mm.group(1).strip())], extra)
     mm = m(r"delay\s+(.+)$")
     if mm:
         return _spec("delay", "延時", [("ms", "延時（毫秒）",
@@ -1506,6 +1543,14 @@ def build_editable(spec, values):
         code = 'UserVar %s=%s "%s"' % (
             v("var", "Var1"), v("default", "0"),
             v("desc").replace('"', '""'))
+    elif kind == "logstart":
+        code = "LogStart %s" % v("file", '"log.txt"')
+    elif kind == "logstop":
+        code = "LogStop"
+    elif kind == "thread":
+        code = "%s %s" % (extra.get("cmd", "StopThread"), v("tid", "1"))
+    elif kind == "beginthread":
+        code = "BeginThread %s" % v("name", "子程序")
     elif kind == "waitkey":
         cmd = extra.get("cmd", "WaitKey")
         code = ("%s = %s()" % (v("var"), cmd)) if v("var") else cmd

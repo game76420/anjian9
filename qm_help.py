@@ -1099,6 +1099,13 @@ def show_about(parent):
 
 def _qmacro_cfg_path():
     import os
+    import sys
+    # 清單15：frozen exe 時 __file__ 在 _MEIPASS 暫存目錄，
+    # qmacro.ini 須寫 exe 旁（同主視窗 app_base_dir 語意）
+    if getattr(sys, "frozen", False):
+        return os.path.join(
+            os.path.dirname(os.path.abspath(sys.executable)),
+            "qmacro.ini")
     return os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "qmacro.ini")
 
@@ -1624,7 +1631,7 @@ QMACRO_EXTRA_KEYS = (
     ("General", "HotkeyMode", "hotkey_mode", "int",
      "exe 裸鍵名（相鄰 \\\\qmacro.ini），區段推定 General；DIALOG 238 熱鍵模式五式"),
     ("General", "HotkeyBeep", "sound_tip", "int",
-     "exe 裸鍵名，區段推定 General；DIALOG 238 啟動、暫停、停止腳本時發音提示"),
+     "清單15E 證實：GetPrivateProfileIntA(\"General\",\"HotkeyBeep\",預設1)@0x4965EB，區段非推定；DIALOG 238 啟動、暫停、停止腳本時發音提示，Beep 頻率表見 qm_win32.HOTKEY_BEEP_TONES"),
     ("General", "ProcessPriority", "run_priority", "int",
      "exe 裸鍵名，區段推定 General；DIALOG 238 運行優先順序最低..最高"),
     ("General", "SystemLog", "system_log", "int",

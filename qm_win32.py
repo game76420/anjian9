@@ -7,6 +7,7 @@ Windows 上以 WinAPI 實作滑鼠/鍵盤模擬、螢幕取色截圖、窗口操
 
 顏色慣例（原版）：BGR 十六進位字串，如 "0000FF"=紅、"FF0000"=藍。
 """
+import configparser
 import os
 import random
 import sys
@@ -24,9 +25,80 @@ else:
     wintypes = None
 
 
+def _safe_int(value, fallback=0):
+    """清單15C：後端數值參數正規化（字串數字寬容、bool/inf/非法退 fallback），
+    避免腳本參數異常時 ValueError/OverflowError 洩漏或送錯碼。"""
+    if isinstance(value, bool):
+        return fallback
+    try:
+        return int(float(str(value).strip())) if isinstance(value, str) \
+            else int(value)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
 def _bgr_str(r, g, b):
     """RGB 分量轉原版 BGR 十六進位字串。"""
-    return "%02X%02X%02X" % (b & 0xFF, g & 0xFF, r & 0xFF)
+    return "%02X%02X%02X" % (_safe_int(b) & 0xFF, _safe_int(g) & 0xFF,
+                             _safe_int(r) & 0xFF)
+
+
+# 清單15E 原版提示音（靜態反編譯證據，2026-12-27 上傳原版 rar）：
+# 主 exe 熱鍵分派函數 0x4BF360 依腳本熱鍵種類呼叫 KERNEL32!Beep
+# （IAT 0x7673F0），皆 100ms：種類0 啟動 Beep(1000,100)@0x4BF428、
+# 種類1 暫停 Beep(300,100)@0x4BF519、種類2 停止 Beep(500,100)@0x4BF613、
+# 全局中止（EndHotkey）Beep(700,100)@0x4BF762。種類序與腳本
+# BeginHotkey/PauseHotkey/StopHotkey 欄位序、DIALOG 238「啟動、暫停、
+# 停止腳本時發音提示」一致（對映為強推定）。開關為 qmacro.ini
+# [General] HotkeyBeep，GetPrivateProfileIntA 預設值 1（0x4965E9
+# push 1；區段字串 0x8338BC="General"），非零才發音（分派函數以
+# 設定物件 +0x788 欄位為閘門，呼叫端 0x4668B8 讀入傳入）。
+# 原版無 WAVE 資源、無 .wav/.mp3 檔，提示音就是 Beep API 本身。
+HOTKEY_BEEP_TONES = {"begin": (1000, 100), "pause": (300, 100),
+                     "stop": (500, 100), "end_all": (700, 100)}
+HOTKEY_BEEP_CALLS = []   # mock 驗證記錄（Linux 無聲降級時查參數）
+
+
+def hotkey_beep(kind, enabled=True):
+    """原版啟動/暫停/停止/全局中止提示音：Windows 用同一 Beep API
+    同參數；非 Windows 只記錄呼叫參數（無聲降級，不以 bell 冒充）。
+    回傳 (freq, dur) 或 None（關閉/未知種類）。"""
+    tone = HOTKEY_BEEP_TONES.get(kind)
+    if tone is None or not enabled:
+        return None
+    freq, dur = tone
+    HOTKEY_BEEP_CALLS.append((kind, freq, dur))
+    del HOTKEY_BEEP_CALLS[:-100]
+    if IS_WINDOWS:
+        try:
+            ctypes.windll.kernel32.Beep(freq, dur)
+        except Exception:
+            pass
+    return tone
+
+
+def read_hotkey_beep(base_dir):
+    """讀提示音開關：qmacro.ini [General] HotkeyBeep 優先（原版鍵，
+    缺鍵預設 1=開，證據見上）；無 qmacro.ini 時退 qmacro_py.ini
+    [General] sound_tip（本復刻版設定檔）；皆無則預設開。"""
+    for fname, key in (("qmacro.ini", "HotkeyBeep"),
+                       ("qmacro_py.ini", "sound_tip")):
+        path = os.path.join(base_dir or ".", fname)
+        if not os.path.isfile(path):
+            continue
+        parser = configparser.RawConfigParser(strict=False)
+        try:
+            parser.read(path, encoding="utf-8")
+        except Exception:
+            continue
+        if parser.has_option("General", key):
+            try:
+                return int(float(parser.get("General", key).strip())) != 0
+            except (TypeError, ValueError, OverflowError):
+                return True
+        if fname == "qmacro.ini":
+            return True    # 原版缺鍵預設 1，不再看復刻版設定檔
+    return True
 
 
 # 滑鼠按鍵代碼（WaitClick/GetLastClick 回傳值，依原版慣例推定）
@@ -255,6 +327,12 @@ class Backend:
         self.sim_rng = random.Random()   # H/S 擬人延遲隨機源（測試可注入種子）
         self.sim_sleep = time.sleep      # H/S 延遲函式（測試可換假函式）
         self.sim_delays = []             # H/S 實際延遲秒數記錄（測試/除錯）
+        # 清單15C F10回報：可選輸入日誌回呼（runner 接到運行輸出，
+        # 讓使用者分辨「熱鍵沒觸發」與「已送鍵但遊戲沒收到」）；
+        # 節流避免循環腳本洗版。預設 None 不影響既有行為。
+        self.on_input_log = None
+        self._input_log_count = 0
+        self._input_log_last = 0.0
         self._user32 = self._gdi32 = self._kernel32 = None
         self._winmm = self._shell32 = None
         if self.is_windows:
@@ -281,9 +359,24 @@ class Backend:
         if not self.is_windows:
             self.actions.append((name,) + args)
 
+    def _input_log(self, message):
+        cb = getattr(self, "on_input_log", None)
+        if cb is None:
+            return
+        self._input_log_count += 1
+        now = time.monotonic()
+        if self._input_log_count > 1 and now - self._input_log_last < 5.0:
+            return  # 5 秒內只報首筆，防 Delay 短循環洗版（推定節流）
+        self._input_log_last = now
+        try:
+            cb(message)
+        except Exception:
+            pass
+
     # ---------- H/S 擬人化（降級，非真硬件，見 Backend 說明） ----------
     def set_sim_mode(self, mode):
-        self.sim_mode = int(mode) if int(mode) in (0, 1, 2) else 0
+        mode = _safe_int(mode, 0)
+        self.sim_mode = mode if mode in (0, 1, 2) else 0
         self._record("set_sim_mode", self.sim_mode)
         return self.sim_mode
 
@@ -300,9 +393,8 @@ class Backend:
 
     def scan_code(self, vk):
         """VK 的掃描碼：Windows MapVirtualKey，失敗/非 Windows 查表。"""
-        try:
-            vk = int(vk)
-        except (TypeError, ValueError):
+        vk = _safe_int(vk, 0)
+        if not vk:
             # 清單14C：非數值鍵碼原洩漏 ValueError；查無掃描碼
             # 回 0（清單8 MapVirtualKey 失敗慣例）
             return 0
@@ -316,8 +408,8 @@ class Backend:
 
     # ---------- 滑鼠 ----------
     def mouse_move(self, x, y, sim=0):
-        x, y = int(x), int(y)
-        sim = int(sim or 0)
+        x, y = _safe_int(x), _safe_int(y)
+        sim = _safe_int(sim, 0)
         if not sim:
             self._record("mouse_move", x, y)
             if self.is_windows:
@@ -348,7 +440,7 @@ class Backend:
 
     def mouse_move_r(self, dx, dy, sim=0):
         cx, cy = self.get_cursor_pos()
-        self.mouse_move(cx + int(dx), cy + int(dy), sim=sim)
+        self.mouse_move(cx + _safe_int(dx), cy + _safe_int(dy), sim=sim)
 
     def _mouse_event(self, flags, data=0):
         # 以 SendInput 送出滑鼠事件（普通模擬；H/S 滑鼠無掃描碼概念，
@@ -368,7 +460,7 @@ class Backend:
         button = str(button).lower()
         if button not in self._BTN_FLAGS:
             button = "left"
-        sim = int(sim or 0)
+        sim = _safe_int(sim, 0)
         if sim:
             self._record("mouse_down_hs", button, sim)
             self._human_delay(sim, 0.003, 0.012)
@@ -382,7 +474,7 @@ class Backend:
         button = str(button).lower()
         if button not in self._BTN_FLAGS:
             button = "left"
-        sim = int(sim or 0)
+        sim = _safe_int(sim, 0)
         if sim:
             self._record("mouse_up_hs", button, sim)
             self._human_delay(sim, 0.003, 0.012)
@@ -395,12 +487,12 @@ class Backend:
         button = str(button).lower()
         if button not in self._BTN_FLAGS:
             button = "left"
-        count = int(count)
+        count = _safe_int(count, 0)
         if count <= 0:
             # Step16C：LeftClick 0/負次數原被 max(1) 強制點 1 次
             # （command.ini LeftClick {次數}；引擎層已擋、後端直呼未擋）。
             return
-        sim = int(sim or 0)
+        sim = _safe_int(sim, 0)
         if not sim:
             self._record("mouse_click", button, count, bool(double))
             self._last_click = CLICK_CODES.get(button, 32769)
@@ -429,7 +521,7 @@ class Backend:
             self._human_delay(sim, 0.01, 0.04)    # 連點間隔擬人化
 
     def mouse_wheel(self, amount):
-        amount = int(amount)
+        amount = _safe_int(amount, 0)
         if amount == 0:
             return
         self._record("mouse_wheel", amount)
@@ -479,7 +571,7 @@ class Backend:
             ci = CURSORINFO()
             ci.cbSize = ctypes.sizeof(ci)
             if self._user32.GetCursorInfo(ctypes.byref(ci)):
-                if int(mode or 0) == 1 and ci.hCursor:
+                if _safe_int(mode, 0) == 1 and ci.hCursor:
                     class ICONINFO(ctypes.Structure):
                         _fields_ = [("fIcon", wintypes.BOOL),
                                     ("xHotspot", wintypes.DWORD),
@@ -516,20 +608,22 @@ class Backend:
             inp.u.ki.wVk = 0
             inp.u.ki.wScan = self.scan_code(vk)
             flags |= 0x0008
-            if int(vk) in self._EXTENDED_VK:
+            if _safe_int(vk, 0) in self._EXTENDED_VK:
                 flags |= 0x0001  # KEYEVENTF_EXTENDEDKEY
         else:
-            inp.u.ki.wVk = int(vk)
-            scan = self._user32.MapVirtualKeyW(int(vk), 0)
+            inp.u.ki.wVk = _safe_int(vk, 0)
+            scan = self._user32.MapVirtualKeyW(_safe_int(vk, 0), 0)
             inp.u.ki.wScan = scan
-            if int(vk) in self._EXTENDED_VK:
+            if _safe_int(vk, 0) in self._EXTENDED_VK:
                 flags |= 0x0001  # KEYEVENTF_EXTENDEDKEY
         inp.u.ki.dwFlags = flags
         self._user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp))
 
     def key_down(self, vk, sim=0):
-        vk = int(vk)
-        sim = int(sim or 0)
+        vk = _safe_int(vk, 0)
+        if not 1 <= vk <= 254:
+            return  # 清單15C：非法鍵碼原在 Windows WORD 賦值溢位/送錯碼
+        sim = _safe_int(sim, 0)
         if sim:
             self._record("key_down_hs", vk, sim, self.scan_code(vk))
             self._human_delay(sim, 0.003, 0.012)
@@ -540,8 +634,10 @@ class Backend:
             self._key_event(vk, up=False, scan_mode=bool(sim))
 
     def key_up(self, vk, sim=0):
-        vk = int(vk)
-        sim = int(sim or 0)
+        vk = _safe_int(vk, 0)
+        if not 1 <= vk <= 254:
+            return
+        sim = _safe_int(sim, 0)
         if sim:
             self._record("key_up_hs", vk, sim, self.scan_code(vk))
             self._human_delay(sim, 0.003, 0.012)
@@ -551,13 +647,17 @@ class Backend:
             self._key_event(vk, up=True, scan_mode=bool(sim))
 
     def key_press(self, vk, count=1, sim=0):
-        vk = int(vk)
-        count = int(count)
-        if count <= 0 or vk <= 0:
+        vk = _safe_int(vk, 0)
+        count = _safe_int(count, 0)
+        if count <= 0 or not 1 <= vk <= 254:
             # Step16C：KeyPress 次數 0/負或鍵碼 0 原強制按 1 次。
             return
-        sim = int(sim or 0)
+        sim = _safe_int(sim, 0)
         self._last_key = vk
+        # F10回報：送鍵時序日誌（按下保持約10ms；遊戲若收不到，
+        # 日誌可證明已送出，屬遊戲輪詢/焦點問題而非熱鍵未觸發）
+        self._input_log("已送出按鍵 vk=%d 次數=%d（按下保持約10ms）"
+                        % (vk, count))
         if not sim:
             self._record("key_press", vk, count)
             for _ in range(count):
@@ -579,7 +679,7 @@ class Backend:
 
     def say_string(self, text):
         """輸入文字（SayString）：逐字以 Unicode 事件送出，支援中文。"""
-        text = str(text)
+        text = "" if text is None else str(text)  # None 原打字面 "None"
         self._record("say_string", text)
         if self.is_windows:
             for ch in text:
@@ -709,7 +809,7 @@ class Backend:
 
     def get_pixel_color(self, x, y):
         """取得指定點顏色，回傳 BGR 字串。"""
-        x, y = int(x), int(y)
+        x, y = _safe_int(x), _safe_int(y)
         if self.is_windows:
             hdc = self._user32.GetDC(None)
             try:
@@ -719,12 +819,16 @@ class Backend:
             if c == 0xFFFFFFFF:
                 return "000000"
             return "%02X%02X%02X" % ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF)
-        r, g, b = self.fake_pixels.get((x, y), (0, 0, 0))
+        try:
+            r, g, b = self.fake_pixels.get((x, y), (0, 0, 0))
+        except (TypeError, ValueError):
+            r = g = b = 0
         return _bgr_str(r, g, b)
 
     def capture_region(self, x1, y1, x2, y2):
         """擷取區域像素：回傳 (寬, 高, bytes)，每像素 BGR 三位元組、由上而下。"""
-        x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
+        x1, y1, x2, y2 = (_safe_int(x1), _safe_int(y1),
+                          _safe_int(x2), _safe_int(y2))
         if x2 < x1:
             x1, x2 = x2, x1
         if y2 < y1:
@@ -792,14 +896,14 @@ class Backend:
         # 屏幕，色深值域推定同插件層驗證）直接失敗回 0；原 Mock
         # 照收並把 fake_size 改成 (0,0)，後續取色/截圖全錯位
         try:
-            w, h, depth = int(w), int(h), int(depth)
-        except (TypeError, ValueError):
+            w, h, depth = _safe_int(w), _safe_int(h), int(depth)
+        except (TypeError, ValueError, OverflowError):
             return 0
         if w <= 0 or h <= 0 or depth not in (8, 16, 24, 32):
             return 0
         self._record("set_screen", w, h, depth)
         if not self.is_windows:
-            self.fake_size = (int(w), int(h))
+            self.fake_size = (_safe_int(w), _safe_int(h))
             return 1
 
         class DEVMODE(ctypes.Structure):
@@ -824,7 +928,7 @@ class Backend:
                         ("dmPanningHeight", wintypes.DWORD)]
         dm = DEVMODE()
         dm.dmSize = ctypes.sizeof(dm)
-        dm.dmPelsWidth, dm.dmPelsHeight = int(w), int(h)
+        dm.dmPelsWidth, dm.dmPelsHeight = _safe_int(w), _safe_int(h)
         dm.dmBitsPerPel = int(depth)
         dm.dmFields = 0x00080000 | 0x00100000 | 0x00040000  # 寬/高/色深
         # CDS_UPDATEREGISTRY=1；回傳 DISP_CHANGE_SUCCESSFUL=0 為成功
@@ -840,12 +944,13 @@ class Backend:
         self.fake_windows[hwnd] = {
             "title": title, "class": class_name, "rect": rect,
             "client": client or rect, "exe": exe_path, "visible": True,
-            "parent": int(parent or 0), "top": False, "pid": int(pid or 0)}
+            "parent": _safe_int(parent, 0), "top": False,
+            "pid": _safe_int(pid, 0)}
         return hwnd
 
     def _fake(self, hwnd):
         try:
-            return self.fake_windows.get(int(hwnd or 0))
+            return self.fake_windows.get(_safe_int(hwnd, 0))
         except (TypeError, ValueError):
             # 清單14C：非數值句柄原洩漏 ValueError（window_text
             # ("abc") 等）；視為窗口不存在回 None，呼叫端回
@@ -873,11 +978,11 @@ class Backend:
             cls = str(class_name) if class_name not in (0, "0", "", None) else None
             ttl = str(title) if title not in (0, "0", "", None) else None
             return int(self._user32.FindWindowExW(
-                int(parent or 0) or None, int(child or 0) or None, cls, ttl) or 0)
+                _safe_int(parent, 0) or None, _safe_int(child, 0) or None, cls, ttl) or 0)
         for hwnd, info in self.fake_windows.items():
-            if parent and info.get("parent") != int(parent):
+            if parent and info.get("parent") != _safe_int(parent, 0):
                 continue
-            if child and hwnd <= int(child):
+            if child and hwnd <= _safe_int(child, 0):
                 continue
             if class_name not in (0, "0", "", None) and info["class"] != str(class_name):
                 continue
@@ -900,7 +1005,7 @@ class Backend:
                 buf = ctypes.create_unicode_buffer(max(1, n + 1))
                 self._user32.GetWindowTextW(hwnd, buf, n + 1)
                 if needle in buf.value:
-                    result.append(int(hwnd))
+                    result.append(_safe_int(hwnd, 0))
                 return True
             self._user32.EnumWindows(CB(_cb), 0)
             return result
@@ -912,15 +1017,15 @@ class Backend:
     def window_parent(self, hwnd):
         """父視窗句柄（抓抓句柄頁 DIALOG 292「當前父視窗」）。"""
         if self.is_windows:
-            return int(self._user32.GetParent(int(hwnd or 0)) or 0)
+            return int(self._user32.GetParent(_safe_int(hwnd, 0)) or 0)
         info = self._fake(hwnd)
-        return int(info.get("parent", 0) or 0) if info else 0
+        return _safe_int(info.get('parent', 0), 0) if info else 0
 
     def window_children(self, hwnd, recursive=False):
         """子視窗句柄清單（抓抓「選擇視窗」樹需展開子窗，DIALOG 292
         SysTreeView32；EnumWindows 只給頂層窗，舊版樹永遠無子節點）。
         recursive=True 時回傳全部後代（深度優先、去重、防環）。"""
-        hwnd = int(hwnd or 0)
+        hwnd = _safe_int(hwnd, 0)
         if not hwnd:
             return []
         if self.is_windows:
@@ -928,7 +1033,7 @@ class Backend:
             CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND,
                                     wintypes.LPARAM)
             def _cb(child, _lp):
-                result.append(int(child))
+                result.append(_safe_int(child, 0))
                 return True
             # EnumChildWindows 本身即遞迴枚舉全部後代；非遞迴時以
             # GetParent 過濾直屬子窗。
@@ -938,7 +1043,7 @@ class Backend:
             return [c for c in result
                     if int(self._user32.GetParent(c) or 0) == hwnd]
         direct = [h for h, info in self.fake_windows.items()
-                  if int(info.get("parent", 0) or 0) == hwnd]
+                  if _safe_int(info.get('parent', 0), 0) == hwnd]
         if not recursive:
             return direct
         out, seen = [], set()
@@ -990,37 +1095,37 @@ class Backend:
         return self._fake_foreground
 
     def _show_window(self, hwnd, cmd, name):
-        self._record(name, int(hwnd or 0))
+        self._record(name, _safe_int(hwnd, 0))
         if self.is_windows:
-            return 1 if self._user32.ShowWindow(int(hwnd), cmd) else 0
+            return 1 if self._user32.ShowWindow(_safe_int(hwnd, 0), cmd) else 0
         info = self._fake(hwnd)
         if info is not None:
             info["visible"] = cmd not in (0, 6)  # SW_HIDE=0, SW_MINIMIZE=6
         return 1 if info else 0
 
     def window_active(self, hwnd):
-        self._record("window_active", int(hwnd or 0))
+        self._record("window_active", _safe_int(hwnd, 0))
         if self.is_windows:
-            self._user32.ShowWindow(int(hwnd), 9)  # SW_RESTORE
-            return 1 if self._user32.SetForegroundWindow(int(hwnd)) else 0
-        self._fake_foreground = int(hwnd or 0)
+            self._user32.ShowWindow(_safe_int(hwnd, 0), 9)  # SW_RESTORE
+            return 1 if self._user32.SetForegroundWindow(_safe_int(hwnd, 0)) else 0
+        self._fake_foreground = _safe_int(hwnd, 0)
         return 1 if self._fake(hwnd) else 0
 
     def window_close(self, hwnd):
-        self._record("window_close", int(hwnd or 0))
+        self._record("window_close", _safe_int(hwnd, 0))
         if self.is_windows:
-            return 1 if self._user32.PostMessageW(int(hwnd), 0x0010, 0, 0) else 0
+            return 1 if self._user32.PostMessageW(_safe_int(hwnd, 0), 0x0010, 0, 0) else 0
         # 清單8：句柄 0/不存在回 0（比照 Active/Max/Min 等），
         # 原無條件回 1 假裝關閉成功。
-        return 1 if self.fake_windows.pop(int(hwnd or 0), None) else 0
+        return 1 if self.fake_windows.pop(_safe_int(hwnd, 0), None) else 0
 
     def window_close_ex(self, hwnd):
         """完全關閉窗口（證據：Window.ini「完全關閉窗口(窗口句柄)」、
         Window.dll 字串 CloseEx）。原版確切作法無證據，推定為強制關閉：
         先送 WM_CLOSE，窗口仍存在則結束其程序。"""
-        self._record("window_close_ex", int(hwnd or 0))
+        self._record("window_close_ex", _safe_int(hwnd, 0))
         if self.is_windows:
-            hwnd = int(hwnd)
+            hwnd = _safe_int(hwnd, 0)
             self._user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
             if self._user32.IsWindow(hwnd):
                 pid = wintypes.DWORD()
@@ -1029,7 +1134,7 @@ class Backend:
                 if pid.value:
                     return self.process_terminate(pid.value)
             return 1
-        return 1 if self.fake_windows.pop(int(hwnd or 0), None) else 0
+        return 1 if self.fake_windows.pop(_safe_int(hwnd, 0), None) else 0
 
     def window_max(self, hwnd):
         return self._show_window(hwnd, 3, "window_max")      # SW_MAXIMIZE
@@ -1047,40 +1152,40 @@ class Backend:
         return self._show_window(hwnd, 5, "window_show")     # SW_SHOW
 
     def window_move(self, hwnd, x, y):
-        self._record("window_move", int(hwnd or 0), int(x), int(y))
+        self._record("window_move", _safe_int(hwnd, 0), _safe_int(x), _safe_int(y))
         if self.is_windows:
             rect = wintypes.RECT()
-            self._user32.GetWindowRect(int(hwnd), ctypes.byref(rect))
+            self._user32.GetWindowRect(_safe_int(hwnd, 0), ctypes.byref(rect))
             return 1 if self._user32.MoveWindow(
-                int(hwnd), int(x), int(y), rect.right - rect.left,
+                _safe_int(hwnd, 0), _safe_int(x), _safe_int(y), rect.right - rect.left,
                 rect.bottom - rect.top, True) else 0
         info = self._fake(hwnd)
         if info:
             x1, y1, x2, y2 = info["rect"]
-            info["rect"] = (int(x), int(y), int(x) + x2 - x1, int(y) + y2 - y1)
+            info["rect"] = (_safe_int(x), _safe_int(y), _safe_int(x) + x2 - x1, _safe_int(y) + y2 - y1)
             return 1
         return 0
 
     def window_size(self, hwnd, w, h):
-        self._record("window_size", int(hwnd or 0), int(w), int(h))
+        self._record("window_size", _safe_int(hwnd, 0), _safe_int(w), _safe_int(h))
         if self.is_windows:
             rect = wintypes.RECT()
-            self._user32.GetWindowRect(int(hwnd), ctypes.byref(rect))
+            self._user32.GetWindowRect(_safe_int(hwnd, 0), ctypes.byref(rect))
             return 1 if self._user32.MoveWindow(
-                int(hwnd), rect.left, rect.top, int(w), int(h), True) else 0
+                _safe_int(hwnd, 0), rect.left, rect.top, _safe_int(w), _safe_int(h), True) else 0
         info = self._fake(hwnd)
         if info:
             x1, y1, _, _ = info["rect"]
-            info["rect"] = (x1, y1, x1 + int(w), y1 + int(h))
+            info["rect"] = (x1, y1, x1 + _safe_int(w), y1 + _safe_int(h))
             return 1
         return 0
 
     def window_set_client_size(self, hwnd, w, h):
         """改變窗口客戶區大小（證據：Window.ini「改變窗口客戶區大小
         (窗口句柄,寬,高)」、Window.dll 字串 SetClientSize）。"""
-        self._record("window_set_client_size", int(hwnd or 0), int(w), int(h))
+        self._record("window_set_client_size", _safe_int(hwnd, 0), _safe_int(w), _safe_int(h))
         if self.is_windows:
-            hwnd = int(hwnd)
+            hwnd = _safe_int(hwnd, 0)
             rect = wintypes.RECT()
             client = wintypes.RECT()
             self._user32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -1089,23 +1194,23 @@ class Backend:
             frame_h = (rect.bottom - rect.top) - (client.bottom - client.top)
             return 1 if self._user32.MoveWindow(
                 hwnd, rect.left, rect.top,
-                int(w) + frame_w, int(h) + frame_h, True) else 0
+                _safe_int(w) + frame_w, _safe_int(h) + frame_h, True) else 0
         info = self._fake(hwnd)
         if info:
             cx1, cy1, _, _ = info["client"]
-            info["client"] = (cx1, cy1, cx1 + int(w), cy1 + int(h))
+            info["client"] = (cx1, cy1, cx1 + _safe_int(w), cy1 + _safe_int(h))
             x1, y1, _, _ = info["rect"]
-            info["rect"] = (x1, y1, cx1 + int(w), cy1 + int(h))
+            info["rect"] = (x1, y1, cx1 + _safe_int(w), cy1 + _safe_int(h))
             return 1
         return 0
 
     def window_top(self, hwnd, on):
         """窗口置頂/取消置頂（on=1 置頂、0 取消）。"""
-        self._record("window_top", int(hwnd or 0), int(bool(on)))
+        self._record("window_top", _safe_int(hwnd, 0), int(bool(on)))
         if self.is_windows:
             insert_after = -1 if on else -2  # HWND_TOPMOST / HWND_NOTOPMOST
             return 1 if self._user32.SetWindowPos(
-                int(hwnd), insert_after, 0, 0, 0, 0, 0x0001 | 0x0002) else 0
+                _safe_int(hwnd, 0), insert_after, 0, 0, 0, 0, 0x0001 | 0x0002) else 0
         info = self._fake(hwnd)
         if info:
             info["top"] = bool(on)
@@ -1114,9 +1219,9 @@ class Backend:
 
     def window_text(self, hwnd):
         if self.is_windows:
-            n = self._user32.GetWindowTextLengthW(int(hwnd))
+            n = self._user32.GetWindowTextLengthW(_safe_int(hwnd, 0))
             buf = ctypes.create_unicode_buffer(n + 1)
-            self._user32.GetWindowTextW(int(hwnd), buf, n + 1)
+            self._user32.GetWindowTextW(_safe_int(hwnd, 0), buf, n + 1)
             return buf.value
         info = self._fake(hwnd)
         return info["title"] if info else ""
@@ -1125,9 +1230,9 @@ class Backend:
         """改變窗口標題（證據：Window.ini「改變窗口標題(窗口句柄,字符串)」、
         Window.dll 字串 SetText）。"""
         text = str(text)
-        self._record("window_set_text", int(hwnd or 0), text)
+        self._record("window_set_text", _safe_int(hwnd, 0), text)
         if self.is_windows:
-            return 1 if self._user32.SetWindowTextW(int(hwnd), text) else 0
+            return 1 if self._user32.SetWindowTextW(_safe_int(hwnd, 0), text) else 0
         info = self._fake(hwnd)
         if info:
             info["title"] = text
@@ -1138,11 +1243,11 @@ class Backend:
         """得到窗口信息（證據：Window.ini「得到窗口信息(窗口句柄,類型)
         [類型0:標題信息,類型1:文本信息]」、Window.dll 字串 GetTextEx）。
         類型1 以 WM_GETTEXT 取控件文本（推定作法）。"""
-        self._record("window_text_ex", int(hwnd or 0), int(type_ or 0))
-        if int(type_ or 0) == 0:
+        self._record("window_text_ex", _safe_int(hwnd, 0), _safe_int(type_, 0))
+        if _safe_int(type_, 0) == 0:
             return self.window_text(hwnd)
         if self.is_windows:
-            hwnd = int(hwnd)
+            hwnd = _safe_int(hwnd, 0)
             n = self._user32.SendMessageW(hwnd, 0x000E, 0, 0)  # WM_GETTEXTLENGTH
             buf = ctypes.create_unicode_buffer(int(n) + 1)
             self._user32.SendMessageW(  # WM_GETTEXT
@@ -1154,20 +1259,20 @@ class Backend:
     def window_class(self, hwnd):
         if self.is_windows:
             buf = ctypes.create_unicode_buffer(256)
-            self._user32.GetClassNameW(int(hwnd), buf, 256)
+            self._user32.GetClassNameW(_safe_int(hwnd, 0), buf, 256)
             return buf.value
         info = self._fake(hwnd)
         return info["class"] if info else ""
 
     def window_is_window(self, hwnd):
         if self.is_windows:
-            return 1 if self._user32.IsWindow(int(hwnd or 0)) else 0
+            return 1 if self._user32.IsWindow(_safe_int(hwnd, 0)) else 0
         return 1 if self._fake(hwnd) else 0
 
     def window_exe_path(self, hwnd):
         if self.is_windows:
             pid = wintypes.DWORD()
-            self._user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
+            self._user32.GetWindowThreadProcessId(_safe_int(hwnd, 0), ctypes.byref(pid))
             return self.process_exe_path(pid.value)
         info = self._fake(hwnd)
         return info["exe"] if info else ""
@@ -1175,7 +1280,7 @@ class Backend:
     def window_rect(self, hwnd):
         if self.is_windows:
             rect = wintypes.RECT()
-            self._user32.GetWindowRect(int(hwnd), ctypes.byref(rect))
+            self._user32.GetWindowRect(_safe_int(hwnd, 0), ctypes.byref(rect))
             return (rect.left, rect.top, rect.right, rect.bottom)
         info = self._fake(hwnd)
         return info["rect"] if info else (0, 0, 0, 0)
@@ -1184,9 +1289,9 @@ class Backend:
         """客戶區在螢幕上的矩形 (x1,y1,x2,y2)。"""
         if self.is_windows:
             rect = wintypes.RECT()
-            self._user32.GetClientRect(int(hwnd), ctypes.byref(rect))
+            self._user32.GetClientRect(_safe_int(hwnd, 0), ctypes.byref(rect))
             pt = wintypes.POINT(0, 0)
-            self._user32.ClientToScreen(int(hwnd), ctypes.byref(pt))
+            self._user32.ClientToScreen(_safe_int(hwnd, 0), ctypes.byref(pt))
             return (pt.x, pt.y, pt.x + rect.right, pt.y + rect.bottom)
         info = self._fake(hwnd)
         return info["client"] if info else (0, 0, 0, 0)
@@ -1195,13 +1300,13 @@ class Backend:
     def window_send_string(self, hwnd, text):
         """後台發送文字到窗口（WM_CHAR 逐字）。"""
         text = str(text)
-        self._record("window_send_string", int(hwnd or 0), text)
-        if not int(hwnd or 0):
+        self._record("window_send_string", _safe_int(hwnd, 0), text)
+        if not _safe_int(hwnd, 0):
             return 0  # 清單8：句柄 0 回 0（PostMessage(0) 必失敗）
         if self.is_windows:
             ok = 1
             for ch in text:
-                if not self._user32.PostMessageW(int(hwnd), 0x0102,
+                if not self._user32.PostMessageW(_safe_int(hwnd, 0), 0x0102,
                                                  ord(ch), 0):
                     ok = 0
             return ok
@@ -1209,21 +1314,21 @@ class Backend:
 
     def window_send_key(self, hwnd, vk, action="press"):
         """後台按鍵：action='down'/'up'/'press'（WM_KEYDOWN/WM_KEYUP）。"""
-        vk = int(vk)
-        self._record("window_send_key", int(hwnd or 0), vk, action)
-        if not int(hwnd or 0):
+        vk = _safe_int(vk, 0)
+        self._record("window_send_key", _safe_int(hwnd, 0), vk, action)
+        if not _safe_int(hwnd, 0):
             return 0  # 清單8：句柄 0 回 0（同上）
         if self.is_windows:
             scan = self._user32.MapVirtualKeyW(vk, 0)
             ok = 1
             if action in ("down", "press"):
                 lparam = 1 | (scan << 16)
-                if not self._user32.PostMessageW(int(hwnd), 0x0100,
+                if not self._user32.PostMessageW(_safe_int(hwnd, 0), 0x0100,
                                                  vk, lparam):
                     ok = 0
             if action in ("up", "press"):
                 lparam = 1 | (scan << 16) | (1 << 30) | (1 << 31)
-                if not self._user32.PostMessageW(int(hwnd), 0x0101,
+                if not self._user32.PostMessageW(_safe_int(hwnd, 0), 0x0101,
                                                  vk, lparam):
                     ok = 0
             return ok
@@ -1232,7 +1337,7 @@ class Backend:
     def bkgnd_click(self, hwnd, x, y, button="left", double=False):
         """後台點擊窗口客戶區座標（x,y)（WM_LBUTTONDOWN/UP 等訊息）。"""
         button = str(button).lower()
-        self._record("bkgnd_click", int(hwnd or 0), int(x), int(y), button, bool(double))
+        self._record("bkgnd_click", _safe_int(hwnd, 0), _safe_int(x), _safe_int(y), button, bool(double))
         if button not in ("left", "right", "middle", "x1", "x2"):
             return 0
         if self.is_windows:
@@ -1245,18 +1350,18 @@ class Backend:
             if button not in msgs:
                 return 0
             down, up, mk, dbl = msgs[button]
-            lparam = (int(y) << 16) | (int(x) & 0xFFFF)
-            self._user32.PostMessageW(int(hwnd), down, mk, lparam)
-            self._user32.PostMessageW(int(hwnd), up, 0, lparam)
+            lparam = (_safe_int(y) << 16) | (_safe_int(x) & 0xFFFF)
+            self._user32.PostMessageW(_safe_int(hwnd, 0), down, mk, lparam)
+            self._user32.PostMessageW(_safe_int(hwnd, 0), up, 0, lparam)
             if double:
-                self._user32.PostMessageW(int(hwnd), dbl, mk, lparam)
-                self._user32.PostMessageW(int(hwnd), up, 0, lparam)
+                self._user32.PostMessageW(_safe_int(hwnd, 0), dbl, mk, lparam)
+                self._user32.PostMessageW(_safe_int(hwnd, 0), up, 0, lparam)
         return 1
 
     def bkgnd_pixel_color(self, hwnd, x, y):
         """後台取色：取窗口客戶區 (x,y) 顏色（PrintWindow 擷取窗口畫面）。"""
-        x, y = int(x), int(y)
-        self._record("bkgnd_pixel_color", int(hwnd or 0), x, y)
+        x, y = _safe_int(x), _safe_int(y)
+        self._record("bkgnd_pixel_color", _safe_int(hwnd, 0), x, y)
         if not self.is_windows:
             info = self._fake(hwnd)
             ox, oy = (info["client"][0], info["client"][1]) if info else (0, 0)
@@ -1278,23 +1383,23 @@ class Backend:
             return self.capture_region(x1, y1, x2 - 1, y2 - 1)
         user32, gdi32 = self._user32, self._gdi32
         rect = wintypes.RECT()
-        user32.GetClientRect(int(hwnd), ctypes.byref(rect))
+        user32.GetClientRect(_safe_int(hwnd, 0), ctypes.byref(rect))
         w, h = rect.right, rect.bottom
         if w <= 0 or h <= 0:
             return (0, 0, b"")
-        hdc_win = user32.GetDC(int(hwnd))
+        hdc_win = user32.GetDC(_safe_int(hwnd, 0))
         hdc_mem = gdi32.CreateCompatibleDC(hdc_win) if hdc_win else None
         hbmp = gdi32.CreateCompatibleBitmap(hdc_win, w, h) if hdc_mem else None
         if not hbmp:
             if hdc_mem:
                 gdi32.DeleteDC(hdc_mem)
             if hdc_win:
-                user32.ReleaseDC(int(hwnd), hdc_win)
+                user32.ReleaseDC(_safe_int(hwnd, 0), hdc_win)
             return (w, h, bytes(w * h * 3))
         old = gdi32.SelectObject(hdc_mem, hbmp)
         try:
             # PW_CLIENTONLY=1；失敗時退回 BitBlt（只能取可見部分）
-            if not user32.PrintWindow(int(hwnd), hdc_mem, 1):
+            if not user32.PrintWindow(_safe_int(hwnd, 0), hdc_mem, 1):
                 gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_win, 0, 0, 0x00CC0020)
 
             class BITMAPINFOHEADER(ctypes.Structure):
@@ -1320,7 +1425,7 @@ class Backend:
             gdi32.SelectObject(hdc_mem, old)
             gdi32.DeleteObject(hbmp)
             gdi32.DeleteDC(hdc_mem)
-            user32.ReleaseDC(int(hwnd), hdc_win)
+            user32.ReleaseDC(_safe_int(hwnd, 0), hdc_win)
 
     # ---------- 剪貼簿 / 嗶聲 / 執行程式 ----------
     def clipboard_get(self):
@@ -1344,7 +1449,7 @@ class Backend:
             user32.CloseClipboard()
 
     def clipboard_set(self, text):
-        text = str(text)
+        text = "" if text is None else str(text)
         self._record("clipboard_set", text)
         if not self.is_windows:
             self._clipboard = text
@@ -1372,7 +1477,7 @@ class Backend:
             user32.CloseClipboard()
 
     def beep(self, freq=800, dur=200):
-        freq, dur = int(freq), int(dur)
+        freq, dur = _safe_int(freq, 0), _safe_int(dur, -1)
         self._record("beep", freq, dur)
         # 清單8：Beep 頻率須 37~32767Hz、時長不可負（Win32 Beep
         # 規格），原負值/0 也回 1 假裝成功；無效回 0（推定）。
@@ -1384,9 +1489,9 @@ class Backend:
 
     def run_app(self, path):
         """執行程式/開啟檔案，回傳 pid（失敗 0）。"""
-        path = str(path)
+        path = "" if path is None else str(path)
         self._record("run_app", path)
-        if not self.is_windows:
+        if not self.is_windows or not path.strip():
             return 0
         try:
             # 含參數時以 shell 方式啟動；單純路徑直接 Popen
@@ -1402,7 +1507,7 @@ class Backend:
     def _pid_of(self, hwnd_or_pid):
         """Memory 插件參數在原版範例傳的是窗口句柄；此處自動換算：
         若是有效窗口則取其 pid，否則視為 pid 本身。"""
-        val = int(hwnd_or_pid or 0)
+        val = _safe_int(hwnd_or_pid, 0)
         if self.is_windows and val and self._user32.IsWindow(val):
             pid = wintypes.DWORD()
             self._user32.GetWindowThreadProcessId(val, ctypes.byref(pid))
@@ -1415,7 +1520,7 @@ class Backend:
         Windows：IsWindow 驗證後 GetWindowThreadProcessId；句柄無效回 0
         （不把數字本身當 PID）。Mock：假窗口登記的 pid，未登記回 0。
         """
-        hwnd = int(hwnd or 0)
+        hwnd = _safe_int(hwnd, 0)
         self._record("window_process_id", hwnd)
         if hwnd <= 0:
             return 0
@@ -1426,7 +1531,7 @@ class Backend:
             self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             return int(pid.value)
         info = self._fake(hwnd)
-        return int(info.get("pid", 0)) if info else 0
+        return _safe_int(info.get('pid', 0), 0) if info else 0
 
     def find_process_pid(self, name):
         """依程序名找 PID，找不到回 0（證據：Web.ini「獲取進程PID
@@ -1469,7 +1574,7 @@ class Backend:
         if not self.is_windows:
             return ""
         kernel32 = self._kernel32
-        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED
+        handle = kernel32.OpenProcess(0x1000, False, _safe_int(pid, 0))  # QUERY_LIMITED
         if not handle:
             return ""
         try:
@@ -1511,10 +1616,10 @@ class Backend:
     def process_read(self, pid, addr, size):
         """讀取程序記憶體，回傳 bytes；失敗回傳空 bytes。"""
         pid = self._pid_of(pid)
-        addr, size = int(addr), int(size)
+        addr, size = _safe_int(addr, -1), _safe_int(size, 0)
         self._record("process_read", pid, addr, size)
-        if not self.is_windows or size <= 0 or addr < 0:
-            return b""
+        if not self.is_windows or size <= 0 or size > 16 * 1024 * 1024 or addr < 0:
+            return b""  # 清單15C：超大 size 原巨量配置
         kernel32 = self._kernel32
         # PROCESS_VM_READ | PROCESS_QUERY_INFORMATION
         handle = kernel32.OpenProcess(0x0010 | 0x0400, False, pid)
@@ -1536,15 +1641,22 @@ class Backend:
         ReadMemory(記憶體位址,類型,輸出值)，範例 Call ReadMemory(&h400000,2,val)）：
         無句柄參數，Windows 讀前景視窗程序（無前景則本程序）記憶體，
         以 ReadProcessMemory 實作；Mock 讀 fake_memory，未設定回空 bytes。"""
-        addr, size = int(addr), int(size)
+        addr, size = _safe_int(addr, -1), _safe_int(size, 0)
         self._record("read_memory", addr, size)
-        if size <= 0 or addr < 0:
+        if size <= 0 or size > 16 * 1024 * 1024 or addr < 0:
             return b""
         if not self.is_windows:
             data = self.fake_memory.get(addr, b"")
             if isinstance(data, int):
-                data = data.to_bytes(size, "little", signed=False)
-            return bytes(data)[:size]
+                try:
+                    data = data.to_bytes(size, "little", signed=False)
+                except OverflowError:
+                    data = (data & ((1 << (size * 8)) - 1)).to_bytes(
+                        size, "little")
+            try:
+                return bytes(data)[:size]
+            except (TypeError, ValueError):
+                return b"" 
         pid = 0
         try:
             hwnd = self._user32.GetForegroundWindow()
@@ -1560,8 +1672,13 @@ class Backend:
     def process_write(self, pid, addr, data):
         """寫入程序記憶體，回傳實際寫入位元組數。"""
         pid = self._pid_of(pid)
-        addr = int(addr)
-        data = bytes(data)
+        addr = _safe_int(addr, -1)
+        if isinstance(data, str):
+            data = data.encode("utf-8", "replace")
+        try:
+            data = bytes(data or b"")
+        except (TypeError, ValueError):
+            return 0
         self._record("process_write", pid, addr, len(data))
         if not self.is_windows or not data or addr < 0:
             return 0
@@ -1611,7 +1728,7 @@ def _normalize_register_hotkey(vk, mod):
     if isinstance(vk, bool) or isinstance(mod, bool):
         return 0, 0
     try:
-        vk = int(float(str(vk).strip())) if isinstance(vk, str) else int(vk)
+        vk = int(float(str(vk).strip())) if isinstance(vk, str) else _safe_int(vk, 0)
         mod = int(float(str(mod).strip())) if isinstance(mod, str) else int(mod or 0)
     except (TypeError, ValueError, OverflowError):
         return 0, 0
@@ -1627,8 +1744,15 @@ class HotkeyListener:
     callback(hotkey_id) 在訊息執行緒被呼叫，UI 端需自行切回主執行緒。
     """
 
-    def __init__(self, callback):
+    def __init__(self, callback, on_error=None):
         self.callback = callback
+        # 清單15C F10回報：RegisterHotKey 失敗（多支腳本同 F10、
+        # 被其他程式佔用，ERROR_HOTKEY_ALREADY_REGISTERED=1409）
+        # 原靜默吞掉，使用者只看到「按 F10 沒反應」無從得知。
+        # on_error(hotkey_id, vk, mod, error_code) 與
+        # registration_errors 供 UI 日誌回報。
+        self.on_error = on_error
+        self.registration_errors = {}
         self.is_windows = IS_WINDOWS
         self._registered = {}   # id -> (vk, mod)
         self._thread = None
@@ -1638,22 +1762,44 @@ class HotkeyListener:
 
     def register(self, hotkey_id, vk, mod=0):
         # 清單9：非法 id/vk 不崩潰、不殘留舊註冊（同 id 覆寫/移除）
+        # 清單15C：bool/float/inf id 原冒充 id=1/截斷/Overflow 崩潰
+        if isinstance(hotkey_id, bool) or (
+                isinstance(hotkey_id, float)
+                and not hotkey_id.is_integer()):
+            return
         try:
             hotkey_id = int(hotkey_id)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         vk, mod = _normalize_register_hotkey(vk, mod)
         if not vk:
             self._registered.pop(hotkey_id, None)
+            self.registration_errors.pop(hotkey_id, None)
         else:
+            # 同一 listener 內同 (vk,mod) 兩個 id：RegisterHotKey
+            # 第二個必然失敗，先記錄衝突供 UI 回報（保留先註冊者）
+            for _hid, _spec in list(self._registered.items()):
+                if _hid != hotkey_id and _spec == (vk, mod):
+                    self.registration_errors[hotkey_id] = (vk, mod, 1409)
+                    self._report_error(hotkey_id, vk, mod, 1409)
+                    return
             self._registered[hotkey_id] = (vk, mod)
+            self.registration_errors.pop(hotkey_id, None)
         if self.is_windows and self._running and self._thread_id:
             # 訊息執行緒中註冊才有效；以自訂訊息請該執行緒代為註冊
             ctypes.windll.user32.PostThreadMessageW(
                 self._thread_id, 0x8001, int(hotkey_id), 0)  # WM_APP+1
 
+    def _report_error(self, hotkey_id, vk, mod, error_code):
+        if self.on_error is not None:
+            try:
+                self.on_error(hotkey_id, vk, mod, error_code)
+            except Exception:
+                pass
+
     def unregister_all(self):
         self._registered.clear()
+        self.registration_errors.clear()
         if self.is_windows and self._running and self._thread_id:
             ctypes.windll.user32.PostThreadMessageW(
                 self._thread_id, 0x8002, 0, 0)  # WM_APP+2
@@ -1677,6 +1823,11 @@ class HotkeyListener:
         if self.is_windows and self._thread_id:
             ctypes.windll.user32.PostThreadMessageW(
                 self._thread_id, 0x0012, 0, 0)  # WM_QUIT
+        thread = self._thread
+        if thread is not None and thread.is_alive() \
+                and thread is not threading.current_thread():
+            thread.join(1.0)
+        self._thread = None
 
     def _loop(self):
         user32 = ctypes.windll.user32
@@ -1690,8 +1841,19 @@ class HotkeyListener:
                 user32.UnregisterHotKey(None, hid)
             active.clear()
             for hid, (vk, mod) in list(self._registered.items()):
-                if vk and user32.RegisterHotKey(None, hid, mod, vk):
+                if not vk:
+                    continue
+                if user32.RegisterHotKey(None, hid, mod, vk):
                     active.add(hid)
+                    self.registration_errors.pop(hid, None)
+                else:
+                    # F10回報：失敗原因記錄＋回呼，不再靜默沒反應
+                    try:
+                        err = ctypes.windll.kernel32.GetLastError()
+                    except Exception:
+                        err = 0
+                    self.registration_errors[hid] = (vk, mod, err)
+                    self._report_error(hid, vk, mod, err)
         _sync()
         msg = wintypes.MSG()
         while self._running:
@@ -1758,6 +1920,8 @@ class InputRecorder:
         self._thread = None
 
     def _emit(self, event):
+        if self.on_event is None:
+            return
         try:
             self.on_event(event)
         except Exception:

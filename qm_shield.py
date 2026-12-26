@@ -77,6 +77,8 @@ TIER_FEATURES = {
 
 
 def tier_of(label):
+    if not isinstance(label, str):
+        return 0  # 清單15C：unhashable label 原 TypeError
     return SHIELD_TIERS.get(label, 0)
 
 
@@ -215,7 +217,13 @@ def make_random_copy(src, dest_dir=None, rng=None):
 
 def watchdog_needs_respawn(active, proc_alive, respawns, max_respawns=20):
     """主程序監看看門狗（互守）決策純函式。"""
-    return bool(active and not proc_alive and respawns < max_respawns)
+    try:
+        respawns = int(respawns)
+        max_respawns = int(max_respawns)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return bool(active and not proc_alive
+                and 0 <= respawns < max_respawns)
 
 
 # 標題特徵字串（隨機標題不得包含）
@@ -238,7 +246,9 @@ def random_title(rng=None):
 
 def sanitize_title(title):
     """把既有標題中的特徵字串換成隨機標題；無特徵字串則原樣回傳。"""
-    if any(w in (title or "") for w in FEATURE_WORDS):
+    if not isinstance(title, str):
+        return random_title() if title else ""
+    if any(w in title for w in FEATURE_WORDS):
         return random_title()
     return title
 
@@ -278,10 +288,21 @@ def save_state(path, state):
     parent = os.path.dirname(os.path.abspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
+    if not isinstance(state, dict):
+        raise ValueError("神盾狀態須為 dict")
     tmp = "%s.tmp%d" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(state, fh, ensure_ascii=False)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        # 清單15C：序列化失敗原留下 .tmp 殘檔
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
     return state
 
 
@@ -297,7 +318,9 @@ def pid_alive(pid):
         return False
     try:
         pid = int(pid)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if pid > 4194304:  # Linux pid_max 上限量級，超大值原 os.kill Overflow
         return False
     # 清單8：pid<=0 原 os.kill(-1,0) 查的是程序群組而回 True，
     # 看門狗會誤判主程序存活不重啟；負值/0 一律不存在。
@@ -343,15 +366,26 @@ def should_restart(state, parent_alive, now=None, max_restarts=3,
         return False, "clean_exit"
     if parent_alive:
         return False, "parent_alive"
-    now = time.time() if now is None else now
+    try:
+        now = float(time.time() if now is None else now)
+        window = float(window)
+        max_restarts = int(max_restarts)
+    except (TypeError, ValueError, OverflowError):
+        return False, "bad_params"
+    if window <= 0 or max_restarts <= 0:
+        return False, "restart_limit"
     stamps = []
-    for t in state.get("restart_stamps", []) or []:
-        try:
-            t = float(t)
-        except (TypeError, ValueError):
-            continue  # 損壞狀態檔時間戳不使看門狗崩潰
-        if now - t < window:
-            stamps.append(t)
+    _raw = state.get("restart_stamps", [])
+    if isinstance(_raw, (list, tuple)):
+        for t in _raw:
+            try:
+                t = float(t)
+            except (TypeError, ValueError, OverflowError):
+                continue  # 損壞狀態檔時間戳不使看門狗崩潰
+            # 清單15C：未來時間戳（時鐘回撥/損壞檔）原永久計入
+            # 上限使看門狗永不重啟；只計過去 window 內
+            if 0 <= now - t < window:
+                stamps.append(t)
     if len(stamps) >= max_restarts:
         return False, "restart_limit"
     return True, "parent_dead"
@@ -367,12 +401,26 @@ class Watchdog(object):
                  max_restarts=3, window=600):
         self.state_path = state_path
         self.parent_pid = parent_pid
-        self.relaunch_cmd = list(relaunch_cmd)
+        if isinstance(relaunch_cmd, (str, bytes)) or not relaunch_cmd:
+            raise ValueError("看門狗重啟命令不合法")
+        self.relaunch_cmd = [str(c) for c in relaunch_cmd]
         self._spawn = spawn or self._default_spawn
         self._alive = alive or pid_alive
-        self.poll_seconds = poll_seconds
-        self.max_restarts = max_restarts
-        self.window = window
+        try:
+            poll_seconds = float(poll_seconds)
+        except (TypeError, ValueError, OverflowError):
+            poll_seconds = 1.0
+        # 負值/0 原忙碌迴圈狂讀狀態檔；下限 0.1 秒（推定）
+        self.poll_seconds = max(0.1, poll_seconds) \
+            if poll_seconds == poll_seconds else 1.0
+        try:
+            self.max_restarts = max(0, int(max_restarts))
+        except (TypeError, ValueError, OverflowError):
+            self.max_restarts = 3
+        try:
+            self.window = float(window)
+        except (TypeError, ValueError, OverflowError):
+            self.window = 600
         self.restarts = 0
 
     def _default_spawn(self, cmd, env):
@@ -400,12 +448,13 @@ class Watchdog(object):
             return False
         now = time.time() if now is None else now
         stamps = []
-        for t in state.get("restart_stamps", []) or []:
+        _raw = state.get("restart_stamps", [])
+        for t in _raw if isinstance(_raw, (list, tuple)) else []:
             try:
                 t = float(t)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
-            if now - t < self.window:
+            if 0 <= now - t < self.window:
                 stamps.append(t)
         stamps.append(now)
         update_state(self.state_path, restart_stamps=stamps,
@@ -483,8 +532,11 @@ class EngineGuard(object):
             self.max_attempts = 3
         try:
             self.base_delay = max(0.0, float(base_delay))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.base_delay = 1.0
+        if self.base_delay != self.base_delay \
+                or self.base_delay == float("inf"):
+            self.base_delay = 1.0  # inf 原排程永不觸發
         self.last_error = ""
         self._scheduler = scheduler or self._timer
         self._attempts = {}
@@ -522,7 +574,17 @@ class EngineGuard(object):
             except Exception as exc:  # 重啟失敗記錄，不冒泡炸 GUI 排程
                 self.last_error = str(exc)
 
-        self._scheduler(delay, _run)
+        try:
+            self._scheduler(delay, _run)
+        except Exception as exc:
+            # 清單15C：排程器失敗原 _pending 卡住、次數被吃、
+            # 之後永遠不再重啟且例外冒泡
+            self._pending.discard(key)
+            self._attempts[key] = count - 1
+            if self._attempts[key] <= 0:
+                self._attempts.pop(key, None)
+            self.last_error = str(exc)
+            return False
         return True
 
 
@@ -694,20 +756,28 @@ class ShieldController(object):
             except OSError:
                 pass
             self._random_copy = None
-        update_state(self.state_path, active=False, clean_exit=True,
-                     watchdog=False, running_scripts=[])
+        try:
+            update_state(self.state_path, active=False, clean_exit=True,
+                         watchdog=False, running_scripts=[])
+        except Exception:
+            pass
         if restore_title and self._orig_title:
             try:
                 self.window.title(self._orig_title)
             except Exception:
                 pass
             self._orig_title = None
+        return True  # 原成功停止回 None，與未啟動 False 無法區分
 
     def mark_clean_exit(self):
         """主程序正常關閉前呼叫：看門狗見 clean_exit 不重啟。"""
         if self.active:
-            update_state(self.state_path, active=False, clean_exit=True,
-                         watchdog=False, running_scripts=[])
+            try:
+                update_state(self.state_path, active=False,
+                             clean_exit=True, watchdog=False,
+                             running_scripts=[])
+            except Exception:
+                pass  # 關閉路徑不可因狀態檔寫入失敗崩潰
 
     def _apply_random_title(self):
         title = random_title()
@@ -754,8 +824,14 @@ class ShieldController(object):
 
     def sync_running(self):
         if self.active:
-            update_state(self.state_path,
-                         running_scripts=list(self.get_running()))
+            try:
+                _running = self.get_running()
+                update_state(
+                    self.state_path,
+                    running_scripts=list(_running)
+                    if isinstance(_running, (list, tuple)) else [])
+            except Exception:
+                pass
 
     def engine_failed(self, path):
         """引擎異常結束：神盾啟動中才自動重啟（上限+退避）。"""
@@ -779,9 +855,11 @@ class ShieldController(object):
         state = load_state(self.state_path)
         if not state.get("active") or state.get("restored"):
             return []
+        _raw_scripts = state.get("running_scripts", [])
         scripts = list(dict.fromkeys(
-            p for p in state.get("running_scripts", []) or []
-            if p and os.path.isfile(p)))
+            p for p in _raw_scripts
+            if isinstance(p, str) and p and os.path.isfile(p))) \
+            if isinstance(_raw_scripts, (list, tuple)) else []
         label = state.get("shield_type") or state.get("last_type")
         if label in SHIELD_LABELS:
             # 舊看門狗仍在監看（狀態檔 pid 已更新交接），不重複起；
@@ -799,9 +877,18 @@ def build_shield_menu(parent, controller, on_activate, on_register=None,
     """神盾下拉選單：六型照 MENU 264 原文＋上次型號（62351）＋
     註冊綁定（DIALOG 203）＋停止神盾（復刻版）。"""
     import tkinter as tk
-    menu = tk.Menu(parent, tearoff=0, font=font) if font else \
-        tk.Menu(parent, tearoff=0)
-    last = controller.last_text() if controller is not None else ""
+    try:
+        _ok = parent is not None and parent.winfo_exists()
+    except Exception:
+        _ok = False
+    menu = tk.Menu(parent if _ok else None, tearoff=0, font=font) \
+        if font else tk.Menu(parent if _ok else None, tearoff=0)
+    try:
+        last = controller.last_text() if controller is not None else ""
+    except Exception:
+        last = ""
+    if on_activate is None:
+        on_activate = lambda _label: None
     if last:
         menu.add_command(label=last, state="disabled")
         menu.add_separator()
@@ -826,11 +913,17 @@ def show_register_dialog(parent):
     不假裝綁定成功。"""
     import tkinter as tk
     from tkinter import messagebox
-    win = tk.Toplevel(parent)
+    try:
+        _ok = parent is not None and parent.winfo_exists()
+    except Exception:
+        _ok = False
+    win = tk.Toplevel(parent if _ok else None)
     win.title("按鍵精靈 - 神盾")
     win.geometry("460x262")  # DIALOG 203 400x218 DLU 換算
     win.resizable(False, False)
-    win.transient(parent)
+    if _ok:
+        win.transient(parent)
+    win.bind("<Escape>", lambda _e: win.destroy())
     # DIALOG 203：請輸入註冊碼 20,160；註冊綁定 296,154 39x19、
     # 解除綁定 340,154 39x19（DLU 換算約 58x28px，舊版 width=10
     # 字元寬使兩鈕溢出 400 寬窗外，Linux 實測右緣 406/450）
@@ -885,7 +978,9 @@ def _watchdog_main(argv):
         elif arg == "--parent-pid" and i + 1 < len(argv):
             try:
                 parent_pid = int(argv[i + 1])
-            except ValueError:
+            except (ValueError, OverflowError):
+                return 2
+            if parent_pid <= 0:
                 return 2
             i += 2
         elif arg == "--":

@@ -106,6 +106,17 @@ def get_icon(name, master=None, scale=None):
         return None        # 缺檔不 cache，日後補圖可即時載入
     try:
         img = tk.PhotoImage(master=master, file=path)
+    except Exception:
+        # 清單15：image/ 內 23 支原廠圖檔內容為 base64 文字
+        # （非 PNG 二進位），PhotoImage(file=) 載入失敗致 icon
+        # 消失；改以 data= 載入同一原廠圖，不自繪替代
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read().strip()
+            img = tk.PhotoImage(master=master, data=raw)
+        except Exception:
+            return None
+    try:
         if scale and scale > 1:
             img = img.zoom(scale, scale)
     except Exception:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""按鍵精靈9 — Python 復刻版 Step14（繁體中文介面、純 tkinter、套用原版 UI icon）。
+"""按鍵精靈9 — Python 復刻版 Step16（繁體中文介面、純 tkinter、套用原版 UI icon）。
 
 主視窗比照原版 2014 綠色主題：綠色標題橫幅、左 icon 直欄
 （我的腳本/錄製腳本/抓點抓色/快速引導/設置；原版雲腳本/找腳本/賣腳本為
@@ -35,6 +35,10 @@ from qm_tools import (FONT, FONT_SMALL, FONT_BOLD, FONT_TITLE, COLOR_BG,
                       center_window, ask_new_script, ask_package, TrayIcon,
                       show_command_help)
 from qm_editor import EditorWindow
+try:
+    from qm_tools import export_qmn
+except Exception:
+    export_qmn = None
 try:
     from qm_runner import show_elf_maker
 except Exception:
@@ -108,10 +112,11 @@ except Exception as _e:
     IMPORT_ERRORS.append("qm_engine 載入失敗：%s" % _e)
     QMEngine = None
 try:
-    from qm_win32 import Backend, HotkeyListener
+    from qm_win32 import Backend, HotkeyListener, hotkey_beep
 except Exception as _e:
     IMPORT_ERRORS.append("qm_win32 載入失敗：%s" % _e)
     Backend = HotkeyListener = None
+    hotkey_beep = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -160,7 +165,7 @@ def _qmacro_path():
                         "qmacro.ini")
 ALL_CATEGORY = "全部腳本"
 ROOT_CATEGORY = "未分類"
-VERSION_TEXT = "版本號：9.51 Python復刻 Step14"
+VERSION_TEXT = "版本號：9.51 Python復刻 Step16"
 OFFICIAL_URL = "https://www.anjian.com"
 FORUM_URL = "https://bbs.anjian.com"
 
@@ -237,7 +242,7 @@ HELP_TEXT = """按鍵精靈9 — Python 復刻版 使用說明
 - 執行腳本前請先確認目標視窗，中止熱鍵預設 F12；全部中止熱鍵預設空白（原版主畫面證據）。
 """
 
-ABOUT_TEXT = """按鍵精靈9 — Python 復刻版 Step14
+ABOUT_TEXT = """按鍵精靈9 — Python 復刻版 Step16
 ========================================
 以純 Python（tkinter/ctypes）復刻按鍵精靈9 的介面與腳本功能，
 UI icon 由原版程式靜態導出套用（image/），無插件，繁體中文介面，
@@ -670,7 +675,10 @@ class MainWindow:
                     "autostart": 0, "default_run_once": 0, "theme": "blue",
                     # 以下欄位出處：DIALOG 237/238 設置（常規/熱鍵/自動備份/
                     # 腳本格式/軟體更新）
-                    "sound_tip": 0, "run_priority": 2, "hotkey_mode": 0,
+                    # 清單15E：sound_tip 預設 1（原版 qmacro.ini
+                    # [General] HotkeyBeep 缺鍵預設 1，靜態證據見
+                    # qm_win32.HOTKEY_BEEP_TONES 註解）
+                    "sound_tip": 1, "run_priority": 2, "hotkey_mode": 0,
                     "auto_backup_periodic": 0, "backup_dir": "",
                     "auto_backup_on_save": 0, "auto_save_interval": 0,
                     "editor_autocomplete": 1, "editor_strip_blank": 0,
@@ -863,6 +871,10 @@ class MainWindow:
         """主題切換後即時重建版面（選單/橋接/運行狀態保留）。"""
         page = self.current_page
         for widget in list(self.root.winfo_children()):
+            # 清單15：Toplevel（編輯器/工具視窗）不是主版面，
+            # 主題重建不可銷毀未保存編輯器
+            if isinstance(widget, tk.Toplevel):
+                continue
             widget.destroy()
         self._rail_items = {}
         self._task_win = None
@@ -1477,6 +1489,12 @@ class MainWindow:
             command=self._prop_comment.yview)  # Step16 補捲軸
         self._prop_comment.configure(yscrollcommand=_comment_scroll.set)
         _comment_scroll.pack(side="right", fill="y", padx=(0, 6), pady=6)
+        self._prop_comment.bind(
+            "<<Modified>>",
+            lambda _e: (self._prop_comment.edit_modified(False),
+                        setattr(self, "_prop_dirty", True))
+            if self._prop_comment.edit_modified()
+            and not getattr(self, "_prop_loading", False) else None)
         self._prop_comment.pack(side="left", fill="both", expand=True,
                                 padx=(6, 0), pady=6)
         self._prop_comment_scroll = _comment_scroll
@@ -1681,6 +1699,9 @@ class MainWindow:
             label.configure(text=self._prop_display(key))
 
     def _edit_prop_value(self, key, kind, values, action, cell):
+        if key != "search" and not self.selected_path():
+            self._set_status("請先選取一個腳本，再修改腳本屬性。")
+            return
         if kind == "action":
             if action:
                 action()
@@ -1808,9 +1829,16 @@ class MainWindow:
         if not hasattr(self, "_prop_state"):
             return
         path = self.selected_path()
+        # 清單15：同腳本未保存屬性不可被刷新/排序覆寫丟棄
+        if getattr(self, "_prop_dirty", False) and path and \
+                path == getattr(self, "_prop_path", None):
+            return
         self._prop_path = path
         qs = self.scripts.get(path) if path else None
         if qs is None:
+            self._prop_dirty = False
+            if hasattr(self, "_prop_comment"):
+                self._prop_comment.delete("1.0", "end")
             self._prop_hint.configure(
                 text="選取左側腳本後可在此修改屬性，按「保存」寫回 .Q。")
             return
@@ -1848,8 +1876,11 @@ class MainWindow:
             "0", "False", "")
         state["auto"] = str(general.get("AutoRun", 0)) not in (
             "0", "False", "")
+        self._prop_loading = True
         self._prop_comment.delete("1.0", "end")
         self._prop_comment.insert("1.0", getattr(qs, "comment", "") or "")
+        self._prop_comment.edit_modified(False)
+        self._prop_loading = False
         self._prop_dirty = False
         self._refresh_prop_labels()
         self._prop_hint.configure(text="修改後按「保存」寫回腳本檔。")
@@ -1860,8 +1891,31 @@ class MainWindow:
         if qs is None:
             messagebox.showinfo("腳本屬性", "請先選取一個腳本。",
                                 parent=self.root)
-            return
+            return False
         state = self._prop_state
+        # 清單15：循環次數非法不可靜默變 1；啟動/暫停/中止同鍵
+        # 提示（STRING 62153「此熱鍵已被設置」同義，推定套用）
+        if state.get("repeat_type") != "循環到按中止鍵為止":
+            try:
+                _num = int(str(state.get("repeat_num", "")).strip())
+                if _num < 1:
+                    raise ValueError
+            except (TypeError, ValueError):
+                messagebox.showwarning(
+                    "腳本屬性", "循環次數須為正整數，請重新輸入。",
+                    parent=self.root)
+                return False
+        _seen = {}
+        for _k, _label in (("begin", "啟動熱鍵"), ("pause", "暫停熱鍵"),
+                           ("stop", "中止熱鍵")):
+            _hk = normalize_hotkey(*state[_k])
+            if _hk[0] and _hk in _seen:
+                messagebox.showwarning(
+                    "腳本屬性",
+                    "此熱鍵已被設置：%s與%s相同，請改用其他熱鍵。"
+                    % (_seen[_hk], _label), parent=self.root)
+                return False
+            _seen[_hk] = _label
         general = qs.general if isinstance(
             getattr(qs, "general", None), dict) else {}
         qs.general = general
@@ -1896,12 +1950,13 @@ class MainWindow:
         except Exception as exc:
             messagebox.showerror("腳本屬性", "保存失敗：%s" % exc,
                                  parent=self.root)
-            return
+            return False
         self._fill_script_list()
         self._register_hotkeys()
         self._update_prop_panel()
         self._prop_dirty = False
         self._set_status("已保存腳本屬性：%s" % os.path.basename(path))
+        return True
 
     # ------------------------------------------------------------ 定時運行
     def schedule_selected(self):
@@ -2303,6 +2358,10 @@ class MainWindow:
         qs = self.scripts.get(path)
         if qs is not None:
             self._open_editor(qs)
+        else:
+            messagebox.showerror(
+                "最近腳本", "此腳本載入失敗，無法開啟。\n%s" % path,
+                parent=self.root)
 
     def _on_no_guide(self):
         self.settings["show_guide"] = 0 if self.no_guide_var.get() else 1
@@ -2382,7 +2441,15 @@ class MainWindow:
     def refresh(self):
         self.scripts = {}
         if load_q is not None:
-            os.makedirs(self.script_dir, exist_ok=True)
+            try:
+                os.makedirs(self.script_dir, exist_ok=True)
+            except OSError as exc:
+                self._build_categories()
+                self._fill_script_list()
+                self._fill_recent()
+                self._set_status(
+                    "腳本目錄無法使用（%s）：%s" % (self.script_dir, exc))
+                return
             for dirpath, _dirs, files in os.walk(self.script_dir):
                 for name in sorted(files):
                     lower = name.lower()
@@ -2537,7 +2604,7 @@ class MainWindow:
         except OSError as exc:
             messagebox.showerror("刪除分類", "失敗：%s" % exc, parent=self.root)
             return
-        self.current_category = ALL_CATEGORY
+        self.current_category = ROOT_CATEGORY
         self.refresh()
         # 刪除後分類樹無選取（全部腳本無節點）與目前分類不一致：
         # 選回根節點並回報，避免使用者以為刪除沒反應
@@ -2548,15 +2615,16 @@ class MainWindow:
         except tk.TclError:
             pass
         self._update_prop_panel()
-        self._set_status("已刪除分類，目前顯示全部腳本。")
+        self._set_status("已刪除分類，目前顯示未分類腳本。")
 
     def _visible_paths(self):
         paths = sorted(self.scripts.keys())
+        _base = os.path.normpath(self.script_dir)
         if self.current_category == ROOT_CATEGORY:
             paths = [p for p in paths
-                     if os.path.dirname(p) == self.script_dir]
+                     if os.path.normpath(os.path.dirname(p)) == _base]
         elif self.current_category != ALL_CATEGORY:
-            prefix = os.path.join(self.script_dir,
+            prefix = os.path.join(_base,
                                   self.current_category) + os.sep
             paths = [p for p in paths if p.startswith(prefix)]
         keyword = getattr(self, "_search_text", "").lower()
@@ -3003,15 +3071,56 @@ class MainWindow:
         return win
 
     def make_jdyou_script(self):
-        # STRING 32885：把您的腳本加密後形成qmn格式的檔。簡單游平臺作者專用功能。
-        # qmn 格式無證據，不自創格式，未做（僅提示）。
-        if not self._require_selected():
+        # 清單15：比照編輯器清單14D第3項接 qm_tools.export_qmn。
+        # STRING 62128 證書提示＋62129 成功文字；原版 qmn 為加密
+        # 格式（STRING 32885），本封裝自有未加密、與原版不互通。
+        path = self._require_selected()
+        if not path:
             return
+        qs = self.scripts.get(path)
+        if qs is None:
+            messagebox.showerror(
+                "製作簡單遊腳本", "此腳本載入失敗，無法製作。\n%s" % path,
+                parent=self.root)
+            return
+        if export_qmn is None:
+            messagebox.showerror("製作簡單遊腳本",
+                                 "qm_tools.export_qmn 未載入。",
+                                 parent=self.root)
+            return
+        if not messagebox.askokcancel(
+                "製作簡單遊腳本",
+                "使用這個功能需要導入簡單游作者的授權證書，是否立刻導入？\n"
+                "溫馨提示：證書可在簡單游作者後臺下載。\n\n"
+                "本復刻版無證書驗證，將直接產生自有封裝 .qmn"
+                "（未加密，與原版簡單遊加密 qmn 不互通）。",
+                parent=self.root):
+            self._set_status("已取消製作簡單遊腳本。")
+            return
+        target = filedialog.asksaveasfilename(
+            title="製作簡單遊腳本", defaultextension=".qmn",
+            filetypes=[("簡單遊腳本", "*.qmn"), ("所有檔案", "*.*")],
+            initialdir=os.path.dirname(path),
+            initialfile=os.path.splitext(os.path.basename(path))[0]
+            + ".qmn", parent=self.root)
+        if not target:
+            self._set_status("已取消製作簡單遊腳本。")
+            return
+        try:
+            export_qmn(qs, target,
+                       attachments=dict(getattr(qs, "attachments", {})
+                                        or {}))
+        except Exception as exc:
+            messagebox.showerror("製作簡單遊腳本",
+                                 "產生 qmn 失敗：%s" % exc,
+                                 parent=self.root)
+            return
+        self._set_status("已製作簡單遊腳本：%s" % target)
         messagebox.showinfo(
             "製作簡單遊腳本",
-            "把您的腳本加密後形成qmn格式的檔。簡單游平臺作者專用功能。\n\n"
-            "qmn 格式在原版證據中無格式說明，本復刻版無法製作，未做。",
-            parent=self.root)
+            "成功生成簡單遊加密腳本(qmn格式)，是否打開腳本所在資料夾？\n"
+            "已輸出：%s\n（本復刻版自有封裝，未加密、與原版不互通）"
+            % target, parent=self.root)
 
     def compare_scripts(self):
         # STRING 33008 對比當前選中的腳本；whatsnew 8.0 選中 2 個腳本
@@ -3109,20 +3218,28 @@ class MainWindow:
     def set_all_enable(self, enable):
         # MENU 157 全部有效/全部無效；STRING 32816 無效即按熱鍵也不運行
         count = 0
+        failed = []
         for path, qs in list(self.scripts.items()):
             if qs is None:
                 continue
             general = qs.general if isinstance(
                 getattr(qs, "general", None), dict) else {}
             qs.general = general
+            _old = general.get("Enable", 1)
             general["Enable"] = 1 if enable else 0
             try:
                 self._save_script(qs, path)
                 count += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                general["Enable"] = _old
+                failed.append("%s：%s" % (os.path.basename(path), exc))
         self.refresh()
         self._register_hotkeys()  # 清單9：全部有效/無效後熱鍵即時生效/失效
+        if failed:
+            messagebox.showerror(
+                "全部有效" if enable else "全部無效",
+                "部分腳本保存失敗（%d 支）：%s"
+                % (len(failed), "；".join(failed)), parent=self.root)
         # STRING 61973/61974 原文說明
         self._set_status(
             "把全部腳本設為有效狀態，只有設為有效的腳本才能運行（%d 個）"
@@ -3453,7 +3570,7 @@ class MainWindow:
         folder = self._category_folder()
         os.makedirs(folder, exist_ok=True)
         imported, skipped, failed = [], [], []
-        for path in paths:
+        for _idx, path in enumerate(paths):
             name = os.path.basename(path)
             if not name.lower().endswith((".q", ".qe")):
                 skipped.append(name)
@@ -3470,7 +3587,9 @@ class MainWindow:
                 if choice == "abort":
                     # 「終止」=中止整批導入（DIALOG 192/STRING 61927
                     # 語意；舊版只略過該檔繼續下一檔，與按鈕文字不符）
-                    skipped.append(name)
+                    # 清單15：終止後未處理檔案一併計入略過，不少報
+                    skipped.extend(os.path.basename(p)
+                                   for p in paths[_idx:])
                     break
                 if choice == "retry":
                     stem, ext = os.path.splitext(name)
@@ -3582,6 +3701,8 @@ class MainWindow:
                                     parent=win)
                 return
             stem = name_var.get().strip().replace("/", "_").replace("\\", "_")
+            if stem.lower().endswith(".q"):   # 清單15：免 xxx.Q.Q
+                stem = stem[:-2].strip()
             if not stem:
                 messagebox.showinfo("導入腳本", "請輸入導入檔案名。",
                                     parent=win)
@@ -3812,6 +3933,8 @@ class MainWindow:
             return
         qs = self.scripts.get(path)
         if qs is None:
+            messagebox.showerror("保存腳本", "此腳本載入失敗，無法保存。",
+                                 parent=self.root)
             return
         try:
             self._save_script(qs, path)
@@ -3846,8 +3969,10 @@ class MainWindow:
         prop_saved = False
         if self.selected_path() and getattr(self, "_prop_dirty", False):
             try:
-                self._save_prop_panel()
-                prop_saved = True
+                if self._save_prop_panel():
+                    prop_saved = True
+                else:
+                    failed.append("屬性面板保存失敗")
             except Exception as exc:
                 failed.append(str(exc))
         self.refresh()
@@ -4101,7 +4226,12 @@ class MainWindow:
         base_dir = os.path.dirname(path)
         name = os.path.basename(path)
         self._fill_script_list()
-        self._set_status("正在運行：%s（中止熱鍵 %s，全部中止 %s）" % (
+        # 清單15 F10：已啟動但目標沒收到鍵時給自助判斷線索
+        self._log_run(name, "提示：KeyPress 送往目前前台視窗；"
+                            "若遊戲沒收到，請確認遊戲在前台、腳本開頭"
+                            "加 Delay 切換、KeyPress 間隔勿太短，"
+                            "遊戲以管理員運行時本程式也需相同權限。")
+        self._set_status("正在運行：%s（按鍵送往前台視窗；中止熱鍵 %s，全部中止 %s）" % (
             name,
             hotkey_display(*normalize_hotkey(
                 (getattr(qs, "general", {}) or {}).get("StopHotkey", 123),
@@ -4155,13 +4285,21 @@ class MainWindow:
                     self.bridge.call_in_main(
                         lambda: self._shield.engine_failed(path))
             finally:
+                # 清單15E 一致性追加（原版無證據：原版 Beep 只在熱鍵
+                # 分派，自然/錯誤結束不發音）：未按停止而自行結束時
+                # 補停止音 500Hz，讓使用者聽得到腳本結束；已按停止
+                # 者 stop_script 已發音，不重複。循環每輪不發音。
+                if not stop_flag.is_set() and not info.get("stop_beeped"):
+                    info["stop_beeped"] = True
+                    self.bridge.call_in_main(
+                        lambda: self._sound_tip("stop"))
                 self.running.pop(path, None)
                 self.bridge.call_in_main(self._fill_script_list)
 
         thread = threading.Thread(target=work, daemon=True)
         info["thread"] = thread
         self._log_run(name, "開始運行")
-        self._sound_tip()
+        self._sound_tip("begin")   # 原版啟動音 Beep(1000,100)
         thread.start()
 
     def pause_selected(self):
@@ -4190,11 +4328,14 @@ class MainWindow:
             if info["paused"]:
                 info["engine"].resume()
                 info["paused"] = False
+                # 原版暫停熱鍵為切換式，暫停/繼續同音 Beep(300,100)
+                # （推定：分派種類1 單一呼叫點）
+                self._sound_tip("pause")
                 self._set_status("繼續運行：%s" % os.path.basename(path))
             else:
                 info["engine"].pause()
                 info["paused"] = True
-                self._sound_tip()
+                self._sound_tip("pause")   # 原版暫停音 Beep(300,100)
                 self._set_status("已暫停：%s" % os.path.basename(path))
         except Exception as exc:
             self._set_status("暫停/繼續失敗：%s" % exc)
@@ -4211,11 +4352,12 @@ class MainWindow:
             self._set_status("選中的腳本未在運行：%s"
                              % os.path.basename(path))
 
-    def stop_script(self, path):
+    def stop_script(self, path, _beep=True):
         info = self.running.get(path)
         if not info:
             return
         info["stop_flag"].set()
+        info["stop_beeped"] = True
         try:
             if info["paused"]:
                 info["engine"].resume()
@@ -4224,13 +4366,19 @@ class MainWindow:
         except Exception:
             pass
         self._log_run(os.path.basename(path), "停止")
-        self._sound_tip()
+        if _beep:
+            self._sound_tip("stop")   # 原版停止音 Beep(500,100)
         self._set_status("已送出停止指令：%s" % os.path.basename(path))
 
-    def stop_all(self):
+    def stop_all(self, from_hotkey=False):
         paths = list(self.running.keys())
         for path in paths:
-            self.stop_script(path)
+            self.stop_script(path, _beep=False)
+        # 原版全局中止（EndHotkey）只發一聲 Beep(700,100)，不逐支
+        # 發停止音；熱鍵觸發時即使無運行中腳本也發音（原版分派
+        # 行為），選單觸發則有腳本才發（一致性追加）。
+        if paths or from_hotkey:
+            self._sound_tip("end_all")
         if paths:
             self._set_status("已送出全部停止指令（%d 個腳本）。" % len(paths))
         else:
@@ -4455,6 +4603,25 @@ class MainWindow:
                  self.settings.get("all_stop_hotkey_mod", 0))
             listener.start()
             self.hotkeys = listener
+            # 清單15 F10：多支有效腳本同啟動熱鍵會同時啟動，
+            # 註冊後明示提醒（不擅自停用任何一支）
+            _begin_seen = {}
+            for _aid, (_act, _p) in self._hotkey_actions.items():
+                if _act != "begin" or not _p:
+                    continue
+                _g = getattr(self.scripts.get(_p), "general", {}) or {}
+                _hk = normalize_hotkey(_g.get("BeginHotkey", 121),
+                                       _g.get("BeginHotkeyMod", 0))
+                _begin_seen.setdefault(_hk, []).append(
+                    os.path.basename(_p))
+            _dups = ["%s：%s" % (hotkey_display(*hk), "、".join(names))
+                     for hk, names in _begin_seen.items()
+                     if len(names) > 1]
+            if _dups:
+                self._set_status(
+                    "提醒：多支有效腳本共用啟動熱鍵，按下會同時啟動（%s）；"
+                    "如只要一支，請取消其他腳本的「有效」。"
+                    % "；".join(_dups))
             if getattr(listener, "degraded", False):
                 self._set_status(
                     "熱鍵模式「%s」需驅動/原版實作方式無證據，"
@@ -4558,9 +4725,14 @@ class MainWindow:
                 qs = self.scripts.get(path)
                 if qs is not None and self._run_once(qs):
                     # 禁止重複運行：運行中再按啟動熱鍵不重複啟動、也不停止
+                    _paused = bool((self.running.get(path) or {})
+                                   .get("paused"))
                     self._set_status(
-                        "禁止重複運行：%s 已在運行中，不重複啟動。"
-                        % os.path.basename(path))
+                        "禁止重複運行：%s 已在%s，不重複啟動；"
+                        "請先按中止熱鍵停止%s。"
+                        % (os.path.basename(path),
+                           "暫停中" if _paused else "運行中",
+                           "，或按暫停/繼續熱鍵繼續" if _paused else ""))
                 else:
                     self.stop_script(path)
             else:
@@ -4570,7 +4742,7 @@ class MainWindow:
         elif action == "stop" and path:
             self.stop_script(path)
         elif action == "stop_all":
-            self.stop_all()
+            self.stop_all(from_hotkey=True)
         elif action == "enable_all":
             self.set_all_enable(True)   # STRING 62013 全部腳本有效
         elif action == "disable_all":
@@ -5147,7 +5319,10 @@ class MainWindow:
             sel = color_box.curselection()
             if sel:
                 key = color_categories[sel[0]][1]
-                sample.configure(fg=color_vars[key].get())
+                _c = color_vars[key].get()
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(_c or "")):
+                    _c = "#000000"   # 清單15：壞顏色值不崩潰
+                sample.configure(fg=_c)
         color_box.bind("<<ListboxSelect>>", _refresh_sample)
         _refresh_sample()
 
@@ -5330,10 +5505,25 @@ class MainWindow:
                     "腳本丟失後無法找回，追悔莫及，您確認一定要關閉這個"
                     "功能嗎？", parent=win):
                 return
+            # 清單15：目錄驗證須在任何 settings 變更之前，失敗
+            # 不可留下已改的記憶體設定被日後無關保存寫入
+            _new_dir_early = dir_var.get().strip()
+            if _new_dir_early and os.path.isfile(_new_dir_early):
+                messagebox.showwarning(
+                    "設置", "腳本目錄不能是檔案路徑：%s" % _new_dir_early,
+                    parent=win)
+                return
+            _backup_early = backup_dir_var.get().strip()
+            if _backup_early and os.path.isfile(_backup_early):
+                messagebox.showwarning(
+                    "設置", "備份目錄不能是檔案路徑：%s" % _backup_early,
+                    parent=win)
+                return
             old_hotkey_mode = int(s.get("hotkey_mode", 0) or 0)
             # 清單9：五功能一併保存（清除=0 保留，不強制回 F12；
             # 單步/步過經 _save_qmacro_ini 寫 [SysHokey] 供編輯器）
             _seen_hotkeys = {}
+            _pending_hotkeys = {}
             for _key, _cap in _global_captures.items():
                 vk, mod = normalize_hotkey(*_cap.get())
                 if vk and (vk, mod) in _seen_hotkeys:
@@ -5344,6 +5534,8 @@ class MainWindow:
                     return
                 if vk:
                     _seen_hotkeys[(vk, mod)] = _key
+                _pending_hotkeys[_key] = (vk, mod)
+            for _key, (vk, mod) in _pending_hotkeys.items():
                 s[_key + "_hotkey"] = vk
                 s[_key + "_hotkey_mod"] = mod
             s["minimize_on_run"] = 1 if minimize_var.get() else 0
@@ -5459,7 +5651,7 @@ class MainWindow:
             _refresh_sample()
             font_vars.update(family="Consolas", size=11, bold=0)
             autostart_var.set(False)
-            sound_var.set(False)
+            sound_var.set(True)   # 清單15E：原版 HotkeyBeep 預設 1
             minimize_var.set(False)
             run_once_var.set(False)
             priority_var.set(2)
@@ -5519,11 +5711,16 @@ class MainWindow:
         except Exception:
             return False
 
-    def _sound_tip(self):
-        """啟動、暫停、停止腳本時發音提示（DIALOG 238）。"""
-        if self.settings.get("sound_tip"):
+    def _sound_tip(self, kind="begin"):
+        """啟動、暫停、停止腳本時發音提示（DIALOG 238；清單15E
+        原版 Beep 頻率表：begin 1000Hz/pause 300Hz/stop 500Hz/
+        end_all 700Hz，皆 100ms，證據見 qm_win32）。原版只在熱鍵
+        分派發音；按鈕啟動/停止與自然結束為一致性追加（同開關）。
+        不再用 root.bell() 冒充。"""
+        if hotkey_beep is not None:
             try:
-                self.root.bell()
+                hotkey_beep(kind, enabled=bool(
+                    self.settings.get("sound_tip")))
             except Exception:
                 pass
 
@@ -6037,7 +6234,7 @@ class MainWindow:
             if not _widget_alive(editor):
                 continue
             try:
-                editor.stop_run()
+                editor.stop_run(_beep=False)   # 關閉程式不發音
             except Exception:
                 pass
             pairs.append((getattr(editor, "engine", None),

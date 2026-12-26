@@ -199,6 +199,15 @@ def parse_key(value):
     s = str(value).strip()
     if s in _MOUSE_NAME_TO_CODE:
         return _MOUSE_NAME_TO_CODE[s]
+    # 清單15A：vk_name 顯示名（左鍵/右鍵/中鍵/X1鍵/X2鍵與
+    # 鍵碼NN fallback）原不可反解析，hotkey_name 顯示字串
+    # round-trip 斷裂（Ctrl+左鍵 解析回無熱鍵）。
+    _display_rev = {name: code for code, name in _DISPLAY.items()}
+    if s in _display_rev:
+        return _display_rev[s]
+    _m = re.fullmatch(r"鍵碼(\d+)", s)
+    if _m and 1 <= int(_m.group(1)) <= 254:
+        return int(_m.group(1))
     if len(s) == 1 and s.isdigit():
         # Step16C：KeyPress "1" 指數字鍵 1（VK 49），原回傳 1
         # （滑鼠左鍵碼）；多位數字字串仍作虛擬碼（如 "65"）。
@@ -449,7 +458,14 @@ def _unzip_b64(text):
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             for info in zf.infolist():
                 if not info.is_dir():
-                    out[os.path.basename(info.filename)] = zf.read(info.filename)
+                    # 清單15A：附件子目錄路徑原以 basename 遺失
+                    # （sub/b.bin 存讀後變 b.bin，同名附件互蓋）；
+                    # 保留相對路徑，僅剝除 ../ 防路徑穿越。
+                    name = info.filename.replace("\\", "/")
+                    parts = [seg for seg in name.split("/")
+                             if seg not in ("", ".", "..")]
+                    if parts:
+                        out["/".join(parts)] = zf.read(info.filename)
         return out
     except Exception:
         return {}
@@ -550,6 +566,10 @@ def parse_q_text(text, path=None):
                 qs.attachments.update(files)
     for sec, chunks in extra_buf.items():
         qs.extra_sections[sec] = "\n".join(chunks).strip("\n")
+    # 清單15A：save_q 恆寫 [Relative] SetupOCXFile=，但原檔
+    # 無 [Relative] 時 parse 不建 extra，存讀一輪後 extra_sections
+    # 多出 Relative（往返不穩定）；parse 時比照存檔形式補齊。
+    qs.extra_sections.setdefault("Relative", "SetupOCXFile=\n")
     for k, v in _GENERAL_DEFAULTS:
         qs.general.setdefault(k, v)
     qs.repeat.setdefault("Type", "0")
@@ -594,23 +614,28 @@ def save_q(qs, path=None):
             raise ValueError(
                 "#1025：為了腳本的安全性，可執行程式不能作為腳本附件！"
                 "（%s）" % _att_name)
+    def _one_line(v):
+        # 清單15A：Description 等單行欄位含換行原原樣寫入，
+        # 下一行可注入偽造鍵（Enable/Evil）污染 .Q 標頭；
+        # 存檔時換行壓成空白（.Q 標頭為單行 key=value 格式）。
+        return re.sub(r"[\r\n]+", " ", str(v))
     out = ["[General]"]
     keys = [k for k, _ in _GENERAL_DEFAULTS]
     for k in keys:
-        out.append("%s=%s" % (k, qs.general.get(k, "")))
+        out.append("%s=%s" % (k, _one_line(qs.general.get(k, ""))))
     for k, v in qs.general.items():
         if k not in keys:
-            out.append("%s=%s" % (k, v))
-    out += ["[Repeat]", "Type=%s" % qs.repeat.get("Type", "0"),
-            "Number=%s" % qs.repeat.get("Number", "1")]
+            out.append("%s=%s" % (_one_line(k), _one_line(v)))
+    out += ["[Repeat]", "Type=%s" % _one_line(qs.repeat.get("Type", "0")),
+            "Number=%s" % _one_line(qs.repeat.get("Number", "1"))]
     for k, v in qs.repeat.items():
         if k not in ("Type", "Number"):
-            out.append("%s=%s" % (k, v))
-    out += ["[SetupUI]", "Type=%s" % qs.setupui.get("Type", "2"),
-            "QUI=%s" % qs.setupui.get("QUI", "")]
+            out.append("%s=%s" % (_one_line(k), _one_line(v)))
+    out += ["[SetupUI]", "Type=%s" % _one_line(qs.setupui.get("Type", "2")),
+            "QUI=%s" % _one_line(qs.setupui.get("QUI", ""))]
     for k, v in qs.setupui.items():
         if k not in ("Type", "QUI"):
-            out.append("%s=%s" % (k, v))
+            out.append("%s=%s" % (_one_line(k), _one_line(v)))
     relative = qs.extra_sections.get("Relative", "").strip("\n")
     out.append("[Relative]")
     out.append(relative if relative else "SetupOCXFile=")

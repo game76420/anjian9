@@ -1,72 +1,85 @@
-# 按鍵精靈9 Python 復刻版
+# 按鍵精靈9 Python 復刻版（Step16）
 
-用純 Python（標準函式庫，tkinter + ctypes）復刻《按鍵精靈 9.51.11790》全功能，繁體中文介面，腳本與原版通用（.Q / Q語言 / VBScript / Plugin.X.Y / UserVar / 附件）。不使用原版 dll/ocx，插件指令原生實作。
+用純 Python（標準函式庫，tkinter + ctypes）復刻《按鍵精靈 9.51.11790》的介面與功能，繁體中文介面。腳本格式相容原版（.Q / Q語言 / VBScript / Plugin.X.Y / UserVar / 附件），但**不宣稱與原版 100% 通用**：硬件/超級模擬（H/S）、神盾內核保護、第三方插件 DLL、部分線上服務等為降級或未支援，詳見下方「已知限制」。不使用原版 dll/ocx，插件指令以 Python 原生實作；介面 icon 為原版導出圖（`image/`，共 118 張）。
 
 ![主視窗](截圖/audit16A_main.png)
 
 ## 下載
 
-- **打包好的 exe 直接下載**：[QM9_exe.zip](https://github.com/game76420/anjian9/releases/download/v16-step16/QM9_exe.zip)（解壓後執行 QM9.exe，免安裝）
+- **打包好的 exe 直接下載**：[QM9_exe.zip](https://github.com/game76420/anjian9/releases/download/v16-step16/QM9_exe.zip)（Windows 解壓後執行 QM9.exe，免安裝 Python）
 - exe 直連：[QM9.exe](https://github.com/game76420/anjian9/releases/download/v16-step16/QM9.exe)（瀏覽器可能擋，建議下載 zip 版）
-- 完整專案：下載 `anjian9_step16.zip`（含原版 icon 圖片、範例腳本、截圖）
-- 原始碼：本倉庫 main 分支（文字檔）；圖片等二進位檔在 zip 內
+- **exe 不含範例腳本**：`QMScript/` 不打包進 exe，需把完整專案 zip 內的 `QMScript/` 資料夾放在 QM9.exe 旁邊，程式啟動時自動掃描（子資料夾＝分類、根目錄 .Q＝未分類、非 .Q 忽略、新增資料夾自動成新分類）。只下載 exe 而無 QMScript 時主視窗沒有範例腳本，屬預期行為。
+- 完整專案：下載 Release 附件 `anjian9_step16.zip`（含原始碼、原版 icon 圖片、範例腳本、截圖；本行無直連，請至 Release 頁面下載）
+- 原始碼：本倉庫 main 分支。本專案只有本 README 一個說明檔；其餘文件（支援度、語法支援度、歷次反編譯修正清單）已合併為本 README 後段附錄，倉庫內無同名獨立 .md 檔。
+
+### 專案內容（Step16 現況）
+
+- 程式：`按鍵精靈9.py`＋`qm_*.py` 共 14 支，`啟動按鍵精靈9.bat`、`build.bat`、`app.ico`
+- `image/` 118 張（原版導出 icon）、`lib/` 11 支 .qml（原版 10 支＋既有 `常用函數.qml`；歷次清單寫「lib 10 庫」指原版那 10 支）
+- `QMScript/` 61 支範例 .Q（基本命令 22、插件命令 20、腳本技巧 17、自動備份 1、根目錄 `我的腳本1.Q` 1），全部 `Enable=0`（預設未啟用熱鍵，需自行勾選）；與歷次清單所稱「原版 66 範例」不同——66 是反編譯查證時原版 QMScript 的總數，本專案隨附 61 支，未含網頁/網絡遊戲等分類
+- `截圖/` 12 張介面截圖（見下方「截圖」段說明）
 
 ## 功能
 
-- 主視窗：腳本分類、有效/啟動熱鍵/中止熱鍵/描述表格、右側腳本屬性樹格（基本/熱鍵/運行/自定義）、設置/反饋、寫/找/賣腳本/會員分頁、學習中心
+- 主視窗：腳本分類（掃描 QMScript 子資料夾）、有效/啟動熱鍵/中止熱鍵/描述表格、右側腳本屬性樹格（基本/熱鍵/運行/自定義）、設置/反饋、寫/找/賣腳本/會員分頁、學習中心
 - 腳本編輯器：多腳本分頁、基本命令連續捲動表單（鍵盤/滑鼠/控制/顏色…）、全部命令樹＋幫助、插件命令、語法檢查、智慧糾錯、斷點/單步/變量監視、打開/保存/發佈下拉
 - 抓抓：顏色獲取、滑鼠獲取、放大鏡獨立窗、圖像截取、句柄樹、找圖找色測試
 - 錄製腳本：鍵盤/滑鼠點擊/移動軌跡全域錄製，自動生成腳本
 - 界面設計器：工具箱 17 項、605×246 標尺、屬性編輯（QUI 為 JSON，與原版 OCX 不互通）
 - 附件管理：添加/刪除/釋放/預覽
-- 小精靈：多腳本打包、自動執行、F12 中止、PyInstaller 單 exe
+- 小精靈：多腳本打包、自動執行、F12 中止、PyInstaller 單 exe（與主程式 QM9.exe 是不同產物）
 - 神盾：六型選單＋用戶態保護（標題隨機/DACL/看門狗互守；原版為內核驅動 hknm_tmp.sys，純 Python 無法複刻內核級）
 - 整個關閉程式會停止全部腳本（含子執行緒/熱鍵/托盤/錄製/調試）
 
 ## 指令支援度
 
+下表為本 README 附錄「支援度.md」（Step8 統計）的快照，之後各清單的修正未回填此表數字，勿當作 Step16 最新總數：
+
 | 類別 | 總數 | 已支援 | 降級 | 未支援 |
 |---|---|---|---|---|
-| 內建指令 | 122 | 95 | 27（硬件/超級模擬 H/S，需驅動） | 0 |
-| 插件命令 | 185 | 140+ | 部分 | Web Html 已用 CDP 實作 |
+| 內建指令 | 122 | 95 | 27（皆為 H/S 硬件/超級模擬與 SetSimMode，需驅動，降級為 SendInput 掃描碼＋擬人延遲） | 0 |
+| 插件命令 | 185 | 140 | 23 | 22（Step8 快照；其後 Web Html 等 22 方法已以 CDP 實作，見「已知限制」，未回填本表） |
 | VBScript 函數 | 90 | 90 | 0 | 0 |
-| Q 語言語法 | 462 項查證 | 全部 | — | — |
+| Q 語言語法 | 462 項查證（Step9） | 發現 21 項問題並全數修復 | — | 無證據項目不自創（見附錄「未支援」） |
 
-細節見 `支援度.md`、`語法支援度.md`。顏色為 BGR 十六進位（"0000FF"=紅）。找圖/找色支援 BMP/PNG、相似度、附件圖、後台視窗擷取。
+細節見本 README 附錄「支援度.md」「語法支援度.md」段落（已合併，倉庫無獨立檔案）。顏色為 BGR 十六進位（"0000FF"=紅）。找圖/找色支援 BMP/PNG、相似度、附件圖、後台視窗擷取；相似度公式為推定（見「已知限制」）。
 
 ## 執行原始碼
 
-需要 Python 3.10+（Windows 建議 3.13）：
+需要 Python 3.10+（Windows 建議 3.13），執行期只用標準函式庫、不需 pip 安裝套件。Windows 上雙擊 `啟動按鍵精靈9.bat`，或執行：
 
 ```
 python 按鍵精靈9.py
 ```
 
+範例腳本讀取程式旁的 `QMScript/`（原始碼版即專案根目錄下的 QMScript）。熱鍵、後台擷取、錄製、托盤等 Windows 專屬行為在非 Windows 環境為 mock/降級，不代表真機行為已驗證。
+
 ## 打包 exe
 
-雙擊 `build.bat`（一行指令，自動裝 PyInstaller，產出 `dist\QM9.exe`，icon 為原版圖）。bat 為全英文以避免 cmd 中文編碼亂碼。
+在 Windows 雙擊 `build.bat`（純 ASCII 一行指令：先切到 bat 所在目錄、pip 安裝 PyInstaller，再以 `--noconsole --onefile --name QM9 --icon=app.ico` 打包主程式，並把 `image/`、`lib/` 以 `--add-data` 放入 exe；產出 `dist\QM9.exe`，另產生 build/ 與 QM9.spec 中間檔）。`QMScript/`、`截圖/`、README 不進 exe，範例腳本須另放 exe 旁（見「下載」）。bat 為全英文以避免 cmd 中文編碼亂碼；pip 安裝需網路。
 
 ## 測試
 
-```
-python test_engine.py
-```
-
-405 項全過（Step16）。66 個原版範例腳本 .Q 往返讀寫 0 欄位遺失。
+測試檔不在本倉庫內（歷次測試在專案外的 evidence 目錄），無法在倉庫根目錄直接執行舊說明中的 `python test_engine.py`。歷次數字見本 README 附錄各清單：Step16 清單6 時 test_engine 405 項全過；清單7–14 另有各自的 test_list*.py 結果（如清單14 合計 300 項、按鈕逐顆盤點 526 顆）。「66 個原版範例 .Q 往返讀寫 0 欄位遺失」為當時以原版 66 支查證的結果，本專案隨附範例為 61 支（見「專案內容」）。以上皆為 Linux/Xvfb 與 mock 環境的自動化結果，不宣稱 Windows 真機已完整驗證。
 
 ## 已知限制（誠實清單）
 
-- 硬件/超級模擬（H/S）與神盾內核級保護需原版驅動，純 Python 降級為普通模擬/用戶態保護
-- 界面設計 QUI 與原版 OCX 不互通；簡單遊 qmn 為自有格式
-- 找/賣腳本、會員、雲端等線上服務為本地降級頁
-- 相似度公式、IfColor 近似容差等為推定，待實測校準
-- Windows 真機行為（熱鍵/後台/錄製/托盤）持續驗證中
+- 硬件/超級模擬（H/S）與神盾內核級保護需原版驅動，純 Python 降級為普通模擬（SendInput 掃描碼＋擬人延遲）/用戶態保護，非真硬件
+- 界面設計 QUI 為 JSON、與原版 OCX 不互通；簡單遊 qmn 與加密腳本 .Qe 皆為本復刻自有格式，原版打不開
+- `Plugin.Media.OCR`、`Sys.GetProcessID` 無原版證據，簽名為推定，OCR 中文辨識不了、WinRT 路徑未實機驗證
+- 第三方插件 DLL 不載入（純 Python 原則）；32 位元 COM 元件（如大漠類）支援不完整，CreateObject 未知 ProgID 的相容性未保證
+- Web 插件 Html* 等 22 方法以 CDP 連本機 Chrome 除錯埠實作，需先以 `--remote-debugging-port` 啟動 Chrome；ClearHistory 無 API 明確報錯，GetHwnd/GetDialogContent 降級
+- 找/賣腳本、會員、雲端等線上服務為本地降級頁，不連原版伺服器
+- FindPic 相似度公式、IfColor 近似容差等為推定，待實測校準
+- Windows 真機行為（熱鍵/後台/錄製/托盤）持續驗證中，未宣稱真機完整驗證
 
 ## 開發方式
 
-每一版以 step 編號迭代，邏輯修正以原版反編譯證據為準（DIALOG/MENU/STRING/ini/截圖），推定項目明標。修正清單見 `反編譯修正清單.md`、`反編譯修正清單2.md`、`反編譯修正清單3.md`（合計 870+ 項）。
+版號維持 Step16，每一輪以「清單」編號迭代，邏輯修正以原版反編譯證據為準（DIALOG/MENU/STRING/ini/截圖），推定項目明標，無證據不自創規則。歷次修正清單已合併為本 README 附錄（清單至清單14；倉庫無 `反編譯修正清單*.md` 獨立檔案）：Step16 清單6–14 各清單自報合計 1495 項（205＋155＋117＋112＋142＋119＋139＋206＋300，未去重、非實質修正淨數）。下方「Step16 更新」段只記錄清單6，清單7–14 見附錄各段。
 
 ## 截圖
+
+`截圖/` 共 12 張：本段引用 Step16 的 6 張，另有 Step13 的 6 張（audit13*）未在本段引用。截圖為介面說明用圖片、非說明文件；與「專案只留執行檔＋README 一個說明檔」的原則並存方式待維護者裁決，本輪不刪除。
 
 | 主視窗 | 編輯器基本命令捲軸 | 界面設計器 |
 |---|---|---|
@@ -7505,3 +7518,596 @@ Linux 實測：Xvfb 逐介面啟動操作（工具列/rail/左欄六分類/全�
 - Windows 真機未驗證：熱鍵、最大化/最小化真 WM、picker/錄製硬體、托盤、DPI、真檔案對話框。
 - 圖釘收合、滑鼠形狀方式1、左欄連結對映、屬性分組雙擊為推定（已明標），待 chang 實玩/原版證據確認。
 - 主視窗「製作簡單遊腳本」入口未接線（範圍外），編輯器發佈選單已接。
+
+## 反編譯修正清單15（Step16，版號不動，共140項）
+
+讀取方式：系統性掃描本 README 全部標題（464 個）＋精讀支援度/語法支援度/清單14 與未驗證段，各工人探測重現後才修。實質修正 140 項（驗證項另計不灌水）：A 引擎/插件/格式 28（一般26＋F10專項2）、B 主視窗/編輯器 38（一般31＋F10專項7）、C 抓抓/錄製/設計器/附件/小精靈/神盾/Win32 41（一般32＋F10專項9）、D 文件/打包 21、E 原版提示音還原 12。以下逐項附問題/證據/修法/驗證（各工人報告原文併入）。
+
+### F10 網友回報結論（第一優先）
+錄製「我的腳本1.Q」按 R＋延時2000、啟動 F10/中止 F12/循環到按中止/禁止重複=是，按 F10 沒反應。根因鏈：新建/錄製未保存腳本不在主視窗清單、全域熱鍵未註冊；範例 Enable=0 未勾「有效」不註冊；編輯器右側屬性原無「有效」列無從判斷。已補有效列、保存/調試/啟動/已運行/暫停/多支同熱鍵提示、RegisterHotKey 失敗回報、收到熱鍵與送鍵日誌。範例 Enable 維持 0 未改。Windows 真機全域熱鍵/F10 選單鍵/遊戲收鍵未驗證。
+
+### 原版提示音結論
+原版靜態反編譯（上傳 rar 沙盒解壓、PE 解析、capstone，原版未執行）：無音檔/WAVE 資源，提示音為 KERNEL32!Beep，啟動 1000Hz/暫停 300Hz/停止 500Hz/全局中止 700Hz，皆 100ms；開關 qmacro.ini [General] HotkeyBeep 缺鍵預設 1（開）。已照參數還原（Windows 同 API），按鈕/自然結束/編輯器/小精靈為明標一致性追加。真機聽感未驗證。
+
+### 清單15 workerA 逐項
+# 清單15 工人A（引擎/插件/格式）報告 — Step16 版號不動
+
+範圍：只改 `qm_engine.py`、`qm_plugins.py`、`qm_script.py`、`qm_translate.py`
+（`qm_commands.py` 本輪盤點未需改）。未改 README、未 commit/push。
+證據/測試全在 `~/workspace/anjian9_evidence/workerA/`，未放 test/截圖進專案。
+不宣稱腳本 100% 通用、不宣稱 Windows 真機驗證（Linux mock 實跑）。
+
+盤點方式：grep README 全部 464 個標題（`readme_headings.txt`），精讀支援度
+（README 345–814 行）、語法支援度（815–985 行）、清單14（6553 行起，含
+14C 引擎/插件/格式 136 項與未驗證段 7155–7167 行）。探測腳本
+`probe1.py`–`probe14.py`、`probe_priority.py` 實跑重現後才修；
+回歸測試 `test_workerA.py`（修前 52 PASS/10 FAIL 起逐步，修後
+**62 PASS / 0 FAIL**）、`regression.py`（61 範例語法+.Q 往返 61/61、
+插件插入翻譯未譯 0、命令插入語法錯誤 0、安全範例 mock 實跑 OK）。
+
+**實質修正：26 項（A15+B4+C3+D4）＋優先回報修正 2 項（單獨計數）＝28 項。**
+驗證項不計入修正數；同一修法不拆項（A1 涵蓋五種參數情境只計 1 項，
+C1 九個標籤計 1 項，A3/A4 各為不同程式路徑分別計）。
+
+---
+
+## 優先回報（單獨計數，2 項）：網友「我的腳本1.Q」按 F10 沒反應
+
+腳本形式：錄製 `KeyPress "R", 1`＋`Delay 2000`、循環到按中止鍵
+（Repeat Type=1，README 2132/2163 行證據）、禁止重複運行=是
+（RunOnce=1，README 1208 行）、BeginHotkey=121（F10）。
+
+逐項核查結果（`probe_priority.py` 實跑，Linux Backend mock）：
+
+1. **引擎實跑真的送鍵**：`KeyPress "R", 1` → backend actions
+   `[('key_press', 82, 1)]`（VK_R=82）；`"r"` 小寫、數字 82、
+   KeyDown/KeyUp 形式皆正確。Delay 2000 實測 2.01 秒。
+2. **循環模式解析**：`[Repeat] Type=1/Number=1` parse/save 往返不遺失；
+   循環執行本身在 runner/主視窗層（非本工人檔案），引擎單輪執行正確。
+3. **禁止重複/已運行回報**：同引擎執行中再 `run()` 原只拋
+   `QMError 腳本已在執行中` 無日誌 → 修 P2（下）。
+4. **KeyPress 時序**：backend（qm_win32，非本工人檔案，唯讀核查）
+   普通模式已有按住 10ms＋間隔 10ms，H/S 有隨機按住延遲；
+   無原版證據可再調整時序數值，不自創。改以 P1/P2 診斷面處理。
+5. **.Q 保存往返**：Enable=1/BeginHotkey=121/StopHotkey=123/
+   RunOnce=1/Repeat Type=1 存讀完全一致，不遺失。
+   注意：專案內範例「我的腳本1.Q」現況 Enable=0、Repeat Type=0
+   （本輪未改範例 Enable）；若網友是錄製進該範例檔後保存，
+   Enable=0 會保留、F10 不啟動是符合 Enable 語意的——
+   **轉交主視窗工人**：F10 按下但腳本 Enable=0 或 RunOnce 已運行時，
+   應給狀態列提示，不要靜默沒反應（本工人檔案範圍外）。
+
+| 編號 | 問題 | 證據 | 修法 | 驗證 |
+|---|---|---|---|---|
+| P1 | 鍵名寫錯時 `KeyPress "NoSuchKey",1` 洩漏 Python ValueError（UI 可能只見無反應） | 實跑重現；command.ini KeyPress 格式（README 384 行） | qm_engine `_make_key_command` 包 parse_key，改繁中 QMError 帶行號 | test P1_keypress_bad_name、P1_keydown_bad_name PASS；P0_keypress_R_actions PASS |
+| P2 | 禁止重複運行再啟動無日誌、只拋例外 | 實跑：執行中二次 run 無 trace；README 1208 行 RunOnce 語意 | qm_engine `run()` 重入時先 `_trace` 診斷「腳本已在執行中，禁止重複運行…請先按中止熱鍵停止」（文案推定）再拋 QMError | test P2_reentry PASS；probe_priority 實跑 trace 出現 |
+
+未宣稱真機驗證：F10 全域熱鍵、真實送鍵到遊戲視窗皆需 Windows 真機。
+
+---
+
+## A 引擎 qm_engine.py（15 項）
+
+| 編號 | 問題 | 證據 | 修法 | 驗證（test_workerA） |
+|---|---|---|---|---|
+| A1 | **函數作參數被呼叫兩次**：`TracePrint F()`、Len(F())、G(F())、插件/方法參數皆副作用加倍（n=2） | 實跑重現；VBScript 語意（README 815–985 語法表） | `_is_indexable` 原 `_eval(callee)` 判斷索引會先呼叫函數；改只查變數表不求值 | A1_* 五情境＋陣列索引/ByRef 回歸 PASS |
+| A2 | ByVal 陣列淺複製，巢狀陣列與呼叫端共享 | 實跑；README 859 行陣列賦值複製 | `_call_proc` ByVal 改 `copy_array` 深複製 | A2_byval_nested PASS |
+| A3 | Inf/NaN 洩漏 Python 例外：CDbl("1e400")/CDbl("NaN")/1e400 字面值/1e308*10 | 實跑 OverflowError/ValueError 英文 | `to_number`/`_fmt_number`/算術結果非有限值改繁中 QMError 溢位（錯誤形式推定） | A3_* 四項 PASS |
+| A4 | 日期溢位洩漏：CDate(10000000)、DateAdd("yyyy",10000,...) | 實跑 OverflowError/ValueError | `_parse_date` 數字序號與 DateAdd 包溢位改 QMError | A4_* PASS |
+| A5 | TypeName(缺省 Optional) 外洩內部類名 `_Missing`、VarType 回 12 | 實跑；VBScript Error 子型別（推定標準語意） | TypeName→"Error"、VarType→10（vbError） | A5_* PASS |
+| A6 | LoadPicture 回路徑字串：Set p=LoadPicture 報錯、檔案不存在不報錯 | 實跑；README 793 行 VBS 函數表含 LoadPicture | 回 `_Picture` 物件（TypeName=Picture），缺檔 QMError（推定形式） | A6_* PASS |
+| A7 | FSO GetBaseName(".txt") 回 ".txt"、GetFileName("C:\") 回 "C:" | 實跑；FSO 語意（README 567 行清單8 FSO，推定） | 主檔名以最後一點切分；磁碟根目錄檔名回空字串。GetParentFolderName 探測正確未改（測試字串跳脫誤判，已更正） | A7_* PASS |
+| A8 | Erase 後動態陣列 IsArray 回 False | README 856 行 Erase 動態 IsEmpty=False；VBScript 語意 | IsArray 對 _ErasedArray 回 True（UBound 仍報錯） | A8 PASS |
+| A9 | String(3,True) 洩漏 chr(-1) ValueError | 實跑 | 字元碼驗證 0~65535 改 QMError | A9 PASS |
+| A10 | InStr(True,"abc","b") 以 int(True)=1 當起始位置（Mid/Left 皆 -1 報錯，不一致） | 實跑；True=-1（README 920 行） | InStr/InStrB 起始位置改 `_bankers_int`（True=-1 報錯） | A10_* PASS |
+| A11 | FormatNumber/Percent/Currency 三態參數 2/5 等默默接受 | 實跑；VBScript vbUseDefault=-2/vbTrue=-1/vbFalse=0（推定） | `_format_number` 驗證三態只收 -2/-1/0 | A11_* PASS |
+| A12 | Dictionary 以陣列為鍵洩漏 TypeError: unhashable | 實跑 | `_Dictionary._key` 陣列/物件鍵改 QMError | A12 PASS |
+| A13 | TextStream 寫入模式 Column 恆回 1（寫 abc 後應 4） | 實跑；TextStream 語意（清單8） | 追蹤寫入欄位位置 `_col` | A13 PASS |
+| A14 | WshShell Environment：e.Item("X")="1" 賦值失敗、e.Remove 洩漏 IndexError | 實跑；WSH WshEnvironment（推定標準語意） | _Env 補 Item 讀寫/Remove/Count/Length＋引擎索引屬性賦值 `qm_set_indexed` | A14 PASS |
+| A15 | ADODB.Stream Charset 未知編碼默默退 UTF-8 | 實跑；清單8 ADO（README 5715 行起） | Charset 設定時 codecs.lookup 驗證，未知報 QMError（推定） | A15 PASS |
+
+## B 腳本格式 qm_script.py（4 項）
+
+| 編號 | 問題 | 證據 | 修法 | 驗證 |
+|---|---|---|---|---|
+| B1 | 附件子目錄路徑遺失：sub/b.bin 存讀變 b.bin、同名互蓋 | 實跑往返；.Q [Attachment] base64 zip（qm_script 檔頭格式） | `_unzip_b64` 保留相對路徑，僅剝 ../ 防穿越 | B1 PASS |
+| B2 | Description 等單行欄位含換行可注入偽造鍵（Evil=1 進 General） | 實跑往返 | save_q 單行欄位換行壓空白 | B2 PASS |
+| B3 | [Relative] 往返不穩定：原檔無 Relative，存讀一輪 extra 多出 Relative | 實跑往返 | parse 時比照存檔形式補齊 Relative extra | B3 PASS；61 範例往返 regression PASS |
+| B4 | vk_name 顯示名不可反解析：左鍵/右鍵/鍵碼NN，Ctrl+左鍵 解析回無熱鍵 | 實跑 1–254 全掃；清單9 熱鍵 round-trip 慣例 | parse_key 接受 _DISPLAY 顯示名與「鍵碼NN」 | B4 PASS |
+
+## C 普通檢視翻譯 qm_translate.py（3 項）
+
+| 編號 | 問題 | 證據 | 修法 | 驗證 |
+|---|---|---|---|---|
+| C1 | Now/Date/Time/Timer/Eval/ScriptEngine* 賦值右側誤譯「設定變數 x = Now()」 | 實跑；README 786–793 行 VBS 90 函數、清單10 標籤（推定用語） | 補 _VBS_FUNCTIONS 九標籤 | C1_* PASS |
+| C2 | LogStart/LogStop/StopThread/PauseThread/ContinueThread/BeginThread 無雙擊參數表單 | 實跑 parse_editable=None；command.ini 格式（README 495–504 行） | 補 parse_editable/build_editable 六種（標題推定） | C2_* 往返 PASS |
+| C3 | 命令庫插入模板「End/Exit 關鍵字配對」普通檢視回原文未譯 | 實跑；command.ini [End]/[Exit]（README 458/464 行） | translate_line 補譯 | C3 PASS |
+
+## D 插件 qm_plugins.py（4 項）
+
+| 編號 | 問題 | 證據 | 修法 | 驗證 |
+|---|---|---|---|---|
+| D1 | 插件字串參數傳 Null/陣列以 Python repr 默默運算（Md5String(Null) 雜湊內部字串、SetCLB(陣列) 變 "[1]"） | 實跑；插件簽名（README 507–783 行） | `_str` 對 Null/陣列/物件改 PluginError 型別不符 | D1_* PASS |
+| D2 | File.WriteINI 小節含換行/] 注入偽造小節 [Evil]，寫後讀不到 | 實跑 | 小節/鍵含換行括號等號明確 PluginError 不寫入；值換行壓空白 | D2 PASS |
+| D3 | File.OpenFile(資料夾) 洩漏 Errno 英文＋絕對路徑 | 實跑；File.ini（README 533–561 行） | 資料夾/OSError 改繁中 PluginError（推定形式） | D3 PASS |
+| D4 | 插件數值參數 Inf 洩漏英文例外（Window.Move(0,1e308*10,0)） | 實跑 | `_num` 非有限值回預設、`_str` Inf 報 PluginError | D4 PASS |
+
+---
+
+## 探測正確、未改（節錄）
+
+- VBS Null 傳播（Len/Trim/Abs/比較/三值邏輯 IsNull 皆 True，README 976 行 B3）、
+  Mod/整除負數、^ 左結合、銀行家捨入、DateSerial 進位、Dictionary 缺鍵
+  Item 建鍵、RegExp、FSO 基本、Class Private/Default/Terminate、
+  On Error/Err.Raise、Optional/ParamArray、ReDim Preserve 限制。
+- 插件：Md5、Color BGR、File INI/句柄、Sys GetDir 代碼（3=桌面為既有
+  擴充已明標）、Window 句柄 0 回 0/空、Office OpenXls 缺檔建新活頁
+  （既有降級設計）、插件缺參數寬容（清單2 慣例）皆未改。
+- .Q：61 範例往返、未知區段/鍵、Comment 尾點、GBK/Big5/BOM 解碼、
+  UserVar 各形式、附件（修 B1 後）皆正確。
+- 翻譯：插件插入 182 項全有譯、命令插入語法全過、editable 既有種類往返正確。
+- Win 修飾鍵熱鍵（Win+R）不支援：MENU 209 只有 Shift/Ctrl/Alt（qm_script
+  註解證據），不自創。
+- GetRef 引擎已實作（README 793 行稱未實作，文件與程式不一致，未移除功能；
+  建議父代理更新 README 時修正敘述，本工人不改 README）。
+
+## 未解／降級（誠實清單）
+
+- Windows 真機未驗證：F10 全域熱鍵觸發、真實送鍵、插件 Windows 行為、
+  LoadPicture 真 Picture 物件成員、FSO 路徑語意細節皆 Linux mock 驗證。
+- 推定項：A3/A4/A6/D3 錯誤形式、A5 Error 子型別、A11 三態驗證、
+  A14/A15 物件語意、C1/C2 顯示用語、P2 診斷文案，皆已在程式註解明標。
+- 優先回報根因未定案：引擎層送鍵/循環解析/往返皆正常，F10 沒反應
+  最可能在主視窗熱鍵/Enable/RunOnce 提示層（轉交，見優先段第 5 點）
+  或真機送鍵被目標程式忽略（時序無證據不調整）。
+- QUI 多行值、Description 換行本身為單行格式限制：B2 只防注入，
+  不宣稱多行往返保留。
+
+## 改動檔案
+
+- `qm_engine.py`（A1–A15、P1、P2）
+- `qm_script.py`（B1–B4）
+- `qm_translate.py`（C1–C3）
+- `qm_plugins.py`（D1–D4）
+- `qm_commands.py` 未改（盤點插入模板 469 項語法全過、翻譯缺口在 C3 已於 translate 層修）
+
+### 清單15 workerB 逐項
+# 清單15 工人B（主視窗／編輯器 UI）報告
+
+版號不動 Step16。只改 `按鍵精靈9.py`、`qm_editor.py`、`qm_help.py`、`qm_icons.py`；未改 README/其他 .py，未 commit/push，未啟用神盾/註冊/開機啟動，未執行範例操作真實鍵鼠（Xvfb＋暫存目錄＋假引擎）。專案無 `qmacro.ini`/`qmacro_py.ini`/`Import.log` 副作用（回歸結束檢查皆 False）。
+
+## 計數（誠實分開）
+
+- 一般實質修正：**31 項**
+- F10 網友回報專項修正：**7 項**（單獨列於下節，不重複計）
+- 合計 **38 項**。驗證探測不計入修正數。
+
+## F10 網友回報專項（7 項）
+
+情境：錄製〈鍵盤〉按 R 1 次＋延時 2000ms，右側屬性啟動 F10/中止 F12/全部中止 F12/循環到按中止鍵/禁止重複=是/自動運行=否/沒有設置界面，按 F10 沒反應。
+
+查證（probe2，Xvfb）：
+1. 新建/錄製腳本 `path=None`、`Enable=1`，但未保存不在主視窗 `scripts` 內，全域熱鍵未註冊；切到遊戲按 F10 必然沒反應，原無提示（F3/F6）。
+2. 編輯器 Toplevel 已綁 `<F10>`→`debug_run` 並 return "break"；子控件聚焦經 bindtags 觸發（F4），主視窗 root 不在編輯器 bindtags（F5）。Windows 選單鍵攔截未真機驗證。
+3. 保存後 `on_saved→refresh→_register_hotkeys` 即時註冊，但僅 `Enable=1`；原右側屬性樹**無「有效」列**（F2），保存狀態只說「已保存」（F8）。
+4. 多支同 F10 原同時註冊無警告（F10 證明 3 支）；已暫停＋禁止重複按啟動熱鍵原不提暫停（F11）。
+5. 已啟動但遊戲沒收到 R：原無前台/延時/權限提示（F6/F7）。
+
+修正：
+- F-1 編輯器右側屬性「運行」組新增「有效 是/否」列，雙擊切換（`_edit_prop` 原已支援，僅缺列）。
+- F-2 保存後狀態＋調試輸出明示有效/啟動熱鍵條件與勾選位置。
+- F-3 F10 調試輸出自助判斷：未保存/未有效時編輯器可調試但遊戲中不會啟動；KeyPress 送往前台、第一下可能送到編輯器、延時內切遊戲、間隔太短、管理員權限相同。
+- F-4 已運行/斷點暫停再按 F10 分別提示。
+- F-5 註冊後偵測多支有效共用啟動熱鍵，狀態列提醒會同時啟動（不擅自停用）。
+- F-6 已暫停＋禁止重複按啟動熱鍵，提示暫停/停止/繼續方式。
+- F-7 主視窗啟動狀態加「按鍵送往前台視窗」，運行日誌加前台/Delay/間隔/權限提示。
+
+驗證：regression RF1/RF2/RF3 PASS；截圖 `shot_editor_f10.png`、`shot_main_f10.png`。未改範例 Enable。Windows 全域熱鍵/選單鍵/遊戲接收未真機驗證。
+
+## 一般實質修正（31 項）
+
+| # | 問題 | 證據 | 修法 | 驗證 |
+|---|---|---|---|---|
+|1|主視窗製作簡單遊只彈未做|README:7194、7520|比照編輯器接 export_qmn，STRING62128/62129，明說自有未加密不互通，取消/失敗提示|R1 產 qmn|
+|2|VERSION/ABOUT 殘留 Step14|README:1、78|改 Step16|R2|
+|3|無選取可改屬性|probe1|入口擋下＋提示|R3|
+|4|刷新覆寫未保存屬性|probe1|同路徑 dirty 不覆寫|R4|
+|5|說明編輯不標 dirty|probe1|綁 Modified（載入 guard）|R5|
+|6|循環次數 abc 靜默變1|probe1|驗證正整數警告|R6|
+|7|啟動/中止同熱鍵照存|probe1|查同鍵，STRING62153 同義（推定）|R7|
+|8|全部有效保存失敗靜默|probe1|還原 Enable＋彙總錯誤|R8|
+|9|保存載入失敗靜默|probe1 延伸|錯誤對話框|R9|
+|10|保存所有謊報屬性已保存|probe1|回傳 bool 列入 failed|R10|
+|11|開最近載入失敗靜默|probe1 延伸|錯誤對話框|R11|
+|12|script_dir 為檔案 refresh 崩潰|probe1|捕捉 OSError 提示|R12|
+|13|尾斜線根目錄腳本消失|probe1|normpath|R13|
+|14|導入終止少報未處理數|probe1|一併計略過|R15|
+|15|嚮導 xxx.Q 變 xxx.Q.Q|靜態|去尾 .Q|編譯|
+|16|設置驗證前已改 settings|靜態|驗證提前、熱鍵先收集|編譯|
+|17|壞顏色開設置崩潰|probe1|驗證 #RRGGBB 退黑|編譯|
+|18|主題重建銷毀編輯器|probe1|跳過 Toplevel|R18|
+|19|刪分類狀態不一致|probe1|顯示未分類一致|R19|
+|20|編輯器存 .Qe 明文|probe2 E1|QM-PY-ENCRYPTED-1 封裝|probe2+編譯|
+|21|insert_code("") 崩潰|probe2 E2|空語句提示|RE1|
+|22|delete_line 超 EOF 謊報|probe2 E3|範圍檢查|RE2|
+|23|附件釋放路徑穿越|probe2 E4|basename|RE3|
+|24|附件空名刷新崩潰|probe2 E5|未命名顯示|RE4|
+|25|屬性樹刷新丟選取|probe2 E6|還原選取|編譯|
+|26|props icon 被註解|probe2 E7|interface 原廠圖|RE5|
+|27|貼空剪貼簿插入空行|probe2 E8|空提示不插入|編譯|
+|28|move_line 丟尾換行/斷點|probe2 E9|保留＋交換|編譯|
+|29|命令庫名 .qml 隱藏檔|靜態|空名警告|編譯|
+|30|qm_help frozen 寫 _MEIPASS|靜態|寫 exe 旁|編譯|
+|31|23 支原廠圖 base64 文字載入失敗|檔案查證|qm_icons data= 載入原圖|RE5+截圖|
+
+## 測試
+
+- probe1：21/26 缺陷重現。probe2：21/21。regression：**24/24 PASS**。py_compile 四檔 OK。
+- 截圖分開：`shot_editor_f10.png`、`shot_main_f10.png`。
+
+## 未驗證
+
+Windows 真機全域熱鍵/F10 選單鍵/遊戲接收/管理員權限未驗證；原版 qmn 不互通（UI 已明說）；壞.Q 實際可解析，載入失敗以 qs=None 驗證。
+
+### 清單15 workerC 逐項
+# 清單15 工人C 報告（抓抓/錄製/設計器/附件/小精靈/神盾/Win32 + F10回報）
+
+版號不動 Step16。只改 `qm_tools.py`、`qm_designer.py`、`qm_runner.py`、`qm_shield.py`、`qm_win32.py`；未改 README/其他 .py，未 commit/push。未真的啟用神盾/註冊綁定/開機啟動/DACL/看門狗（只驗選單清單、註冊窗、純函式安全路徑）；未執行範例操作真實鍵鼠（合成事件/mock）；範例 Enable 未改（仍 0）。Windows 真機未驗證，不宣稱。
+
+證據掃描：README 全部標題＋清單14（14a 抓抓/錄製、14b 設計器/小精靈/神盾、14d 未驗證段 README:7513-7520「設計器預覽曾掛住、內部按鈕未逐顆、神盾只驗選單」）。待決未拍板：捲軸拇指 3px vs 12px、設計器切界面頁縮放——本輪未改此二決策面。
+
+實跑探測（修前）：`probe_preview.py`（預覽 Esc/Return 無效、父窗 withdrawn 時表單 viewable=0 卻 grab、None/死 parent 崩潰、重入疊 2 modal）、`probe2.py`/`probe3.py`（純函式邊界崩潰清單）、`probe4.py`（GUI：UiBridge 關閉後呼叫掛住、死 parent 入口 TclError、神盾註冊窗無 Esc、set_design 崩潰、抓抓 64 鈕盤點）。修後驗證：`test_list15c.py` Xvfb **PASS 84 / FAIL 0**；截圖 `screenshot_list15c.png`（設計器 605×246）、`screenshot_picker.png`、`screenshot_runner_f10.png`。
+
+計數（誠實分組，不逐函式灌水）：一般修正 **32 項**＋F10 回報專項 **9 項**＝**41 項**。推定明標於各項。
+
+## 一般修正 32 項
+
+### 設計器 qm_designer.py
+1. **預覽掛住根因修復**（README:7515）：`preview()` 為 modal `wait_window+grab_set`，原無 Esc、無重入守衛、父窗不可見時表單跟著不可見卻抓走輸入、None/死 parent 崩潰，看起來整支掛住。修：`_SetupForm` 補 Esc 取消＋置前/焦點＋grab 失敗不崩；`show_setup_form` 父窗不可見/已死改無 parent 建立並置前、wait 於表單本身；`preview()` 重入回報不疊 modal、空設計父窗不可見時只給狀態不開不可見 modal。驗證：Esc 關閉、重入只剩 1 modal、withdrawn 時 viewable=1、None/dead parent 可開可 Esc（test PASS）。
+2. **損壞 QUI 不崩**：`parse_design` controls/options 非清單原 TypeError、options dict 取鍵冒充選項、props 巢狀值字串化。修：型別守衛退空清單、props 只留純量。
+3. **apply_design 不靜默清空**：非法 design/controls 原清空既有界面設計。修：回 False 保留原設計，成功回 True。
+4. **表單值/事件轉換守衛**：`form_values_to_code` int 鍵/非 dict 崩潰、`prepare_run_code` `_events` 字串逐字拆致事件永不命中、`format_captured_hotkey(None)` 崩潰、`_q_literal(bytes)` 寫出 `b'...'`。修：守衛＋bytes 解碼。
+5. **set_design 缺鍵不崩**：`set_design(None/{title})` 原 AttributeError/KeyError。修：合併 DEFAULT_DESIGN、controls/尺寸正規化。
+6. **圖像控件大 BMP 假死**：預覽 BMP 逐像素 Python 迴圈轉換。修：切片賦值 C 速度轉換＋大圖 subsample 至控件尺寸附近。
+7. **新建腳本對話框入口**：死/None parent 崩潰、無 Esc、grab 失敗崩潰。修：parent 守衛＋Esc＋grab 容錯。
+
+### 抓抓/錄製/附件/小精靈 qm_tools.py
+8. **UiBridge 關閉掛住**：`close()` 只設旗標，等待中引擎執行緒 `event.wait()` 永不醒；關閉後呼叫仍排佇列永等。修：close 排空喚醒、已關閉直接回預設、輪詢等待防競態；msgbox buttons inf 崩潰、trace/show_tip 關閉後行為一併修。
+9. **文字對話框/滾輪**：`show_text_dialog` 死 parent/width 字串崩潰；`bind_wheel_scroll` delta=0 誤捲向下、canvas 已死崩潰。修：`_live_parent`/`_safe_int` 守衛。
+10. **HotkeyCapture/UserVar 入口**：vk=inf Overflow 崩潰、mod 未遮罩；`ask_uservars` 死 parent 崩潰。修：數值正規化＋parent 守衛＋grab 容錯。
+11. **顏色/BMP 解析**：`_bgr_to_rgb("ZZZ")` ValueError、`"FF"` 錯位變紅；`_parse_bmp_simple` 截斷資料 IndexError、超大圖巨量配置。修：只接受 6 位 hex 退黑、截斷/過大明確 ValueError。
+12. **抓抓置頂還原**（清單14a 第30項後續）：關閉原無條件把主窗 topmost 設 False，主窗原本置頂也被取消。修：開啟時記錄原狀態、關閉還原；死 parent 入口不崩。抓抓 64 鈕盤點（Xvfb）。
+13. **錄製異常事件**：`_events_to_code` 遇 None/字串座標/壞時間/amount=inf 整段崩潰；`_on_event` 非 dict 在 hook 執行緒崩潰。修：逐事件守衛跳過異常、數值正規化（合成事件驗證，KeyPress/Wheel 正常產出）。
+14. **qmn 匯出附件**：attachments 字串逐字當路徑、附件缺檔原始 FileNotFound、可執行附件可封入、輸出為目錄原始 IsADirectory。修：明確 ValueError/FileNotFound 訊息；可執行副檔名拒絕（STRING 61984，副檔名清單推定，README:5609）。
+15. **qmn 匯入附件**：zip bomb 檢查在寫出腳本後才做（拒絕已留檔）、manifest script 子路徑找不到、同名附件靜默丟棄、可執行附件照解出。修：先檢查再寫、子路徑/檔名相容、同名加序號保留、exe 等不解出。
+16. **小精靈命名/歷史**：`_elf_safe_name("CON.txt")` Windows 保留名未擋（原只擋無副檔名）；`package_history_*` 字串逐字拆；`_read_script_entry(123)` 原始 AttributeError。修：保留名含副檔名加底線、歷史字串視為單筆、條目型別明確報錯。
+17. **打包不留壞包**：`make_package` auto 秒數 inf Overflow、history 字串逐字、extra_settings 不可序列化在 zip 寫一半才崩留壞包；`build_elf_package(out=None)` 產出 `None.zip`。修：秒數夾 0–3600（清單14b 第29項 README:6790）、開包前驗證、輸出路徑守衛。
+18. **UserVar 解析**：`parse_uservars_safe(bytes/int)` 崩潰；`convert_uservar_value("inf")` Overflow。修：bytes 解碼、非字串轉字串、inf/nan 退預設。
+19. **入口死 parent**：NewScriptDialog/PackageDialog/show_command_help 死 parent TclError（按鈕像沒反應）。修：`_live_parent` 守衛＋wait 於對話框本身。
+
+### 小精靈 qm_runner.py
+20. **關閉 join 守衛**：`join_threads` timeout 字串/inf/nan、threads 含不可雜湊/非執行緒崩潰或永等；`engine_child_threads` _threads 非 dict 崩潰；`shutdown_engine_threads` pairs 字串誤迭代。修：型別/逾時正規化。
+21. **設定解析上限**：損壞 ini auto_run_seconds=999999 倒數像永不執行（製作端上限 3600，README:6790）；`resolve_elf_scripts` 非 dict 條目/inf selected 崩潰；`auto_run_plan` inf Overflow。修：夾 3600＋守衛。
+22. **熱鍵去重/清單移動**：`dedupe_hotkey_specs` hid 字串比較崩潰、bool 冒充 id；`move_script_entry` float index 崩潰、entries 字串逐字、delta bool 當 1。修：型別守衛。
+23. **製作/工作管理員入口**：死 parent 崩潰、config 非 dict、script_names 字串逐字、無 Esc、grab 失敗崩潰。修：守衛＋Esc。
+
+### 神盾 qm_shield.py（未啟用，只驗安全路徑）
+24. **純函式守衛**：`tier_of(list)` unhashable 崩潰；`watchdog_needs_respawn` 字串/負數；`should_restart` 未來時間戳永久計入上限使看門狗永不重啟；`sanitize_title(None)` 回 None。修：守衛、只計過去 window 內時間戳。
+25. **狀態檔/pid**：`save_state` 序列化失敗留 .tmp 殘檔、state 非 dict；`pid_alive(10**30)` Overflow。修：失敗清 tmp、型別/範圍守衛。
+26. **EngineGuard/Watchdog**：base_delay=inf 排程永不觸發；scheduler 拋例外使 _pending 卡住、次數被吃、永不再重啟；Watchdog relaunch=None 崩潰、poll 負值忙碌迴圈。修：inf 退預設、排程失敗回復次數可重試、命令/poll 正規化（下限 0.1s 推定）。
+27. **控制器安全路徑**：`deactivate()` 成功回 None 與未啟動 False 無法區分；`mark_clean_exit/sync_running` 狀態檔/get_running 異常崩潰（關閉路徑）；`check_restore` running_scripts 字串逐字。修：回 True、例外容錯、型別守衛（未啟用神盾驗證，僅程式路徑）。
+28. **選單/註冊窗**：`build_shield_menu` 死 parent/on_activate=None 崩潰；註冊窗死 parent 崩潰、無 Esc。修：守衛＋Esc；六型清單逐項驗證（未啟用/未綁定）。
+
+### Win32 qm_win32.py
+29. **後端數值正規化**：mouse_move/wheel/pixel/capture/window_*/beep/process 等參數為字串/inf/None 原 ValueError/Overflow 洩漏。修：`_safe_int` 統一正規化（字串數字寬容、bool/inf 退預設）。
+30. **送鍵/文字/記憶體**：key_down/up/press vk 越界（Windows WORD 溢位/送錯碼）、`say_string(None)` 打出字面 "None"、clipboard_set(None) 存 "None"、run_app(None) 嘗試執行 "None"、process_write(str) TypeError、read/process_read 超大 size 巨量配置、fake_memory int 溢位。修：vk 限 1–254、None 退空、str 編碼、size 上限 16MB（推定）。
+31. **熱鍵監聽器 id/stop**：`HotkeyListener.register` bool 冒充 id=1、float 截斷、inf Overflow；stop 不 join 留執行緒；`InputRecorder` callback None。修：id 型別守衛、stop join 清理、callback 守衛。
+32. **HotkeyModeListener 守衛**：mode inf 崩潰、register id 型別同上、RegisterHotkey 後端未載入時 start 假裝 running。修：正規化＋last_error 明說＋running 回 False。
+
+## F10 回報專項 9 項（單獨計數）
+
+回報：網友「我的腳本1.Q」KeyPress R＋Delay 2000、啟動 F10/中止 F12/循環到按中止/禁止重複=是，按 F10 沒反應。核查結論（本檔案範圍）：最可能原因依序為 (a) Enable=0 未勾選「有效」（README:19 明載範例全部 Enable=0 預設未啟用熱鍵；主視窗註冊邏輯不在本範圍，需父代理轉交主視窗工人確認）、(b) RegisterHotKey 被其他腳本/程式佔用失敗但原靜默無回報、(c) 腳本已運行/暫停中禁止重複啟動原靜默、(d) 已送鍵但遊戲焦點/輪詢收不到。編輯器 Toplevel 聚焦下 F10 選單鍵綁定屬 qm_editor.py（不在本範圍，轉交）；RegisterHotKey/輪詢/hook 三模式本身不依賴焦點，F10 在 hook 模式走 WM_SYSKEYDOWN 已處理。
+
+F1. **RegisterHotKey 失敗回報**（qm_win32）：`_sync` 原吞掉失敗。修：記錄 `registration_errors`＋`on_error(hid,vk,mod,err)` 回呼（含 GetLastError，1409=已被註冊）。
+F2. **同 F10 衝突預檢**（qm_win32＋qm_tools）：同一 listener 兩 id 同 (vk,mod) 第二個必失敗，原靜默。修：註冊當下記錄 1409 衝突並回呼，保留先註冊者。
+F3. **runner 註冊結果日誌**：原註冊成功/失敗皆無日誌。修：載入時輸出「全域熱鍵已註冊：啟動=F10、中止=F12…」、失敗經佇列輸出【熱鍵註冊失敗】含錯誤碼與處理方式、狀態列提示。
+F4. **收到熱鍵日誌**：`_handle_hotkey` 原直接執行無痕跡。修：先輸出「收到啟動/暫停/中止熱鍵」，證明監聽有觸發；未知 id 亦留日誌。
+F5. **已運行/暫停禁止重複提示**：`run()` 執行緒存活原靜默 return（正是「禁止重複=是＋已運行/暫停」情境）。修：分別輸出「已在運行中，禁止重複啟動，請先按中止熱鍵」「已暫停…請按暫停/繼續或中止」＋狀態列。
+F6. **暫停閒置提示**：`toggle_pause` 無運行腳本原靜默。修：日誌＋狀態「腳本已經停止執行」。
+F7. **Enable=0 提示**：runner 載入 Enable=0 腳本原無任何提示。修：運行輸出提示主視窗需勾選「有效」、小精靈仍可運行；不改 Enable 值、不改範例。
+F8. **KeyPress 送鍵時序日誌**：後端原無送鍵痕跡，無法分辨熱鍵未觸發 vs 遊戲收不到。修：`Backend.on_input_log`（節流 5 秒推定）記錄「已送出按鍵 vk=82 次數=1（按下保持約10ms）」，runner 接到運行輸出。未改送鍵時序本身（無原版證據，不自創延遲規則）。
+F9. **錄製保存無內容提示**：錄製後按保存若無內容原靜默關窗，使用者以為已保存腳本（Enable/保存狀態誤判來源）。修：提示「尚無錄製內容，未保存」不關窗；保存回呼例外給狀態不崩；閒置停止、啟動失敗清理一併修。
+
+## 驗證與限制
+- `test_list15c.py`：PASS 84 / FAIL 0（Xvfb 1600×1000，timeout 60 保護）；含預覽 Esc/重入/withdrawn、抓抓 64 鈕盤點、神盾六型清單、runner F10 日誌全路徑（假執行緒模擬已運行，未執行範例）。
+- 修前探測重跑：probe2/probe3 剩餘 EXC 皆為明確錯誤訊息（找不到檔案/路徑不合法等），非原始崩潰。
+- 截圖：`screenshot_list15c.png`、`screenshot_picker.png`、`screenshot_runner_f10.png`（runner 截圖可見 Enable=0 提示＋熱鍵註冊日誌）。
+- 未驗證：Windows 真機 RegisterHotKey 衝突實況、F10 選單鍵與編輯器聚焦互動（qm_editor 範圍）、遊戲實際收鍵、神盾啟用/DACL/看門狗副作用（依鐵律未做）、托盤/真檔案對話框。
+- 專案無殘留 qmacro.ini/shield_state.json/None.zip（已查）；其他檔案 diff 為並行工人，非本工人。
+
+### 清單15 workerD 逐項
+# 清單15 工人D 報告：文件/打包/範例稽核（Step16，版號不動）
+
+範圍：只改 README.md 開頭（Step16 更新段之前，原第1–78行）、build.bat、.gitignore；未改任何 .py、未改 QMScript、未在 README 尾新增清單15、未 commit/push。README 第79行起（Step16 更新段與全部附錄）未動，改前後該段 SHA-256 相同：`b5130cd1ecbc77c8a5ad6553bfcd6b6d6083977773f41b4b78f7e54e4df9ce79`。
+
+## 盤點證據（改前）
+
+- README 共 7507 行；標題掃描：開頭段（下載/功能/指令支援度/執行原始碼/打包 exe/測試/已知限制/開發方式/截圖/Step16 更新/Step15 更新）＋附錄（README.txt、支援度.md、語法支援度.md、INTERFACE/STEP2–8、反編譯修正清單至清單14，尾段清單14 合計300項）。
+- 專案根目錄：14 支 .py（主程式＋13 支 qm_*.py）、README.md 為唯一 .md/.txt 說明檔、build.bat、啟動按鍵精靈9.bat、app.ico、image/ 118 張、lib/ 11 支 .qml、QMScript/ 61 支 .Q、截圖/ 12 張。無 test_engine.py、無 支援度.md/語法支援度.md/反編譯修正清單*.md 獨立檔（皆已合併為 README 附錄）。
+- QMScript 分類：基本命令22、插件命令20、腳本技巧17、自動備份1、根目錄1，合計61；與附錄歷次「原版66範例」不同（66 為原版查證總數）。
+- lib 11 支＝原版10支（API/圖像/文件/測試/窗口/算法/系統/網游/網絡/鍵盤）＋既有 常用函數.qml（證據 README 附錄清單4 K1）；歷次「lib 10庫」指原版10支。
+- 截圖/ 12 張：audit16* 6 張（開頭引用，檔案皆存在）＋audit13* 6 張（開頭未引用）。與「只留執行檔＋README一個說明檔」鐵律的張力：截圖是圖片非說明文件，但仍是額外資料夾；本輪只在 README 揭露、不刪除，待維護者裁決。
+- build.bat 改前：純 ASCII、一行、`--noconsole --onefile --name QM9 --icon=app.ico --add-data image;image --add-data lib;lib`，不含 QMScript（符合鐵律）；缺陷見修正12–13。
+- 啟動按鍵精靈9.bat：已檢查（chcp 65001、cd /d %~dp0、pythonw→pyw 退路、找不到 Python 提示），無證據缺陷，未改。註：pythonw 無主控台，腳本啟動即崩潰時不會顯示錯誤，屬既有取捨，未擅改。
+- .gitignore 改前：__pycache__/、*.pyc、qmacro_py.ini、build/、dist/、*.spec、build.log；缺 Import.log（程式導入時產生，證據附錄清單4 K18、清單14a 斷言專案無 Import.log）與根目錄產物 QM9.exe/*.zip。
+
+## 實質修正 21 項（誠實計數，文件/打包類）
+
+1. **開頭過時宣稱**（原L3「全功能、腳本與原版通用」）：改為格式相容但不宣稱100%通用、降級見已知限制；標題加 Step16；補 image 118 張原版導出圖說明。
+2. **下載段 exe 與範例關係**（原L9–11）：補 exe 不含 QMScript、須把完整專案 zip 的 QMScript/ 放 exe 旁自動掃描、只下載 exe 無範例屬預期；exe 標明 Windows。
+3. **完整專案 zip 與說明檔**（原L11–12）：anjian9_step16.zip 無直連，改明說至 Release 頁面下載附件；補 README 為唯一說明檔、其餘文件已合併附錄、倉庫無同名獨立 .md。
+4. **新增「專案內容（Step16現況）」數量段**：14支.py、image118、lib11、QMScript61、截圖12，皆盤點實數。
+5. **66 vs 61 與 Enable**：明分原版查證66支 vs 隨附61支（分類逐項計數）、未含網頁/網絡遊戲分類、61支全部 Enable=0 預設未啟用（Enable=1 待決未拍板、維持全0）。
+6. **lib 10 vs 11 說法**：明寫 11＝原版10＋常用函數.qml，歷次「10庫」指原版10支。
+7. **指令支援度表插件列**（原L31「140+/部分/Web Html CDP」）：改回附錄 Step8 快照實數 185/140/23/22，並標明快照時點、Web 22方法其後 CDP 實作未回填、勿當 Step16 最新總數；內建27降級補明皆 H/S＋SetSimMode。
+8. **Q語法列**（原L33「462項查證/全部」）：改為 Step9 查證462項、發現21項全修、無證據不自創（證據附錄語法支援度段）。
+9. **支援度檔引用**（原L35 `支援度.md`、`語法支援度.md`）：改指本 README 附錄同名段落、倉庫無獨立檔；相似度推定一併標明。
+10. **執行原始碼段**（原L37–43）：補啟動 bat 用法、只用標準函式庫不需 pip、QMScript 位置、非 Windows 為 mock/降級不代表真機驗證。
+11. **打包段說明**（原L47）：補 build.bat 實際參數、image/lib 進 exe、QMScript/截圖/README 不進 exe、build/ 與 QM9.spec 中間檔、pip 需網路。
+12. **build.bat 切目錄**：加 `cd /d %~dp0 &`，從其他工作目錄/捷徑執行時相對路徑（app.ico、image、lib、*9.py）不再失效；仍純 ASCII 一行。
+13. **build.bat 失敗傳播與確定性**：pip 與打包改 `&&`（pip 失敗不再硬跑打包）、PyInstaller 子程序加 `check=True`（失敗顯示 traceback 而非假裝成功）、主程式 glob 改 sorted 取第一（結果確定）；仍一行、QM9.exe、icon app.ico、不含 QMScript。
+14. **測試段**（原L49–55 `python test_engine.py`、405項、66支往返）：改明測試檔不在倉庫、無法照舊指令執行；405 為清單6時數字、清單7–14 各有 test_list*.py（清單14 300項/按鈕526顆）；66支往返為原版查證結果、隨附61支；Linux/Xvfb/mock 結果不宣稱真機驗證。
+15. **已知限制補 OCR/GetProcessID**：無原版證據、簽名推定、OCR 中文辨識不了、WinRT 未實機驗證（證據附錄 README.txt 段）。
+16. **已知限制補 qmn/.Qe**：皆自有格式、原版打不開（原L60只提 qmn 且未明 .Qe）。
+17. **已知限制補第三方 DLL/COM**：不載入第三方插件 DLL、32位元 COM（如大漠類）支援不完整、CreateObject 未知 ProgID 相容性未保證。
+18. **已知限制補 Web CDP 條件**：需以 --remote-debugging-port 啟動 Chrome、ClearHistory 明確報錯、GetHwnd/GetDialogContent 降級。
+19. **開發方式段**（原L67 引用清單1–3 獨立檔、合計870+項）：改指附錄清單至清單14、倉庫無獨立檔；Step16 清單6–14 自報合計1495項（205+155+117+112+142+119+139+206+300，未去重非淨數）；並揭露下方「Step16更新」段只記清單6、清單7–14 在附錄（該段不在本工人可改範圍）。
+20. **截圖段**（原L69–77）：補截圖/共12張、本段引用 Step16 6張、另6張 Step13 未引用；揭露與「只留執行檔＋README」原則的張力、待裁決不刪除。引用6張檔案逐一驗證存在；主視窗圖在開頭與截圖段重複引用一次，保留作主圖。
+21. **.gitignore**：加 Import.log（程式產生檔）、/QM9.exe、/*.zip（根目錄 Release 產物，避免誤入倉庫；dist/ 原已忽略）。
+
+未改且已查：啟動按鍵精靈9.bat（無證據缺陷）；QMScript 61支（Enable 全0，無需改）；README Step16更新段之後全部內容（尾段雜湊不變）；功能段各項與附錄一致者保留原文。
+
+## zip 應含清單（供父代理打包核對，本輪未打包、未驗證線上 Release 實際內容）
+
+- 完整專案 anjian9_step16.zip 應含：14支.py、README.md、build.bat、啟動按鍵精靈9.bat、app.ico、image/118、lib/11、QMScript/61（Enable全0）、截圖/12（若維護者裁決保留）；不應含 __pycache__/、qmacro_py.ini、Import.log、build/、dist/、*.spec。
+- QM9_exe.zip：QM9.exe（內含 image/lib，不含 QMScript）；使用者需另備 QMScript/ 放 exe 旁——若 zip 內未附 QMScript，README 已明說需從完整專案 zip 取。線上 Release 附件實際內容本輪未下載驗證。
+
+## QMScript 61 支 Enable 逐支（全為 0，未修改任何一支）
+
+| # | 檔案 | Enable |
+|---|---|---|
+| 1 | `QMScript/基本命令/OnScriptExit子程序.Q` | 0 |
+| 2 | `QMScript/基本命令/下拉型用戶自定義變量.Q` | 0 |
+| 3 | `QMScript/基本命令/中文名變量演示.Q` | 0 |
+| 4 | `QMScript/基本命令/多種循環體演示.Q` | 0 |
+| 5 | `QMScript/基本命令/多線程暫停、繼續和停止演示.Q` | 0 |
+| 6 | `QMScript/基本命令/多線程測試(升級版).Q` | 0 |
+| 7 | `QMScript/基本命令/子程序和函數演示.Q` | 0 |
+| 8 | `QMScript/基本命令/子程序和函數調用演示.Q` | 0 |
+| 9 | `QMScript/基本命令/定義私有和全局變量演示.Q` | 0 |
+| 10 | `QMScript/基本命令/循環與條件演示.Q` | 0 |
+| 11 | `QMScript/基本命令/找色演示.Q` | 0 |
+| 12 | `QMScript/基本命令/插件演示.Q` | 0 |
+| 13 | `QMScript/基本命令/日誌信息記錄演示.Q` | 0 |
+| 14 | `QMScript/基本命令/用戶變量演示.Q` | 0 |
+| 15 | `QMScript/基本命令/界面設計演示.Q` | 0 |
+| 16 | `QMScript/基本命令/硬件或超級模擬鍵盤鼠標.Q` | 0 |
+| 17 | `QMScript/基本命令/調用API演示（測試）.Q` | 0 |
+| 18 | `QMScript/基本命令/退出腳本運行演示.Q` | 0 |
+| 19 | `QMScript/基本命令/選擇條件結構演示.Q` | 0 |
+| 20 | `QMScript/基本命令/重啟腳本運行演示.Q` | 0 |
+| 21 | `QMScript/基本命令/附件直接查找圖形.Q` | 0 |
+| 22 | `QMScript/基本命令/鼠標形狀比較功能.Q` | 0 |
+| 23 | `QMScript/我的腳本1.Q` | 0 |
+| 24 | `QMScript/插件命令/VB插件測試.Q` | 0 |
+| 25 | `QMScript/插件命令/信息提示Msg插件.Q` | 0 |
+| 26 | `QMScript/插件命令/內存進程Memory插件.Q` | 0 |
+| 27 | `QMScript/插件命令/加解密Encrypt插件.Q` | 0 |
+| 28 | `QMScript/插件命令/命令庫調用演示.Q` | 0 |
+| 29 | `QMScript/插件命令/圖像Pic插件.Q` | 0 |
+| 30 | `QMScript/插件命令/多媒體Media插件.Q` | 0 |
+| 31 | `QMScript/插件命令/引用其他目錄下的插件.Q` | 0 |
+| 32 | `QMScript/插件命令/後台Bkgnd插件.Q` | 0 |
+| 33 | `QMScript/插件命令/後台按鍵、後台喊話.Q` | 0 |
+| 34 | `QMScript/插件命令/控制台Console插件.Q` | 0 |
+| 35 | `QMScript/插件命令/文件File插件.Q` | 0 |
+| 36 | `QMScript/插件命令/獲取窗口信息.Q` | 0 |
+| 37 | `QMScript/插件命令/窗口Window插件.Q` | 0 |
+| 38 | `QMScript/插件命令/系統Sys插件.Q` | 0 |
+| 39 | `QMScript/插件命令/網絡Net插件.Q` | 0 |
+| 40 | `QMScript/插件命令/網頁Web插件.Q` | 0 |
+| 41 | `QMScript/插件命令/調用E語言插件演示.Q` | 0 |
+| 42 | `QMScript/插件命令/辦公文檔Office插件.Q` | 0 |
+| 43 | `QMScript/插件命令/顏色Color插件.Q` | 0 |
+| 44 | `QMScript/腳本技巧/QQ消息發送器.Q` | 0 |
+| 45 | `QMScript/腳本技巧/一鍵抓圖.Q` | 0 |
+| 46 | `QMScript/腳本技巧/一鍵獲取當前鼠標的坐標和顏色.Q` | 0 |
+| 47 | `QMScript/腳本技巧/一鍵獲得當前系統時間.Q` | 0 |
+| 48 | `QMScript/腳本技巧/全面測試.Q` | 0 |
+| 49 | `QMScript/腳本技巧/建立備忘錄到桌面上並定時提醒.Q` | 0 |
+| 50 | `QMScript/腳本技巧/按下熱鍵，訪問腳本倉庫，上千腳本任您下載.Q` | 0 |
+| 51 | `QMScript/腳本技巧/按順序輸出數字序列號.Q` | 0 |
+| 52 | `QMScript/腳本技巧/數組區域查找多色.Q` | 0 |
+| 53 | `QMScript/腳本技巧/查找當前鼠標所指點的顏色相同個數.Q` | 0 |
+| 54 | `QMScript/腳本技巧/自動刷網頁.Q` | 0 |
+| 55 | `QMScript/腳本技巧/自定義設置界面.Q` | 0 |
+| 56 | `QMScript/腳本技巧/論壇發腳本的格式自動編排.Q` | 0 |
+| 57 | `QMScript/腳本技巧/輸出一個隨機數字.Q` | 0 |
+| 58 | `QMScript/腳本技巧/選中腳本點右鍵，即可輸出加密腳本.Q` | 0 |
+| 59 | `QMScript/腳本技巧/鼠標熱鍵功能.Q` | 0 |
+| 60 | `QMScript/腳本技巧/鼠標鎖.Q` | 0 |
+| 61 | `QMScript/自動備份/自動備份功能說明.Q` | 0 |
+
+## 驗證
+
+- README 開頭圖片引用6處檔案皆存在；開頭已無「腳本與原版通用」「140+」「870+」舊宣稱。
+- README Step16更新段起尾段 SHA-256 改前後相同（見首段），附錄歷史數字未改寫。
+- build.bat：純 ASCII、一行、含 cd /d %~dp0、&&、check=True、--name QM9、--icon=app.ico、image/lib add-data、無 QMScript。
+- 數量複核：image118、lib11、QMScript61（22+20+17+1+1）、截圖12、.py14、Enable 全0（61/61）。
+- 未執行專案程式、未打包 exe、未驗證 Windows 真機與線上 Release 附件內容；不宣稱腳本100%通用或真機已驗證。
+
+### 清單15E 原版提示音逐項
+# 清單15E 原版開始/結束提示音反編譯還原報告
+
+版號不動 Step16。原版 exe/dll/ocx 全程只靜態分析、絕不執行（含 Wine 未用）；
+解壓與 PE 解析皆在 `/opt/hatch/bin/run-sandboxed` 沙盒內完成，產物在本目錄
+（專案外），原版二進位未放入專案/zip。
+
+## 結論（先講）
+
+原版提示音不是音檔、不是系統音效，而是 **KERNEL32!Beep(freq, 100ms)**，
+四種事件四個頻率，開關 `qmacro.ini [General] HotkeyBeep` **預設開（1）**：
+
+| 事件 | 原版呼叫 | 呼叫點 VA（主 exe，image base 0x400000） |
+|---|---|---|
+| 啟動腳本（種類0） | Beep(1000, 100) | 0x4BF428（push 0x64; push 0x3E8; call [0x7673F0]） |
+| 暫停/繼續（種類1） | Beep(300, 100) | 0x4BF519（push 0x64; push 0x12C） |
+| 停止腳本（種類2） | Beep(500, 100) | 0x4BF613（push 0x64; push 0x1F4） |
+| 全局中止 EndHotkey（種類3） | Beep(700, 100) | 0x4BF762（push 0x64; push 0x2BC） |
+
+已照此還原：Windows 用同一 `kernel32.Beep` API 同參數，不再用
+`root.bell()` 冒充；預設改為開；開始/暫停/繼續/停止/全部停止/自然結束
+與編輯器調試、小精靈路徑皆接上（原版無證據路徑逐項標「一致性追加」）。
+
+## 證據逐項
+
+### 來源與解壓
+- 原版檔 `~/workspace/user/files/____9_0_vap0.rar`，SHA-256
+  `276e6fab384a9267520ec5a452ba8bebab9c1af24937b0854a8343eceb5a0b7f`
+  （與交接一致），RAR v5。本機無 7z/bsdtar/unrar，改用系統
+  libarchive.so.13 自寫解壓工具 `tools/rar_extract.c`（只解壓、拒絕
+  絕對路徑/`..`/非一般檔案）在沙盒執行：202 entries、184 檔案，
+  清單 `rar_list.txt`，解壓至 `extracted/QuickMacroPortable/`。
+- **無任何 .wav/.mp3/.mid/.wma/.ogg 檔**（全清單查證）。
+- 主程式 `按鍵精靈9.exe` 9,698,856 B，SHA-256
+  `d898b2410912681643abebedd5f318badf119b67fc21d2662355652e72d0e894`。
+  區段 .text/.rdata/.data/.rsrc/.vmp0(VMProtect)/.reloc；提示音相關
+  程式碼在未虛擬化的 .text，可完整反組譯（capstone）。
+
+### (1) qmacro.ini HotkeyBeep 預設與區段
+- 原版樣本 `qmacro.ini`（863 B）**沒有 HotkeyBeep 鍵**，故預設由程式碼決定。
+- 字串 "HotkeyBeep" 在檔案偏移 0x436DD4（VA 0x836DD4），三處引用：
+  - 讀取 0x4965EB：`push 路徑(…\qmacro.ini); push 1; push "HotkeyBeep";
+    push "General"(0x8338BC); call [0x7672C4]=KERNEL32!GetPrivateProfileIntA`
+    → **[General] HotkeyBeep，缺鍵預設 1（開）**，結果存設定物件 +0x788。
+    相鄰同法讀 ProcessPriority 預設 2（0x4965A2）、HotkeyMode 預設 1
+    （0x495C9C），互相印證參數序。
+  - 寫回 0x49786E 與 0x4981B0：同區段/鍵名 WritePrivateProfileString 系
+    呼叫（設置對話框保存路徑）。
+- 先前 README/qm_help 寫「區段推定 General」→ 本輪證實為 General，
+  已更新 qm_help 證據文字。
+
+### (2) 資源 WAVE / 音檔
+- 沙盒靜態解析全部 55 個 PE（`tools/pe_scan.py` → `pe_scan.json`）：
+  主 exe 資源類型有 1/2/3/4/5/6/12/14/16/23/24/240/241/GIF/JPG/EXTERNAL，
+  **無 RT_WAVE(10)、無 RT_RCDATA 音效**；全包無音檔。提示音不來自資源。
+
+### (3) 匯入表與呼叫點
+- 主 exe 匯入：KERNEL32!Beep IAT 0x7673F0、USER32!MessageBeep
+  0x768DA0、WINMM!PlaySoundA 0x768EEC。
+- Beep IAT 在 .text 共 7 處呼叫（`xref.txt`）：
+  - 4 處為提示音（上表，皆受 HotkeyBeep 旗標閘門）。
+  - 3 處 Beep(700,150)（0x4FF76F、0x50210D、0x503F38）是**腳本
+    `Beep` 命令實作**（switch 參數 case0 蜂鳴、case1 MessageBox，
+    無旗標檢查），與提示音無關，未更動既有腳本 Beep 行為。
+- PlaySoundA 用於 UI 皮膚音（0x6A3098 等 flags 0x40005=
+  SND_RESOURCE|SND_ASYNC）與 MFC MenuPopup 別名（0x616881，
+  字串 "MenuPopup" 0x83E678，flags 0x12002）；MessageBeep 36 處皆
+  `push -1/0x40` 的一般 UI 提示。皆非腳本啟停提示音。
+- 熱鍵分派函數 0x4BF360：遍歷腳本清單，以虛擬函數 [vtable+0xC]
+  比對 (熱鍵, 種類0/1/2)，命中後先依旗標 Beep，再寫
+  `CoreLib\Log\HotkeyMatched` 日誌（種類值 0/1/2/3）並執行對應動作
+  （vtable +0x10/+0x14(-1)/+0x18）；最後比對全局 EndHotkey，
+  命中呼叫全部停止 0x4C0500(0) 並 Beep(700,100)。
+  唯一呼叫端 0x4668C9，呼叫前 0x4668B8 讀設定物件 +0x788
+  （即 HotkeyBeep）傳入作閘門，非零才發音。
+- 種類→事件對映：腳本熱鍵欄位解析序 BeginHotkey(+0x20, 預設
+  0x79=F10, 0x4B39A6)/PauseHotkey(+0x24)/StopHotkey(+0x28, 預設
+  0x7B=F12, 0x4B3A26)，與 DIALOG 238「啟動、暫停、停止腳本時發音
+  提示」及分派種類序 0/1/2 一致 → 1000=啟動、300=暫停、500=停止。
+  此對映為強推定（未逐一追虛擬函數實作），頻率與種類本身為直接證據。
+- 其他程式：picker.exe（抓抓）匯入 Beep/PlaySoundA、wqm.exe（小精靈）
+  匯入 MessageBeep/PlaySoundW、plugin/Media.dll 匯入 Beep/waveOut/
+  mciSendString（Media.Beep/Play 插件）；**皆無 HotkeyBeep 字串**，
+  編輯器調試/小精靈原版發音無證據。
+
+### (4) 觸發時機（原版證據 vs 本次實作）
+| 時機 | 原版證據 | 本次實作 |
+|---|---|---|
+| 啟動熱鍵命中 | Beep(1000,100)，每支命中腳本各一聲 | 主視窗 run_script 發 begin（熱鍵/按鈕皆然；按鈕為一致性追加） |
+| 暫停熱鍵命中 | Beep(300,100)（切換式單一呼叫點） | 暫停與繼續皆發 pause（繼續同音為推定） |
+| 停止熱鍵命中 | Beep(500,100) | stop_script 發 stop |
+| 全局中止 F12 | Beep(700,100) 一聲，無運行腳本也發 | stop_all 發 end_all 一聲（逐支不重複）；熱鍵觸發無腳本也發，選單觸發有腳本才發 |
+| 按鈕啟動/暫停/停止 | 無 Beep 呼叫點（推定不發音） | 一致性追加：同熱鍵音（使用者要求開始/結束有提示音） |
+| 自然結束/錯誤結束 | 無 Beep 呼叫點（不發音） | 一致性追加：補 stop 音一次；已按停止者不重複 |
+| 循環每輪 | 無 | 不發音（只在整體結束時） |
+| 編輯器調試 | 無 HotkeyBeep 證據 | 一致性追加：調試開始 begin、停止/自然結束 stop、斷點繼續 pause |
+| 小精靈 runner | wqm.exe 無 HotkeyBeep 證據 | 一致性追加：開始 begin、暫停/繼續 pause、停止/自然結束 stop |
+| 關閉程式/編輯器/小精靈 | — | 不發音（_beep=False 守衛） |
+
+## 實作（修改檔案）
+- `qm_win32.py`：新增 `HOTKEY_BEEP_TONES` 頻率表（含證據註解）、
+  `hotkey_beep(kind, enabled)`（Windows 同 API 同參數；Linux 只記錄
+  `HOTKEY_BEEP_CALLS` 供 mock 驗證，無聲降級不冒充）、
+  `read_hotkey_beep(base_dir)`（qmacro.ini [General] HotkeyBeep 優先、
+  缺鍵預設開；無 qmacro.ini 退 qmacro_py.ini sound_tip）。
+- `按鍵精靈9.py`：sound_tip 預設 0→1；`_sound_tip(kind)` 改呼叫
+  hotkey_beep（移除 root.bell）；run/toggle_pause（雙向）/stop/
+  stop_all（700 一聲、熱鍵空發）/自然與錯誤結束接線；
+  設定「預設值」按鈕改勾選發音提示。
+- `qm_editor.py` / `qm_runner.py`：同上一致性追加接線，開關讀
+  qmacro.ini；關閉路徑不發音。
+- `qm_help.py`：HotkeyBeep 證據文字更新（區段證實、預設 1）。
+- 無音檔需求 → 未新增 sound/、未改 build.bat（無 add-data 需要）。
+  未改 README、未 commit/push、未改範例 Enable、未啟用神盾/註冊/開機啟動。
+
+與原版相同程度：熱鍵路徑的頻率/時長/API/開關/預設與原版相同；
+按鈕、自然結束、編輯器、小精靈為明標的一致性追加（原版不發音或無證據）。
+既有使用者若 qmacro_py.ini 已存 sound_tip=0 會維持關閉（尊重既有設定），
+在設置勾選或按「預設值」即恢復；qmacro.ini 有 HotkeyBeep 時以其為準。
+
+## 修正計數（誠實，驗證不算）
+實質修正/新增 12 項：
+1. sound_tip 預設改開（原版預設 1）。
+2. 設定「預設值」按鈕改勾選發音提示。
+3. 提示音改真 Beep API，移除 root.bell 冒充。
+4. 四事件頻率分化 1000/300/500/700Hz×100ms（原同聲）。
+5. 繼續運行補暫停音（原只暫停時響）。
+6. 全部停止改單聲 700Hz（原逐支同聲），熱鍵空按也響。
+7. 自然/錯誤結束補停止音且不與手動停止重複（一致性追加）。
+8. 編輯器調試開始/停止/自然結束/斷點繼續接線（一致性追加）。
+9. 小精靈開始/暫停/繼續/停止/自然結束接線（一致性追加）。
+10. read_hotkey_beep 開關讀取（編輯器/小精靈共用原版鍵與預設）。
+11. 關閉程式/編輯器/小精靈/保存退出不發音守衛。
+12. qm_help HotkeyBeep 區段/預設證據更新（原標推定）。
+
+## 測試結果
+- `tools/test_sound_tip.py`：24 項 mock 檢查全 PASS（頻率表精確值、
+  關閉/未知種類不呼叫、ini 六情境預設與覆蓋、qm_help 對映、
+  主程式預設與三路徑接線、無 root.bell 呼叫）。
+- `tools/gui_check.py`（Xvfb，CONFIG_PATH 指暫存目錄不污染專案）：
+  主視窗啟動 settings sound_tip=1；_sound_tip 四種呼叫參數
+  [(begin,1000,100),(pause,300,100),(stop,500,100),(end_all,700,100)]；
+  關閉時不呼叫；設定畫面截圖見下，勾選框預設勾選。
+- py_compile：qm_win32/qm_help/qm_editor/qm_runner/按鍵精靈9 全過。
+- 截圖：`settings_sound_tip.png`（設定-常規，「啟動、暫停、停止腳本
+  時發音提示」預設勾選）。
+
+## 未證實事項
+- 種類0/1/2→啟動/暫停/停止對映為強推定（欄位序+DIALOG 文字序+
+  日誌種類序），未逐一反組譯虛擬函數實作確認；繼續與暫停同音亦推定。
+- Windows 真機聽感未驗證（Linux/Xvfb 僅 mock 參數）；Beep 在現代
+  Windows 經音效卡發聲，與原版同 API 故行為一致，音量受系統設定影響。
+- .vmp0 虛擬化區段未分析；.text 內 Beep IAT 呼叫點已全列舉，
+  理論上虛擬化碼另以 GetProcAddress 取 Beep 的可能性無法完全排除，
+  但 HotkeyBeep 讀取/閘門/四呼叫點證據鏈完整。
+- 多支腳本共用啟動熱鍵時原版逐支發音；本實作逐支 run_script 發音，
+  行為相近（間隔時序未驗）。
+- 按鈕/自然結束/編輯器/小精靈發音為一致性追加，非原版行為，已明標。
+
+### 清單15 驗證彙總
+- py_compile 全部 .py 通過；工人A test 62 PASS/0 FAIL、61 範例語法+.Q 往返 61/61；工人B Xvfb regression 24/24；工人C Xvfb test 84 PASS/0 FAIL（含設計器預覽 Esc/重入、抓抓 64 鈕、神盾六型清單未啟用）；工人E mock 24 項全 PASS。
+- 全介面截圖（專案外 evidence）：主視窗/F10 提示/編輯器/設計器/附件/F10 情境編輯器/抓抓/錄製/小精靈/神盾選單/設定（提示音預設勾選）。
+- QMScript 61 支 Enable 全 0；build.bat 純 ASCII 一行、QM9.exe、icon app.ico、不含 QMScript；image 118、lib 11。
+- 未驗證/降級：Windows 真機（全域/滑鼠熱鍵、鍵鼠模擬、後台點擊截圖、錄製 hook、托盤、開機啟動、DPI、DACL/看門狗、PyInstaller、F10 選單鍵、行高、提示音聽感、遊戲收鍵）；神盾用戶態 vs 原版內核 hknm_tmp.sys；H/S 非真硬體；找圖找色公式推定；qmn/Media.OCR/Sys.GetProcessID 無原版證據；設計器 QUI JSON 與 OCX 不互通；.Qe 自有格式；線上服務本機降級；Excel 降級 CSV；SendSMS 失效。不宣稱腳本 100% 通用。
+- 待決未拍板：範例 Enable=1 與否、捲軸拇指 3px vs 12px、設計器切界面頁縮放、截圖/ 12 張保留與否。

@@ -96,10 +96,30 @@ except Exception:  # pragma: no cover
     STRING_MESSAGES = {}
 
 
+def _live_parent(parent):
+    """清單15C：parent 為 None/已銷毀回 None，避免 Toplevel/transient
+    對死視窗 TclError 使入口按鈕像沒反應（抓抓/錄製/小精靈/神盾）。"""
+    try:
+        return parent if parent is not None and parent.winfo_exists() else None
+    except Exception:
+        return None
+
+
+def _safe_int(value, fallback=0):
+    if isinstance(value, bool):
+        return fallback
+    try:
+        return int(float(str(value).strip())) if isinstance(value, str) \
+            else int(value)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
 def center_window(win, parent=None):
     win.update_idletasks()
     w, h = win.winfo_width(), win.winfo_height()
-    if parent is not None and parent.winfo_exists():
+    parent = _live_parent(parent)
+    if parent is not None:
         x = parent.winfo_rootx() + max(0, (parent.winfo_width() - w) // 2)
         y = parent.winfo_rooty() + max(0, (parent.winfo_height() - h) // 2)
     else:
@@ -117,8 +137,14 @@ def bind_wheel_scroll(widget, canvas, recursive=True):
         elif getattr(event, "num", None) == 5:
             units = 3
         else:
-            units = -3 if event.delta > 0 else 3
-        canvas.yview_scroll(units, "units")
+            delta = getattr(event, "delta", 0) or 0
+            if not delta:
+                return None  # delta=0 原誤捲向下 3 格
+            units = -3 if delta > 0 else 3
+        try:
+            canvas.yview_scroll(units, "units")
+        except Exception:
+            return None
         return "break"
     stack = [widget]
     while stack:
@@ -130,14 +156,18 @@ def bind_wheel_scroll(widget, canvas, recursive=True):
 
 
 def show_text_dialog(parent, title, text, width=64, height=22):
+    parent = _live_parent(parent)
+    width = max(20, min(200, _safe_int(width, 64)))
+    height = max(5, min(100, _safe_int(height, 22)))
     win = tk.Toplevel(parent)
-    win.title(title)
+    win.title(str(title or ""))
     win.configure(bg=COLOR_BG)
-    win.transient(parent)
+    if parent is not None:
+        win.transient(parent)
     _set_win_icon(win)
     txt = tk.Text(win, width=width, height=height, font=FONT, wrap="word",
                   bg="white", relief="sunken", borderwidth=1)
-    txt.insert("1.0", text)
+    txt.insert("1.0", "" if text is None else str(text))
     txt.configure(state="disabled")
     _txt_scroll = ttk.Scrollbar(win, orient="vertical", command=txt.yview)
     txt.configure(yscrollcommand=_txt_scroll.set)
@@ -248,6 +278,10 @@ def hotkey_display(vk, mod=0):
     return "+".join(parts)
 
 def parse_uservars_safe(code):
+    if isinstance(code, (bytes, bytearray)):
+        code = bytes(code).decode("utf-8", "replace")
+    elif code is not None and not isinstance(code, str):
+        code = str(code)
     if _parse_uservars is not None:
         try:
             return _parse_uservars(code) or []
@@ -298,13 +332,15 @@ def convert_uservar_value(value, default):
     if isinstance(default, int):
         try:
             return int(float(value))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
     if isinstance(default, float):
         try:
-            return float(value)
-        except (TypeError, ValueError):
+            result = float(value)
+        except (TypeError, ValueError, OverflowError):
             return default
+        return result if result == result and abs(result) != float("inf") \
+            else default
     return value
 
 
@@ -351,7 +387,18 @@ class UiBridge:
         self._poll()
 
     def close(self):
+        # 清單15C：原 close 只設旗標，等待中的引擎執行緒
+        # event.wait() 永遠不醒（關閉後殘留/掛住）；現排空佇列喚醒。
         self._alive = False
+        try:
+            while True:
+                kind, _payload, event, box = self._queue.get_nowait()
+                box.setdefault("value", 1 if kind == "msgbox" else
+                               "" if kind == "inputbox" else None)
+                if event is not None:
+                    event.set()
+        except queue.Empty:
+            pass
 
     def _poll(self):
         if not self._alive:
@@ -396,18 +443,20 @@ class UiBridge:
                 # 舊版主執行緒 call_in_main 直接回 default 不執行
                 return payload()
             return default
+        if not self._alive:
+            return default  # 已關閉原仍排入佇列永遠等待
         event = threading.Event()
         box = {}
         self._queue.put((kind, payload, event, box))
-        event.wait()
+        # 輪詢等待：close() 後即使佇列競態漏喚醒也能離開
+        while not event.wait(0.1):
+            if not self._alive:
+                return box.get("value", default)
         return box.get("value", default)
 
     # 供 QMEngine 注入的 callback
     def msgbox(self, text, title="", buttons=0):
-        try:
-            buttons = int(buttons)
-        except (TypeError, ValueError):
-            buttons = 0
+        buttons = _safe_int(buttons, 0)
         return self._request("msgbox", (str(text), str(title or "按鍵精靈"), buttons & 7), 1)
 
     def inputbox(self, prompt, title="", default=""):
@@ -417,12 +466,16 @@ class UiBridge:
     def trace(self, text):
         if threading.get_ident() == self._main_thread:
             if self.trace_cb:
-                self.trace_cb(str(text))
-        else:
+                try:
+                    self.trace_cb(str(text))
+                except Exception:
+                    pass
+        elif self._alive:
             self._queue.put(("trace", str(text), None, {}))
 
     def show_tip(self, text):
-        self._queue.put(("tip", str(text), None, {}))
+        if self._alive:
+            self._queue.put(("tip", str(text), None, {}))
 
     def call_in_main(self, func):
         return self._request("call", func, None)
@@ -454,7 +507,10 @@ class UiBridge:
         win.bind("<Escape>", lambda _e: win.destroy())
         win.protocol("WM_DELETE_WINDOW", win.destroy)
         center_window(win, self.root)
-        win.grab_set()
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
         win.wait_window()
         return result["value"]
 
@@ -483,7 +539,10 @@ class UiBridge:
         win.bind("<Return>", lambda e: ok())
         win.bind("<Escape>", lambda e: win.destroy())
         center_window(win, self.root)
-        win.grab_set()
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
         win.wait_window()
         return result["value"]
 
@@ -531,8 +590,8 @@ class HotkeyCapture(ttk.Frame):
 
     def __init__(self, parent, vk=0, mod=0, width=14, on_change=None):
         super().__init__(parent)
-        self._vk = int(vk or 0)
-        self._mod = int(mod or 0)
+        self._vk = _safe_int(vk, 0)
+        self._mod = _safe_int(mod, 0) & 7
         self.on_change = on_change
         self._capturing = False
         self.button = ttk.Button(self, width=width, command=self._start_capture)
@@ -588,7 +647,7 @@ class HotkeyCapture(ttk.Frame):
         return self._vk, self._mod
 
     def set(self, vk, mod=0):
-        self._vk, self._mod = int(vk or 0), int(mod or 0)
+        self._vk, self._mod = _safe_int(vk, 0), _safe_int(mod, 0) & 7
         self._refresh()
 
     def clear(self):
@@ -703,12 +762,13 @@ class HotkeyModeListener:
     非 Windows 為 no-op（register 仍記錄，方便測試檢查）。
     """
 
-    def __init__(self, callback, mode=1):
+    def __init__(self, callback, mode=1, on_error=None):
         self.callback = callback
-        try:
-            mode = int(mode)
-        except (TypeError, ValueError):
-            mode = 1
+        # 清單15C F10回報：RegisterHotKey 衝突錯誤轉交 UI 日誌
+        self.on_error = on_error
+        self.registration_errors = {}
+        self.last_error = ""
+        mode = _safe_int(mode, 1)
         self.mode = mode if 0 <= mode <= 4 else 1
         # 實際生效方式：2/4 降級為 1（增強），degraded 供 UI 明說
         self.effective_mode = self.mode if self.mode in (0, 1, 3) else 1
@@ -722,9 +782,13 @@ class HotkeyModeListener:
 
     def register(self, hotkey_id, vk, mod=0):
         # 清單9：非法 id/vk 不崩潰、同 id 非法值移除舊註冊、mod 遮罩
+        if isinstance(hotkey_id, bool) or (
+                isinstance(hotkey_id, float)
+                and not hotkey_id.is_integer()):
+            return
         try:
             hotkey_id = int(hotkey_id)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         vk, mod = _norm_hotkey(vk, mod)
         if not vk:
@@ -732,7 +796,21 @@ class HotkeyModeListener:
             if self._inner is not None:
                 self._inner.register(hotkey_id, 0, 0)
             return
+        # 同 listener 同 (vk,mod) 兩 id：第二個 RegisterHotKey 必失敗，
+        # 先記錄衝突（F10 多支同鍵時 UI 才能回報而非靜默沒反應）
+        for _hid, _spec in list(self._registered.items()):
+            if _hid != hotkey_id and _spec == (vk, mod) \
+                    and not is_mouse_hotkey(vk):
+                self.registration_errors[hotkey_id] = (vk, mod, 1409)
+                self.last_error = "熱鍵 %s 已被其他動作註冊" % hotkey_display(vk, mod)
+                if self.on_error is not None:
+                    try:
+                        self.on_error(hotkey_id, vk, mod, 1409)
+                    except Exception:
+                        pass
+                return
         self._registered[hotkey_id] = (vk, mod)
+        self.registration_errors.pop(hotkey_id, None)
         # 滑鼠熱鍵（MENU 209，32769~32779）RegisterHotKey 不支援，
         # 改由輪詢/滑鼠 hook 處理，不送進增強模式內層。
         if self._inner is not None and not is_mouse_hotkey(vk):
@@ -740,6 +818,7 @@ class HotkeyModeListener:
 
     def unregister_all(self):
         self._registered.clear()
+        self.registration_errors.clear()
         if self._inner is not None:
             self._inner.unregister_all()
 
@@ -751,8 +830,24 @@ class HotkeyModeListener:
             return
         if self.effective_mode == 1:
             if _RegisterHotkeyListener is None:
+                self.last_error = "RegisterHotKey 後端未載入，全域熱鍵不可用"
+                self._running = False
                 return
-            self._inner = _RegisterHotkeyListener(self.callback)
+            def _fwd_error(hid, vk, mod, err):
+                self.registration_errors[hid] = (vk, mod, err)
+                self.last_error = (
+                    "熱鍵 %s 註冊失敗（錯誤碼 %s，可能已被其他腳本/"
+                    "程式佔用）" % (hotkey_display(vk, mod), err))
+                if self.on_error is not None:
+                    try:
+                        self.on_error(hid, vk, mod, err)
+                    except Exception:
+                        pass
+            try:
+                self._inner = _RegisterHotkeyListener(
+                    self.callback, on_error=_fwd_error)
+            except TypeError:
+                self._inner = _RegisterHotkeyListener(self.callback)
             for hid, (vk, mod) in list(self._registered.items()):
                 if not is_mouse_hotkey(vk):
                     self._inner.register(hid, vk, mod)
@@ -1022,10 +1117,12 @@ class UserVarPanel(ttk.Frame):
 
 class UserVarDialog(tk.Toplevel):
     def __init__(self, parent, uservars, values=None, title="自定義界面"):  # DIALOG 266
+        parent = _live_parent(parent)
         super().__init__(parent)
-        self.title(title)
+        self.title(str(title or "自定義界面"))
         self.configure(bg=COLOR_BG)
-        self.transient(parent)
+        if parent is not None:
+            self.transient(parent)
         _set_win_icon(self)
         self.result = None
         # DIALOG 266 id=1332 自定義界面區域群組標題原文
@@ -1080,7 +1177,10 @@ class UserVarDialog(tk.Toplevel):
             _dialog_keys(self, [save_btn, reset_btn, exit_btn],
                          focus=save_btn, on_escape=self.destroy,
                          on_return=self._ok)
-        self.grab_set()
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass
 
     def _ok(self):
         self.result = self.panel.get_values()
@@ -1088,20 +1188,26 @@ class UserVarDialog(tk.Toplevel):
 
 
 def ask_uservars(parent, uservars, values=None, title="自定義界面"):
+    parent = _live_parent(parent)
     dlg = UserVarDialog(parent, uservars, values, title)
-    parent.wait_window(dlg)
+    dlg.wait_window(dlg)
     return dlg.result
 
 
 # ---------------------------------------------------------------- 抓點抓色（抓抓）
 def _bgr_to_rgb(bgr):
-    bgr = str(bgr or "000000").strip().upper().zfill(6)[-6:]
-    return int(bgr[4:6], 16), int(bgr[2:4], 16), int(bgr[0:2], 16)
+    # 清單15C：非法/短顏色原 ValueError 或錯位解析（"FF" 變紅）；
+    # 只接受 6 位十六進位（可帶 #），其餘退黑
+    text = str(bgr or "").strip().lstrip("#").upper()
+    if len(text) != 6 or any(c not in "0123456789ABCDEF" for c in text):
+        return (0, 0, 0)
+    return int(text[4:6], 16), int(text[2:4], 16), int(text[0:2], 16)
 
 
 def _rgb_to_bgr(r, g, b):
-    return "%02X%02X%02X" % (max(0, min(255, int(b))), max(0, min(255, int(g))),
-                             max(0, min(255, int(r))))
+    return "%02X%02X%02X" % (max(0, min(255, _safe_int(b))),
+                             max(0, min(255, _safe_int(g))),
+                             max(0, min(255, _safe_int(r))))
 
 
 def _parse_bmp_simple(data):
@@ -1126,7 +1232,11 @@ def _parse_bmp_simple(data):
         for i in range(colors):
             j = base + i * 4
             palette.append(data[j:j + 3])  # B,G,R
+    if width * height > 64 * 1024 * 1024:
+        raise ValueError("BMP 圖片過大")
     row_bytes = ((width * bpp + 31) // 32) * 4
+    if offset + row_bytes * height > len(data):
+        raise ValueError("BMP 資料截斷")  # 原 IndexError 洩漏
     out = bytearray(width * height * 3)
     for row in range(height):
         src_row = row if top_down else height - 1 - row
@@ -1156,7 +1266,9 @@ class PickerWindow(tk.Toplevel):
     """
 
     def __init__(self, parent, backend, on_insert=None, on_point=None):
+        parent = _live_parent(parent)
         super().__init__(parent)
+        self._orig_main_topmost = None  # 清單15C：關閉還原原置頂狀態
         self.title("按鍵抓抓輔助工具2.41.11036")
         # 原版截圖：藍色外框、左淺藍欄、右白色內容
         self.configure(bg="#4a90c2")
@@ -1467,7 +1579,10 @@ class PickerWindow(tk.Toplevel):
         # topmost，關閉後舊版不還原，主視窗被永久置頂/取消置頂）
         try:
             if self.master is not None:
-                self.master.attributes("-topmost", False)
+                # 原無條件設 False：主窗原本置頂也會被取消
+                self.master.attributes(
+                    "-topmost",
+                    bool(getattr(self, "_orig_main_topmost", False)))
         except tk.TclError:
             pass
         for _win in (getattr(self, "_mag_win", None),
@@ -1861,6 +1976,12 @@ class PickerWindow(tk.Toplevel):
         try:
             parent = self.master
             if parent is not None:
+                if getattr(self, "_orig_main_topmost", None) is None:
+                    try:
+                        self._orig_main_topmost = bool(
+                            parent.attributes("-topmost"))
+                    except tk.TclError:
+                        self._orig_main_topmost = False
                 parent.attributes(
                     "-topmost",
                     bool(self.picker_settings.get("picker_main_topmost")))
@@ -4680,6 +4801,7 @@ class RecorderWindow(tk.Toplevel):
     """錄製滑鼠/鍵盤操作，產生按鍵精靈腳本文字。"""
 
     def __init__(self, parent, backend=None, on_done=None):
+        parent = _live_parent(parent)
         super().__init__(parent)
         self.title("錄製鍵盤滑鼠動作")  # DIALOG 167
         self.configure(bg=COLOR_BG)
@@ -4811,6 +4933,14 @@ class RecorderWindow(tk.Toplevel):
             if getattr(self.recorder, "error", None):
                 raise RuntimeError(self.recorder.error)
         except Exception as exc:
+            # 清單15C：啟動失敗原留下 recorder 物件與錄製中假象
+            try:
+                if self.recorder is not None:
+                    self.recorder.stop()
+            except Exception:
+                pass
+            self.recorder = None
+            self.recording = False
             messagebox.showerror("錄製鍵盤滑鼠動作",
                                  "啟動錄製失敗：%s" % exc, parent=self)
             return
@@ -4823,6 +4953,11 @@ class RecorderWindow(tk.Toplevel):
         self._set_toolbar_text("藍色按鈕停止錄製")
 
     def _stop(self):
+        if not self.recording and self.recorder is None \
+                and not self._events:
+            self.status.configure(
+                text="尚未開始錄製，請點擊紅色按鈕開始錄製。")
+            return  # 閒置停止原覆寫文字區/狀態像已錄製 0 個動作
         if self.recorder is not None:
             try:
                 self.recorder.stop()
@@ -4856,14 +4991,24 @@ class RecorderWindow(tk.Toplevel):
         if self.recording:
             self._stop()
         code = self.text.get("1.0", "end").strip()
-        if code and self.on_done is not None \
-                and not getattr(self, "_inserted", False):
-            self.on_done(code + "\n")
-            self._inserted = True
-        elif code and self.on_done is None:
-            # 無編輯器回呼時保存到剪下板（picker STRING 62132 用語）
-            self.clipboard_clear()
-            self.clipboard_append(code)
+        if not code:
+            # 清單15C F10回報：無錄製內容按保存原靜默關窗，
+            # 使用者以為已保存腳本；現提示且不關窗（X 仍可關閉）
+            self.status.configure(
+                text="尚無錄製內容，未保存。請先錄製，或按右上角關閉。")
+            return
+        try:
+            if self.on_done is not None \
+                    and not getattr(self, "_inserted", False):
+                self.on_done(code + "\n")
+                self._inserted = True
+            elif self.on_done is None:
+                # 無編輯器回呼時保存到剪下板（picker STRING 62132 用語）
+                self.clipboard_clear()
+                self.clipboard_append(code)
+        except Exception as exc:
+            self.status.configure(text="保存錄製腳本失敗：%s" % exc)
+            return
         self.destroy()
 
     def _close(self):
@@ -4941,7 +5086,9 @@ class RecorderWindow(tk.Toplevel):
     def _on_event(self, event):
         # hook 執行緒呼叫：只收集事件，停止時在主執行緒轉換
         import time
-        event = dict(event or {})
+        if not isinstance(event, dict):
+            return  # 異常事件原 dict(event) 在 hook 執行緒崩潰
+        event = dict(event)
         event.setdefault("time", time.time())
         self._events.append(event)
 
@@ -4971,9 +5118,14 @@ class RecorderWindow(tk.Toplevel):
             pending_move = None
 
         for ev in self._events:
+            if not isinstance(ev, dict):
+                continue  # 清單15C：異常事件原 ev.get 崩潰整段轉換
             kind = ev.get("type")
             t = ev.get("time")
-            x, y = int(ev.get("x", 0)), int(ev.get("y", 0))
+            if not isinstance(t, (int, float)) or isinstance(t, bool) \
+                    or t != t or abs(t) == float("inf"):
+                t = None
+            x, y = _safe_int(ev.get("x", 0)), _safe_int(ev.get("y", 0))
             button = str(ev.get("button", "left")).lower()
             if kind == "mouse_move":
                 pending_move = (x, y)
@@ -5036,23 +5188,19 @@ class RecorderWindow(tk.Toplevel):
             elif kind in ("wheel", "hwheel") and self.opt_mouse.get():
                 flush_move()
                 emit_delay(t)
-                amount = ev.get("delta", ev.get("amount", 1))
-                try:
-                    amount = int(amount)
-                except (TypeError, ValueError):
-                    amount = 1
+                amount = _safe_int(ev.get("delta", ev.get("amount", 1)), 1)
                 if kind == "hwheel":
                     lines.append("// 水平滾輪 %d 格" % amount)
                 elif amount:
                     lines.append("MouseWheel %d" % amount)  # 保留格數（舊版壓成 ±1）
             elif kind == "key_down" and self.opt_key.get():
-                vk = int(ev.get("vk", ev.get("key", 0)) or 0)
+                vk = _safe_int(ev.get("vk", ev.get("key", 0)), 0)
                 if vk == 145:
                     continue  # ScrollLock 為錄製開關本身，不錄入腳本
                 if vk and vk not in key_down:
                     key_down[vk] = t
             elif kind == "key_up" and self.opt_key.get():
-                vk = int(ev.get("vk", ev.get("key", 0)) or 0)
+                vk = _safe_int(ev.get("vk", ev.get("key", 0)), 0)
                 if vk == 145:
                     continue
                 if vk:
@@ -5139,6 +5287,8 @@ def export_qmn(script, out_path, name=None, attachments=None,
     }
     items = {}
     if attachments:
+        if isinstance(attachments, (str, bytes)):
+            raise ValueError("附件須為 {檔名: 內容/路徑} 或路徑清單")
         pairs = attachments.items() if isinstance(attachments, dict) \
             else [(os.path.basename(str(a)), a) for a in attachments]
         for fname, payload in pairs:
@@ -5152,12 +5302,20 @@ def export_qmn(script, out_path, name=None, attachments=None,
                 while "%s_%d%s" % (_stem, _n, _ext) in items:
                     _n += 1
                 safe = "%s_%d%s" % (_stem, _n, _ext)
+            if os.path.splitext(safe)[1].lower() in (
+                    ".exe", ".com", ".bat", ".cmd", ".scr", ".msi"):
+                # STRING 61984 可執行附件不可作腳本附件（副檔名推定）
+                raise ValueError("不能把可執行程式作為腳本附件：%s" % safe)
             if isinstance(payload, (bytes, bytearray)):
                 items[safe] = bytes(payload)
+            elif not os.path.isfile(str(payload)):
+                raise FileNotFoundError("找不到附件檔案：%s" % payload)
             else:
                 with open(str(payload), "rb") as fh:
                     items[safe] = fh.read()
     manifest["attachments"] = sorted(items)
+    if not out_path or os.path.isdir(str(out_path)):
+        raise ValueError("qmn 輸出路徑不合法：%s" % out_path)
     parent = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(parent, exist_ok=True)
     with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -5200,26 +5358,40 @@ def import_qmn(qmn_path, dest_dir):
                 "qmn 格式標記不符（%s），不是本復刻版封裝，"
                 "與原版簡單遊 qmn 不互通" % manifest.get("format")
                 if isinstance(manifest, dict) else "qmn manifest 格式錯誤")
-        script_name = os.path.basename(str(manifest.get("script")
-                                           or "腳本.Q"))
-        if script_name not in names:
-            raise ValueError("qmn 封裝缺少腳本檔 %s" % script_name)
+        # 清單15C：zip bomb 檢查原在寫出腳本後才做，拒絕時已留檔
+        if sum(zf.getinfo(n).file_size for n in names) > 200 * 1024 * 1024:
+            raise ValueError("qmn 封裝解壓後過大（>200MB），拒絕匯入")
+        script_entry = str(manifest.get("script") or "腳本.Q")
+        if script_entry not in names:
+            # 相容 manifest 寫子路徑/只寫檔名兩種形式
+            _base = os.path.basename(script_entry)
+            _match = [n for n in names if os.path.basename(n) == _base]
+            if not _match:
+                raise ValueError("qmn 封裝缺少腳本檔 %s" % script_entry)
+            script_entry = _match[0]
         os.makedirs(dest_dir, exist_ok=True)
         display = _elf_safe_name(manifest.get("name") or "腳本")
         script_path = os.path.join(dest_dir, display + ".Q")
         with open(script_path, "wb") as fh:
-            fh.write(zf.read(script_name))
-        # 防 zip bomb：總解壓大小上限 200MB
-        if sum(zf.getinfo(n).file_size for n in names) > 200 * 1024 * 1024:
-            raise ValueError("qmn 封裝解壓後過大（>200MB），拒絕匯入")
+            fh.write(zf.read(script_entry))
         extracted = []
         _seen_attach = set()
         for entry in names:
             if not entry.startswith("attachments/") or entry.endswith("/"):
                 continue
             safe = os.path.basename(entry)
-            if not safe or safe in _seen_attach:
-                continue  # 重複條目不覆蓋先解出者
+            if not safe:
+                continue
+            if os.path.splitext(safe)[1].lower() in (
+                    ".exe", ".com", ".bat", ".cmd", ".scr", ".msi"):
+                continue  # 可執行附件不解出（STRING 61984，推定清單）
+            if safe in _seen_attach:
+                # 同名附件原靜默丟棄第二份；加序號保留（同匯出慣例）
+                _stem, _ext = os.path.splitext(safe)
+                _n = 2
+                while "%s_%d%s" % (_stem, _n, _ext) in _seen_attach:
+                    _n += 1
+                safe = "%s_%d%s" % (_stem, _n, _ext)
             _seen_attach.add(safe)
             target = os.path.join(dest_dir, "attachments", safe)
             os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -5255,17 +5427,22 @@ def _elf_safe_name(name, fallback="小精靈"):
     # 清單7：Windows 保留裝置名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）
     # 原原樣回傳，作小精靈檔名在 Windows 無法建立；加底線後綴。
     # 另限制長度避免超過 Windows 路徑檔名上限（推定 100 字）。
-    if text.upper() in ("CON", "PRN", "AUX", "NUL") or \
-            re.fullmatch(r"(?i)(COM|LPT)[1-9]", text):
-        text += "_"
+    # CON.txt/COM1.txt 在 Windows 同樣是保留裝置名（原只擋無副檔名）
+    _stem = text.split(".", 1)[0]
+    if _stem.upper() in ("CON", "PRN", "AUX", "NUL") or \
+            re.fullmatch(r"(?i)(COM|LPT)[1-9]", _stem):
+        text = _stem + "_" + text[len(_stem):]
     return text[:100].strip(" .") or fallback
 
 
 def package_history_add(values):
     """歷史記錄「添加」：新版本號＝現有最大值＋1（DIALOG 352）。回傳 (清單, 新值)。"""
-    values = [str(v) for v in (values or ["1"])] or ["1"]
+    if isinstance(values, (str, bytes)) or not isinstance(
+            values, (list, tuple)):
+        values = [values] if values else ["1"]
+    values = [str(v) for v in values] or ["1"]
     try:
-        nxt = str(max(int(v) for v in values) + 1)
+        nxt = str(max(int(float(v)) for v in values) + 1)
     except (TypeError, ValueError):
         nxt = str(len(values) + 1)
     return values + [nxt], nxt
@@ -5273,7 +5450,10 @@ def package_history_add(values):
 
 def package_history_delete(values, current):
     """歷史記錄「刪除」：至少保留一筆。回傳 (清單, 目前值)。"""
-    values = [str(v) for v in (values or ["1"])] or ["1"]
+    if isinstance(values, (str, bytes)) or not isinstance(
+            values, (list, tuple)):
+        values = [values] if values else ["1"]
+    values = [str(v) for v in values] or ["1"]
     current = str(current)
     if current in values and len(values) > 1:
         values.remove(current)
@@ -5348,6 +5528,8 @@ def _read_script_entry(entry):
         with open(entry, "rb") as fh:
             data = fh.read()
         return os.path.splitext(os.path.basename(entry))[0], data
+    if entry is None or isinstance(entry, (int, float, bytes, list, dict)):
+        raise ValueError("腳本條目不合法：%r" % (entry,))
     display = getattr(entry, "description", None) or "腳本"
     # QScript 物件一律以目前內容封裝（含未存編輯/附件變更）；
     # 舊版有 path 就讀磁碟舊檔，小精靈打包到舊版腳本
@@ -5397,19 +5579,25 @@ def make_package(qscript, out_zip, name=None, description_text=None,
     if len(entries) > 100:
         # STRING 62326；對話框已詢問截斷至前100，直接呼叫則明確報錯
         raise ValueError("製作小精靈的腳本不能超過100個")
-    try:
-        selected = int(selected_index or 0)
-    except (TypeError, ValueError):
-        selected = 0
+    selected = _safe_int(selected_index, 0)
     selected = min(max(selected, 0), len(entries) - 1)
-    try:
-        auto_secs = max(0, int(auto_run_seconds or 0))
-    except (TypeError, ValueError):
-        auto_secs = 0
+    # 自動執行秒數上限 3600（DIALOG 352 製作驗證，清單14b 第29項）
+    auto_secs = min(3600, max(0, _safe_int(auto_run_seconds, 0)))
     auto_enabled = (auto_secs > 0) if auto_run_enabled is None \
         else bool(auto_run_enabled)
+    if isinstance(history_versions, (str, bytes)):
+        history_versions = [history_versions]
     hist_values = [str(v) for v in (history_versions or [])] or \
         [str(history_version or "1")]
+    # 清單15C：extra_settings 不可序列化原在 zip 寫一半才崩潰留壞包；
+    # 開包前先驗證
+    import json as _json_pre
+    try:
+        _json_pre.dumps(extra_settings or {}, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("更多設置不可序列化：%s" % exc)
+    if not out_zip or os.path.isdir(str(out_zip)):
+        raise ValueError("小精靈輸出路徑不合法：%s" % out_zip)
     if str(history_version or "1") not in hist_values:
         hist_values.append(str(history_version or "1"))
 
@@ -5562,6 +5750,8 @@ def build_elf_package(qscript, out_path, name=None, build_mode="auto",
     import shutil
     import subprocess
     import tempfile
+    if not out_path or os.path.isdir(str(out_path)):
+        raise ValueError("小精靈輸出路徑不合法：%s" % out_path)
     check = pyinstaller_check or pyinstaller_available
     want_exe = build_mode in ("auto", "exe")
     can_exe = bool(want_exe and check()
@@ -5632,11 +5822,13 @@ class NewScriptDialog(tk.Toplevel):
     """
 
     def __init__(self, parent):
+        parent = _live_parent(parent)
         super().__init__(parent)
         self.title("新建腳本")
         self.configure(bg="white")
         _set_win_icon(self)
-        self.transient(parent)
+        if parent is not None:
+            self.transient(parent)
         self.resizable(False, False)
         self.result = None
         self._kind = "blank"
@@ -5712,8 +5904,8 @@ class NewScriptDialog(tk.Toplevel):
 
 def ask_new_script(parent):
     """顯示新建腳本對話框；回傳 dict(kind, no_show) 或 None（取消）。"""
-    dlg = NewScriptDialog(parent)
-    parent.wait_window(dlg)
+    dlg = NewScriptDialog(_live_parent(parent))
+    dlg.wait_window(dlg)
     return dlg.result
 
 
@@ -5884,11 +6076,13 @@ class PackageDialog(tk.Toplevel):
 
     def __init__(self, parent, default_name="", default_out="",
                  default_script=""):
+        parent = _live_parent(parent)
         super().__init__(parent)
         self.title("製作按鍵小精靈")
         self.configure(bg=COLOR_BG)
         _set_win_icon(self, "box")
-        self.transient(parent)
+        if parent is not None:
+            self.transient(parent)
         self.result = None
         # Step15B 原 resizable(False) 800x730 在1057x762含標題溢出;改可縮放+最小
         self.geometry("800x730")  # Step14I 原圖可見寬807(右裁切),原664過窄
@@ -6605,9 +6799,9 @@ class PackageDialog(tk.Toplevel):
 
 
 def ask_package(parent, default_name="", default_out="", default_script=""):
-    dlg = PackageDialog(parent, default_name, default_out,
+    dlg = PackageDialog(_live_parent(parent), default_name, default_out,
                         default_script=default_script)
-    parent.wait_window(dlg)
+    dlg.wait_window(dlg)
     return dlg.result
 
 
@@ -6830,11 +7024,13 @@ def show_command_help(parent):
     except Exception:
         qm_help = None
         commands = []
+    parent = _live_parent(parent)
     win = tk.Toplevel(parent)
     win.title("命令大全")
     win.configure(bg="white")
     win.geometry("960x600")
-    win.transient(parent)
+    if parent is not None:
+        win.transient(parent)
     _set_win_icon(win, "help")
     banner = tk.Frame(win, bg=COLOR_GREEN)
     banner.pack(fill="x")

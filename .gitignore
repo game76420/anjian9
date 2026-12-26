@@ -5,3 +5,6 @@ build/
 dist/
 *.spec
 build.log
+Import.log
+/QM9.exe
+/*.zip

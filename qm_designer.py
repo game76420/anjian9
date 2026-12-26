@@ -321,12 +321,17 @@ def parse_design(qscript):
                                       int(data.get(key) or design[key])))
         except (TypeError, ValueError):
             pass
-    for ctrl in data.get("controls") or []:
+    _controls = data.get("controls")
+    if not isinstance(_controls, (list, tuple)):
+        _controls = []  # 清單15C：手改 QUI controls 非清單原 TypeError 崩潰
+    for ctrl in _controls:
         if not isinstance(ctrl, dict) or ctrl.get("type") not in CONTROL_TYPES:
             continue
         _opts = ctrl.get("options") or []
         if isinstance(_opts, str):   # 手改 QUI：字串以 | 分隔，不逐字拆
             _opts = [o for o in _opts.split("|") if o]
+        elif not isinstance(_opts, (list, tuple)):
+            _opts = []  # 清單15C：options 為數字/物件原崩潰或取鍵名冒充選項
         _val = ctrl.get("value", "")
         if isinstance(_val, (dict, list)):
             _val = ""
@@ -353,7 +358,8 @@ def parse_design(qscript):
         props = default_props(ctrl["type"])
         if isinstance(ctrl.get("props"), dict):
             props.update({str(k): str(v)
-                          for k, v in ctrl["props"].items()})
+                          for k, v in ctrl["props"].items()
+                          if not isinstance(v, (dict, list, tuple))})
         if item.get("bg") and "bg" in props:
             props["bg"] = item["bg"]
         item["props"] = props
@@ -389,13 +395,20 @@ def _safe_dim(value, fallback):
 def apply_design(qscript, design):
     """把設計寫回 qscript.setupui（QUI JSON）；無控件則清空。"""
     setupui = _setupui(qscript)
-    controls = (design or {}).get("controls") or []
+    if not isinstance(design, dict):
+        return False  # 清單15C：非法 design 原靜默清空既有界面設計
+    controls = design.get("controls")
+    if controls is None:
+        controls = []
+    if not isinstance(controls, (list, tuple)) or any(
+            not isinstance(c, dict) for c in controls):
+        return False  # 同上：controls 損壞不覆寫原設計
     if not controls:
         # MENU 447 三種界面模式：0=OCX界面（範例自定義設置界面.Q）、
         # 1=使用按鍵精靈製作界面、2=沒有設置界面（66範例中65支）
         setupui["Type"] = "2"
         setupui["QUI"] = ""
-        return
+        return True
     data = {"title": design.get("title") or "腳本設置",
             "form_name": design.get("form_name", "Form1"),
             "visible": design.get("visible", "是"),
@@ -407,6 +420,7 @@ def apply_design(qscript, design):
             "controls": controls}
     setupui["Type"] = "1"
     setupui["QUI"] = json.dumps(data, ensure_ascii=False)
+    return True
 
 
 def _q_literal(value):
@@ -426,6 +440,8 @@ def _q_literal(value):
         return repr(value)
     # 換行以 & vbCrLf & 串接，舊版原樣嵌入使賦值句斷行失效；
     # 單獨 \r 同樣串接 vbCr，不遺失
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", "replace")
     text = str(value).replace('"', '""')
     parts = re.split(r"(\r\n|\n|\r)", text)
     out = []
@@ -442,7 +458,11 @@ def _q_literal(value):
 def form_values_to_code(values):
     """表單值 dict -> 腳本賦值句（跳過 _ 開頭的內部鍵與非法變數名）。"""
     lines = []
-    for name, value in (values or {}).items():
+    if not isinstance(values, dict):
+        return ""  # 清單15C：values 非 dict 原 AttributeError
+    for name, value in values.items():
+        if not isinstance(name, str):
+            continue  # 非字串鍵原 startswith 崩潰
         if name.startswith("_"):
             continue
         if not re.fullmatch(r"[^\s=<>+\-*/\\&(),.\"]+", str(name)):
@@ -463,8 +483,12 @@ def prepare_run_code(qscript, values):
     prefix = form_values_to_code(values)
     # 多事件（Form.Load＋Button.Click 等，command.xml 界面事件）依序執行；
     # _events 為清單，舊 _event 單值相容
-    events = list((values or {}).get("_events") or [])
-    if not events and (values or {}).get("_event"):
+    if not isinstance(values, dict):
+        values = {}
+    _ev = values.get("_events")
+    events = list(_ev) if isinstance(_ev, (list, tuple)) else (
+        [_ev] if _ev else [])  # 清單15C：_events 字串原逐字拆、事件永不命中
+    if not events and values.get("_event"):
         events = [values["_event"]]
     suffix = ""
     for event in events:
@@ -514,6 +538,8 @@ def format_captured_hotkey(keysym, state=0):
     """tk keysym+state → 熱鍵顯示字串；修飾鍵本身回 None（等待主鍵），
     Esc/Backspace/Delete 無修飾鍵時回「無」（清除，推定：同
     HotkeyCapture ✕ 清除語意）；Alt 認 0x8 與 Windows 0x20000。"""
+    if not isinstance(keysym, str) or not keysym:
+        return None  # 清單15C：keysym 非字串原 startswith 崩潰
     if keysym in _HOTKEY_MODIFIER_KEYSYMS:
         return None
     state = state or 0
@@ -564,7 +590,7 @@ class _SetupForm(tk.Toplevel):
                         height=self.design["height"])
         body.pack(padx=8, pady=8)
         body.pack_propagate(False)
-        values = values or {}
+        values = values if isinstance(values, dict) else {}
         radio_groups = {}
         for ctrl in self.design["controls"]:
             self._place(body, ctrl, values, radio_groups)
@@ -583,8 +609,20 @@ class _SetupForm(tk.Toplevel):
                     side="left", padx=6)
         self._initializing = False
         self.protocol("WM_DELETE_WINDOW", self._cancel)
+        # 清單15C（預覽掛住根因）：原表單無 Esc、無預設焦點，modal
+        # grab 後鍵盤完全無法離開；補 Esc 取消（同其他對話框慣例）。
+        self.bind("<Escape>", lambda _e: self._cancel())
         center_window(self, parent)
-        self.grab_set()
+        try:
+            self.deiconify()
+            self.lift()
+            self.focus_set()
+        except tk.TclError:
+            pass
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass  # 視窗尚不可見時 grab 失敗不應使表單建立崩潰
 
     def _place(self, body, ctrl, values, radio_groups):
         ctype, name = ctrl["type"], ctrl["name"]
@@ -728,21 +766,24 @@ class _SetupForm(tk.Toplevel):
                         from qm_tools import _parse_bmp_simple
                         with open(pic_path, "rb") as _fh:
                             _w, _h, _data = _parse_bmp_simple(_fh.read())
-                        _rows = []
-                        for _y in range(_h):
-                            _row = bytearray()
-                            for _x in range(_w):
-                                _i = (_y * _w + _x) * 3
-                                _row += bytes((_data[_i + 2], _data[_i + 1],
-                                               _data[_i]))
-                            _rows.append(bytes(_row))
+                        # 清單15C：原逐像素 Python 迴圈，大 BMP 預覽
+                        # 假死數秒至數十秒；切片賦值為 C 速度轉換。
+                        _rgb = bytearray(len(_data))
+                        _rgb[0::3] = _data[2::3]
+                        _rgb[1::3] = _data[1::3]
+                        _rgb[2::3] = _data[0::3]
                         img = tk.PhotoImage(
                             master=self,
                             data=b"P6\n%d %d\n255\n" % (_w, _h)
-                            + b"".join(_rows))
+                            + bytes(_rgb))
                     except Exception:
                         img = None
                 if img is not None:
+                    # 大圖縮至控件尺寸附近，避免原圖撐爆表單/記憶體
+                    _sx = max(1, img.width() // max(1, ctrl["w"]))
+                    _sy = max(1, img.height() // max(1, ctrl["h"]))
+                    if max(_sx, _sy) > 1:
+                        img = img.subsample(max(_sx, _sy), max(_sx, _sy))
                     self._icon_refs.append(img)
             if img is not None:
                 widget = tk.Label(body, image=img, bg="white",
@@ -936,8 +977,16 @@ def show_setup_form(parent, qscript, values=None):
     """彈出界面設計表單（模態）。回傳值 dict 或 None（取消/無設計）。"""
     if not has_design(qscript):
         return None
-    form = _SetupForm(parent, qscript, values)
-    parent.wait_window(form)
+    # 清單15C：parent 為 None/已銷毀原 AttributeError/TclError；
+    # parent 不可見（withdrawn）時 transient 表單跟著不可見，
+    # modal grab 使整個程式像掛住——改以無 parent 建立並置前。
+    try:
+        _ok_parent = parent is not None and parent.winfo_exists() \
+            and parent.winfo_viewable()
+    except Exception:
+        _ok_parent = False
+    form = _SetupForm(parent if _ok_parent else None, qscript, values)
+    form.wait_window(form)
     return form.result
 
 
@@ -956,6 +1005,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.on_exit = on_exit
         self.design = parse_design(qscript)
         self._pending_type = None
+        self._previewing = False     # 清單15C：預覽 modal 重入守衛
         self._selected = None        # controls 索引（主選取）
         self._selected_set = set()   # Shift 多選（對齊/等寬/間距用）
         self._drag = None            # (索引, dx, dy)
@@ -1798,6 +1848,18 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         return self.design
 
     def set_design(self, design):
+        if not isinstance(design, dict):
+            design = {}
+        # 清單15C：缺鍵 design 原 KeyError（_redraw 取 width/controls）
+        _merged = dict(DEFAULT_DESIGN)
+        _merged.update(design)
+        if not isinstance(_merged.get("controls"), (list, tuple)):
+            _merged["controls"] = []
+        _merged["controls"] = [c for c in _merged["controls"]
+                               if isinstance(c, dict)]
+        for _k in ("width", "height"):
+            _merged[_k] = _safe_dim(_merged.get(_k), DEFAULT_DESIGN[_k])
+        design = _merged
         self.design = design
         self.title_var.set(design.get("title") or "腳本設置")
         if self._selected is not None and \
@@ -1817,12 +1879,31 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.set_design(parse_design(self.qscript))
 
     def preview(self):
+        # 清單15C（清單14D「預覽曾掛住」根因）：預覽為 modal
+        # wait_window+grab，原無重入守衛（連點/程式呼叫疊出多個
+        # modal）、表單無 Esc、父窗不可見時表單不可見卻抓走輸入，
+        # 看起來整支掛住。現：重入直接回報、Esc 可取消（_SetupForm）、
+        # 父窗不可見不開不可見 modal。
+        if getattr(self, "_previewing", False):
+            self.status.configure(text="預覽視窗已開啟，請先關閉預覽。")
+            return
         self._flush_props()
         apply_design(self.qscript, self.get_design())
         if not has_design(self.qscript):
-            messagebox.showinfo("界面設計", "尚未放置任何控件。", parent=self)
+            self.status.configure(text="尚未放置任何控件。")
+            try:
+                _top = self.winfo_toplevel()
+                if _top.winfo_viewable():
+                    messagebox.showinfo("界面設計", "尚未放置任何控件。",
+                                        parent=self)
+            except tk.TclError:
+                pass
             return
-        values = show_setup_form(self.winfo_toplevel(), self.qscript)
+        self._previewing = True
+        try:
+            values = show_setup_form(self.winfo_toplevel(), self.qscript)
+        finally:
+            self._previewing = False
         self.status.configure(text="預覽結果：%s" % (values,))
 
     def _changed(self):
@@ -2766,11 +2847,16 @@ def show_new_script_dialog(parent, default_name="我的腳本1"):
     確定回傳 dict(name, begin_hotkey, stop_hotkey, repeat_type,
     repeat_number)，取消回傳 None。
     """
-    win = tk.Toplevel(parent)
+    try:
+        _ok_parent = parent is not None and parent.winfo_exists()
+    except Exception:
+        _ok_parent = False
+    win = tk.Toplevel(parent if _ok_parent else None)
     win.title("新建空白腳本")  # STRING 32963
     win.configure(bg=COLOR_BG)
     win.resizable(False, False)
-    win.transient(parent)
+    if _ok_parent:
+        win.transient(parent)
     result = {}
     name_var = tk.StringVar(value=default_name)
     begin_var = tk.StringVar(value="F10")
@@ -2861,7 +2947,11 @@ def show_new_script_dialog(parent, default_name="我的腳本1"):
         side="left", padx=6)
     ttk.Button(bar, text="取 消", width=12,
                command=win.destroy).pack(side="left", padx=6)
-    center_window(win, parent)
-    win.grab_set()
-    parent.wait_window(win)
+    win.bind("<Escape>", lambda _e: win.destroy())
+    center_window(win, parent if _ok_parent else None)
+    try:
+        win.grab_set()
+    except tk.TclError:
+        pass
+    win.wait_window(win)
     return result or None

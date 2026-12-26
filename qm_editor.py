@@ -73,6 +73,11 @@ try:
     import qm_shield   # Step13 神盾（用戶態降級，見 qm_shield.py）
 except Exception:
     qm_shield = None
+try:
+    # 清單15E 原版提示音（Beep 頻率表/開關讀取，證據見 qm_win32）
+    from qm_win32 import hotkey_beep, read_hotkey_beep
+except Exception:
+    hotkey_beep = read_hotkey_beep = None
 
 IMPORT_ERRORS = []
 try:
@@ -539,7 +544,8 @@ _ICON_MAP = {
     "shield": ("tb_shield", 1, 1), "member": ("tb_member", 1, 1),
     "library": ("tb_library", 1, 1), "learn": ("tb_learn", 1, 1),
     "script": ("rail_script", 1, 1), "ui": ("rail_ui", 1, 1),
-    "attach": ("rail_attach", 1, 1),  # rail_*_full 含文字會與標籤重複 "props": ("interface", 2, 1),
+    "attach": ("rail_attach", 1, 1),  # rail_*_full 含文字會與標籤重複
+    "props": ("interface", 2, 1),
 }
 _ICON_FALLBACK = {"new": "＋", "open": "▤", "save": "▣", "save_exit": "▣",
                   "debug": "▸", "record": "●", "picker": "◎",
@@ -4073,6 +4079,9 @@ class EditorWindow(tk.Toplevel):
                 text="請先在全部命令樹選擇一個命令再插入")
 
     def insert_code(self, text):
+        if not str(text or "").strip():
+            self.status.configure(text="沒有可插入的語句")
+            return
         # 焦點在檔尾且末行無換行時先補換行，插入語句自成一行、
         # 不黏在末行後（行間焦點在最後一行之後的語意，推定）
         if self.code.index("insert") == self.code.index("end-1c") \
@@ -4389,7 +4398,8 @@ class EditorWindow(tk.Toplevel):
                        "詳細資訊": 22}.get(self._attach_display, 22))
         for name, data in sorted(self._attachments().items()):
             self.attach_list.insert(
-                "", "end", iid=name, text=name,
+                "", "end", iid=name or "（未命名附件）",
+                text=name or "（未命名附件）",
                 values=(len(data or b""),) if detail else ("",))
         self._attach_update_state()
         self._attach_update_preview()
@@ -4533,7 +4543,12 @@ class EditorWindow(tk.Toplevel):
         if not folder:
             return
         # whatsnew 9.31：釋放附件時可取消覆蓋（原靜默覆蓋同名檔）
-        target = os.path.join(folder, name)
+        # 清單15：附件名含 ../ 不可寫出所選資料夾
+        target = os.path.join(folder, os.path.basename(name))
+        if not os.path.basename(name):
+            messagebox.showerror("附件", "附件名稱不合法，無法釋放。",
+                                 parent=self)
+            return
         if os.path.exists(target) and not messagebox.askyesno(
                 "附件", "「%s」已存在，是否覆蓋？\n（選「否」取消釋放）"
                 % target, parent=self):
@@ -4553,7 +4568,8 @@ class EditorWindow(tk.Toplevel):
         if not folder:
             return
         existing = [name for name in self._attachments()
-                    if os.path.exists(os.path.join(folder, name))]
+                    if os.path.exists(os.path.join(
+                        folder, os.path.basename(name)))]
         if existing and not messagebox.askyesno(
                 "附件", "下列檔案已存在，是否覆蓋？\n%s\n"
                 "（選「否」取消釋放所有）" % "\n".join(sorted(existing)),
@@ -4561,7 +4577,8 @@ class EditorWindow(tk.Toplevel):
             return
         try:
             for name, data in sorted(self._attachments().items()):
-                with open(os.path.join(folder, name), "wb") as fh:
+                with open(os.path.join(folder, os.path.basename(name)),
+                          "wb") as fh:
                     fh.write(data or b"")
             messagebox.showinfo(
                 "附件", "已釋放所有附件（%d 個）到 %s"
@@ -5532,9 +5549,14 @@ class EditorWindow(tk.Toplevel):
                      % (line, "第一行" if delta < 0 else "最後一行",
                         "上" if delta < 0 else "下"))
             return False
+        _trailing = self.get_code().endswith("\n")
         lines[line - 1], lines[target - 1] = lines[target - 1], lines[line - 1]
         self.code.delete("1.0", "end")
-        self.code.insert("1.0", "\n".join(lines))
+        self.code.insert("1.0", "\n".join(lines)
+                         + ("\n" if _trailing else ""))
+        if line in self.breakpoints or target in self.breakpoints:
+            self.breakpoints.discard(line); self.breakpoints.discard(target)
+            self.breakpoints.add(target)
         self._after_line_edit(target, "第 %d 行已%s移" %
                               (line, "上" if delta < 0 else "下"))
         return True
@@ -5550,6 +5572,9 @@ class EditorWindow(tk.Toplevel):
         line 給定（右鍵選單點擊行）時刪該行，否則刪焦點行。
         """
         line = line or self._current_line_no()
+        if not (1 <= line <= len(self.get_code().splitlines())):
+            self.status.configure(text="第 %d 行不存在，無語句可刪除" % line)
+            return False
         self.code.delete("%d.0" % line, "%d.0" % (line + 1))
         self.normal.tag_remove("sel", "1.0", "end")
         self._after_line_edit(line, "已刪除第 %d 行" % line)
@@ -6382,7 +6407,9 @@ class EditorWindow(tk.Toplevel):
                            self._gi("StopAllHotkey",
                                     self._gi("StopHotkey", 123)),
                            self._gi("StopAllHotkeyMod")))]),
-            ("運行", [("repeat", "腳本循環", repeat_text),
+            ("運行", [("enable", "有效",
+                       yes_no(general.get("Enable", 1))),
+                      ("repeat", "腳本循環", repeat_text),
                       ("runonce", "禁止重複運行", yes_no(general.get("RunOnce", 1))),
                       ("autorun", "自動運行", yes_no(general.get("AutoRun", 0)))]),
             ("其他", [("setupui", "設置界面",
@@ -6396,6 +6423,7 @@ class EditorWindow(tk.Toplevel):
     def _refresh_props_tree(self):
         if not hasattr(self, "props_tree"):
             return
+        _sel = self.props_tree.selection()
         self.props_tree.delete(*self.props_tree.get_children())
         # video6 組列無 icon：⊟+粗體組名、灰底 #e8e8e8（舊版自加 icon）
         for group, rows in self._prop_rows():
@@ -6404,6 +6432,8 @@ class EditorWindow(tk.Toplevel):
             for key, label, value in rows:
                 self.props_tree.insert(parent, "end", iid=key, text=label,
                                        values=(value,))
+        if _sel and self.props_tree.exists(_sel[0]):
+            self.props_tree.selection_set(_sel[0])
 
     def _edit_prop(self, _event=None):
         sel = self.props_tree.selection()
@@ -7026,7 +7056,25 @@ class EditorWindow(tk.Toplevel):
                 return False
         self._auto_backup(path)
         try:
-            save_q(self.qscript, path)
+            if path.lower().endswith(".qe"):
+                # 清單15：.Qe 不可寫入明文 .Q（比照主視窗封裝）
+                import base64 as _b64
+                import tempfile as _tf
+                _fd, _tmp = _tf.mkstemp(suffix=".Q")
+                os.close(_fd)
+                try:
+                    save_q(self.qscript, _tmp)
+                    with open(_tmp, "rb") as _fh:
+                        _data = _b64.b64encode(_fh.read())
+                finally:
+                    try:
+                        os.remove(_tmp)
+                    except OSError:
+                        pass
+                with open(path, "wb") as _fh:
+                    _fh.write(b"QM-PY-ENCRYPTED-1\n" + _data)
+            else:
+                save_q(self.qscript, path)
         except Exception as exc:
             messagebox.showerror("保存", "保存失敗：%s" % exc, parent=self)
             return False
@@ -7037,8 +7085,17 @@ class EditorWindow(tk.Toplevel):
         self._export_annotation_file(path)
         self._refresh_props_tree()
         self._refresh_tab_bar()
-        self.status.configure(text="已保存：%s" % path)
-        self._append_output("已保存腳本：%s" % path)
+        # 清單15 F10：保存後明示有效/熱鍵註冊條件
+        _gen = self._general()
+        _begin = hotkey_display(self._gi("BeginHotkey", 121),
+                                self._gi("BeginHotkeyMod"))
+        _enabled = str(_gen.get("Enable", 1)) not in ("0", "False")
+        _hint = ("已勾選「有效」，主視窗刷新後按 %s 可啟動"
+                 "（切到目標視窗再按）。" % _begin if _enabled else
+                 "尚未勾選「有效」，按 %s 不會啟動；"
+                 "請在右側屬性「有效」或主視窗勾選後再保存。" % _begin)
+        self.status.configure(text="已保存：%s；%s" % (path, _hint))
+        self._append_output("已保存腳本：%s\n【啟動熱鍵】%s" % (path, _hint))
         if self.on_saved:
             try:
                 self.on_saved(self.qscript)
@@ -7086,7 +7143,7 @@ class EditorWindow(tk.Toplevel):
             return
         # 多分頁保存退出：全部保存才關閉，避免其他分頁未保存遺失
         if self.save_all_tabs():
-            self.stop_run()
+            self.stop_run(_beep=False)   # 保存退出不發音
             self.bridge.close()
             self.destroy()
         else:
@@ -7505,7 +7562,12 @@ class EditorWindow(tk.Toplevel):
             name = name.strip()
             # 清單14D：使用者填 foo.qml 原變成 foo.qml.qml
             if name.lower().endswith(".qml"):
-                name = name[:-4]
+                name = name[:-4].strip()
+            if not name:
+                messagebox.showwarning(
+                    "新建", "命令庫名稱命名不合法，請重新命名。",
+                    parent=win)
+                return
             if any(ch in name for ch in '\\/:*?"<>|'):
                 messagebox.showwarning(
                     "新建", "命令庫名稱命名不合法，請重新命名。",
@@ -7704,7 +7766,13 @@ class EditorWindow(tk.Toplevel):
 
     def debug_run(self):
         if self._run_thread and self._run_thread.is_alive():
-            messagebox.showinfo("調試運行", "腳本正在運行中，請先停止。", parent=self)
+            _paused = getattr(self, "_break_line", None) is not None
+            messagebox.showinfo(
+                "調試運行",
+                "腳本已暫停在斷點，請按「繼續」或先停止後再按 F10。"
+                if _paused else
+                "腳本正在運行中（禁止重複運行），請先按 F12 停止後再按 F10。",
+                parent=self)
             return
         if QMEngine is None or self.backend is None:
             messagebox.showerror("調試運行",
@@ -7751,6 +7819,22 @@ class EditorWindow(tk.Toplevel):
         base_dir = os.path.dirname(getattr(self.qscript, "path", "") or "")
         self._select_bottom(self._out_tab)  # 調試資訊（非腳本資訊）
         self._append_output("—— 開始調試運行 ——")
+        # 清單15 F10 自助判斷：編輯器 F10=調試運行，不需保存/有效；
+        # 主視窗全域熱鍵才需保存到 QMScript＋勾選有效
+        if not getattr(self.qscript, "path", None):
+            self._append_output(
+                "【提示】此腳本尚未保存：編輯器內按 F10 可調試，"
+                "但切到遊戲按 F10 不會啟動；請先保存到 QMScript、"
+                "勾選右側屬性「有效」，再切到遊戲按啟動熱鍵。")
+        elif str(self._general().get("Enable", 1)) in ("0", "False"):
+            self._append_output(
+                "【提示】此腳本未勾選「有效」：編輯器 F10 調試可跑，"
+                "主視窗/遊戲中按啟動熱鍵不會啟動；"
+                "請勾選右側屬性「有效」後保存。")
+        self._append_output(
+            "【提示】KeyPress 送往目前前台視窗：第一下可能送到編輯器，"
+            "請在延時內切到遊戲；遊戲沒收到時檢查前台焦點、"
+            "KeyPress 間隔太短、遊戲管理員權限需相同權限。")
         self.status.configure(text="調試運行中…")
 
         def work():
@@ -7794,10 +7878,25 @@ class EditorWindow(tk.Toplevel):
                 self.bridge.call_in_main(self._debug_finished)
 
         self._run_thread = threading.Thread(target=work, daemon=True)
+        self._sound_tip("begin")   # 一致性追加：調試啟動音 1000Hz
         self._run_thread.start()
         self._set_debug_title(True)
 
-    def stop_run(self):
+    def _sound_tip(self, kind):
+        """清單15E 提示音（一致性追加：原版證據僅主視窗熱鍵分派，
+        編輯器調試無 HotkeyBeep 證據；沿用同一開關與 Beep 頻率表，
+        開關讀 qmacro.ini [General] HotkeyBeep，缺鍵預設開）。"""
+        if hotkey_beep is None:
+            return
+        try:
+            enabled = read_hotkey_beep(
+                os.path.dirname(os.path.abspath(CONFIG_PATH))) \
+                if read_hotkey_beep is not None else True
+            hotkey_beep(kind, enabled=enabled)
+        except Exception:
+            pass
+
+    def stop_run(self, _beep=True):
         # 引擎物件在調試結束後仍存在，以執行緒存活判斷是否運行中
         if not self._is_debugging():
             # 清單14D：未運行按中止（F12/選單）原靜默
@@ -7811,6 +7910,8 @@ class EditorWindow(tk.Toplevel):
                 pass
             self._break_release.set()   # 若卡在斷點，先放行讓引擎停止
             self._append_output("已送出停止指令。")
+        if _beep:   # 關閉編輯器/程式時不發音
+            self._sound_tip("stop")   # 一致性追加：調試停止音 500Hz
 
     # ------------------------------------------------ Step3 斷點調試
     def _is_debugging(self):
@@ -7840,6 +7941,9 @@ class EditorWindow(tk.Toplevel):
             pass
 
     def _debug_finished(self):
+        # 一致性追加：自然/錯誤結束補停止音（按停止者已發音不重複）
+        if not getattr(self, "_stop_requested", False):
+            self._sound_tip("stop")
         self._set_break_ui(None)
         self._set_debug_title(False)
         # STRING 61909 腳本已經停止執行
@@ -7912,6 +8016,7 @@ class EditorWindow(tk.Toplevel):
                     pass
         self._set_break_ui(None)
         self.status.configure(text="調試運行中…")
+        self._sound_tip("pause")   # 一致性追加：斷點繼續音 300Hz
         self._break_release.set()
 
     def debug_step(self):
@@ -8188,6 +8293,9 @@ class EditorWindow(tk.Toplevel):
         try:
             text = self.clipboard_get()
         except tk.TclError:
+            self.status.configure(text="剪貼簿是空的，無內容可貼上")
+            return
+        if not text.strip():
             self.status.configure(text="剪貼簿是空的，無內容可貼上")
             return
         self.code.insert("%d.end" % line, "\n" + text.rstrip("\n"))
@@ -8747,7 +8855,7 @@ class EditorWindow(tk.Toplevel):
                 parent=self):
             return
         if self._is_debugging():
-            self.stop_run()
+            self.stop_run(_beep=False)
         # 多分頁：每個未保存分頁逐一確認，取消則停在該分頁不關閉
         self._stash_current_tab()
         for index, tab in enumerate(list(self._tabs)):
@@ -8758,7 +8866,7 @@ class EditorWindow(tk.Toplevel):
                 return
             self._stash_current_tab()
         self._hide_completion()
-        self.stop_run()
+        self.stop_run(_beep=False)
         self._save_qmacro_state()
         self.bridge.close()
         self.destroy()

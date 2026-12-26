@@ -245,6 +245,11 @@ def to_number(v, line=0):
     if isinstance(v, bool):
         return -1 if v else 0
     if isinstance(v, (int, float)):
+        # 清單15A：Inf/NaN（1e400 字面值、CDbl("1e400")、運算溢位）
+        # 原洩漏 Python OverflowError/ValueError 英文例外；VBScript
+        # Double 溢位應為繁中 QMError（推定錯誤形式）。
+        if isinstance(v, float) and not math.isfinite(v):
+            raise QMError("溢位：數值超出 Double 範圍", line)
         return v
     if v is EMPTY or v is MISSING:
         return 0
@@ -273,7 +278,10 @@ def to_number(v, line=0):
         try:
             if re.fullmatch(r"[+-]?\d+", s):
                 return int(s)
-            return float(s)
+            value = float(s)
+            if not math.isfinite(value):
+                raise QMError("溢位：數值超出 Double 範圍", line)
+            return value
         except ValueError:
             raise QMError("型別不符：'%s' 不是數字" % v, line)
     raise QMError("型別不符：不可轉成數字", line)
@@ -289,6 +297,8 @@ def _bankers_int(v, line=0):
 
 
 def _fmt_number(v):
+    if isinstance(v, float) and not math.isfinite(v):
+        raise QMError("溢位：數值超出 Double 範圍")
     if isinstance(v, float):
         if v == int(v) and abs(v) < 1e15:
             return str(int(v))
@@ -1554,7 +1564,12 @@ def _parse_date(text, line=0):
         return datetime.datetime(1899, 12, 30) + \
             datetime.timedelta(days=-1 if text else 0)
     if isinstance(text, (int, float)):
-        return datetime.datetime(1899, 12, 30) + datetime.timedelta(days=text)
+        # 清單15A：CDate(大序號) 原洩漏 Python OverflowError 英文例外
+        try:
+            return datetime.datetime(1899, 12, 30) + \
+                datetime.timedelta(days=to_number(text, line))
+        except (OverflowError, ValueError):
+            raise QMError("日期超出可表示範圍", line)
     s = str(text).strip()
     for fmt in ("%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d",
                 "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
@@ -1586,6 +1601,10 @@ class _Dictionary(QMObject):
         self.compare_mode = 0
 
     def _key(self, k):
+        # 清單15A：Dictionary 以陣列/物件為鍵原洩漏 Python
+        # TypeError: unhashable；VBScript 鍵須為 Variant 純量。
+        if isinstance(k, (list, QMObject)):
+            raise QMError("Dictionary 鍵不可為陣列或物件（型別不符）")
         if isinstance(k, str) and self.compare_mode == 1:
             return k.lower()
         return k
@@ -1750,6 +1769,7 @@ class _TextStream(QMObject):
             self._text = None
             self._pos = 0
             self._line = 1
+            self._col = 1
 
     def _write_chunk(self, text):
         try:
@@ -1774,7 +1794,9 @@ class _TextStream(QMObject):
             return self._line
         if n == "column":
             if self._text is None:
-                return 1
+                # 清單15A：寫入模式 Column 原恆回 1；TextStream
+                # Column 為目前行內位置（寫 abc 後應為 4）。
+                return getattr(self, "_col", 1)
             return self._pos - self._text.rfind("\n", 0, self._pos)
         return super().get_member(name, line)
 
@@ -1843,6 +1865,10 @@ class _TextStream(QMObject):
                 chunk = "\r\n" * lines
             self._write_chunk(chunk)
             self._line += chunk.count("\n")
+            if "\n" in chunk:
+                self._col = len(chunk.rsplit("\n", 1)[1]) + 1
+            else:
+                self._col = getattr(self, "_col", 1) + len(chunk)
             return EMPTY
         if n == "close":
             if self._fh is not None and not self._closed:
@@ -2297,11 +2323,17 @@ class _FSO(QMObject):
         if n == "getabsolutepathname":
             return r(0)
         if n == "getbasename":
-            return os.path.splitext(
-                os.path.basename(s(0).replace("\\", "/")))[0]
+            # 清單15A：GetBaseName(".txt") 原回 ".txt"；FSO 以最後
+            # 一點分主檔名/副檔名，主檔名應為空字串（推定）。
+            _base = os.path.basename(s(0).replace("\\", "/"))
+            return _base.rsplit(".", 1)[0] if "." in _base else _base
         if n == "getextensionname":
             return os.path.splitext(s(0).replace("\\", "/"))[1].lstrip(".")
         if n == "getfilename":
+            # 清單15A：GetFileName("C:\\") 原回 "C:"；FSO 磁碟
+            # 根目錄無檔名應回空字串（推定）。
+            if re.fullmatch(r"[A-Za-z]:[\\\\/]*", s(0).strip()):
+                return ""
             return os.path.basename(s(0).replace("\\", "/").rstrip("/"))
         if n == "getparentfoldername":
             raw = s(0)
@@ -2433,12 +2465,36 @@ class _WshShell(QMObject):
             return _SF()
         if n == "environment":
             class _Env(QMObject):
+                # 清單15A：Environment 集合原只有讀 Item，寫
+                # e.Item("X")="1" 與 e.Remove("X") 洩漏 Python
+                # IndexError；WSH WshEnvironment 有 Item 讀寫/
+                # Remove/Count/Length（推定標準語意）。
                 def default_call(self, refs, line=0):
-                    return os.environ.get(to_string(_vals(refs)[0], line), "")
+                    vals = _vals(refs)
+                    return os.environ.get(
+                        to_string(vals[0], line), "") if vals else ""
+
+                def qm_set_indexed(self, m, args, value, line=0):
+                    if m.lower() == "item" and args:
+                        os.environ[to_string(args[0], line)] = \
+                            to_string(value, line)
+                        return
+                    raise QMError("Environment 屬性不可賦值：%s" % m, line)
+
+                def get_member(self, m, line=0):
+                    if m.lower() in ("count", "length"):
+                        return len(os.environ)
+                    return super().get_member(m, line)
 
                 def call_member(self, m, refs, line=0):
+                    vals = _vals(refs)
                     if m.lower() == "item":
-                        return os.environ.get(to_string(_vals(refs)[0], line), "")
+                        return os.environ.get(
+                            to_string(vals[0], line), "") if vals else ""
+                    if m.lower() == "remove":
+                        if vals:
+                            os.environ.pop(to_string(vals[0], line), None)
+                        return EMPTY
                     return super().call_member(m, refs, line)
             return _Env()
         return super().get_member(name, line)
@@ -2779,7 +2835,18 @@ class _AdoStream(QMObject):
             self._type = type_
             return
         if n == "charset":
-            self._charset = to_string(value, line)
+            charset = to_string(value, line)
+            # 清單15A：ADODB.Stream Charset 原不驗證，未知編碼
+            # 默默退 UTF-8 寫讀；未知 charset 應明確報錯（推定）。
+            import codecs
+            try:
+                codecs.lookup({"unicode": "utf-16-le",
+                               "gb2312": "gbk"}.get(
+                                   charset.strip().lower(), charset))
+            except (LookupError, ValueError):
+                raise QMError("ADODB.Stream Charset 不認識的編碼：%s"
+                              % charset, line)
+            self._charset = charset
             return
         if n == "position":
             pos = int(to_number(value, line))
@@ -3862,7 +3929,16 @@ class QMEngine:
     def run(self, code, filename="", attachments=None, uservar_values=None,
             base_dir=""):
         if self.is_running:
-            raise QMError("腳本已在執行中")
+            # 清單15優先：禁止重複運行（RunOnce）時再啟動原只拋
+            # 例外、無日誌，使用者只見按 F10 沒反應；先送 trace
+            # 診斷再報錯，供主視窗/小精靈狀態列顯示（推定文案）。
+            try:
+                self._trace("腳本已在執行中，禁止重複運行："
+                            "本次啟動未執行（請先按中止熱鍵停止）")
+            except Exception:
+                pass
+            raise QMError("腳本已在執行中，禁止重複運行："
+                          "本次啟動未執行")
         self.is_running = True
         self.exit_requested = False
         self._stop_event.clear()
@@ -4641,6 +4717,16 @@ class QMEngine:
                         lambda: (_ for _ in ()).throw(QMError(
                             "Dictionary.Key 為唯寫屬性", line)),
                         lambda v: obj.rename_key(args[0], v, line))
+                if isinstance(obj, QMObject) and \
+                        hasattr(obj, "qm_set_indexed"):
+                    # 清單15A：WshEnvironment.Item("X")="1" 等索引
+                    # 屬性賦值原報「此物件不可賦值」/洩漏 IndexError
+                    args = [self._eval(a) if a is not None else EMPTY
+                            for a in node[3]]
+                    return Ref(
+                        lambda: obj.call_member(
+                            mname, [Ref.of_value(a) for a in args], line),
+                        lambda v: obj.qm_set_indexed(mname, args, v, line))
                 if isinstance(obj, _ClassInstance):
                     prop = obj._prop(mname.lower())
                     if prop is not None and ("let" in prop or "set" in prop):
@@ -4860,21 +4946,33 @@ class QMEngine:
                 if isinstance(a, datetime.datetime):
                     return a + datetime.timedelta(days=to_number(b, line))
                 return b + datetime.timedelta(days=to_number(a, line))
-            return to_number(a, line) + to_number(b, line)
+            result = to_number(a, line) + to_number(b, line)
+            if isinstance(result, float) and not math.isfinite(result):
+                raise QMError("溢位：運算結果超出 Double 範圍", line)
+            return result
         if op == "-":
             if isinstance(a, datetime.datetime) and \
                     isinstance(b, datetime.datetime):
                 return (a - b).total_seconds() / 86400.0
             if isinstance(a, datetime.datetime):
                 return a - datetime.timedelta(days=to_number(b, line))
-            return to_number(a, line) - to_number(b, line)
+            result = to_number(a, line) - to_number(b, line)
+            if isinstance(result, float) and not math.isfinite(result):
+                raise QMError("溢位：運算結果超出 Double 範圍", line)
+            return result
         if op == "*":
-            return to_number(a, line) * to_number(b, line)
+            result = to_number(a, line) * to_number(b, line)
+            if isinstance(result, float) and not math.isfinite(result):
+                raise QMError("溢位：運算結果超出 Double 範圍", line)
+            return result
         if op == "/":
             divisor = to_number(b, line)
             if divisor == 0:
                 raise QMError("除以零", line)
-            return to_number(a, line) / divisor
+            result = to_number(a, line) / divisor
+            if isinstance(result, float) and not math.isfinite(result):
+                raise QMError("溢位：運算結果超出 Double 範圍", line)
+            return result
         if op == "\\":
             # 操作數先銀行家捨入為整數（VBScript 語意）
             divisor = _bankers_int(b, line)
@@ -4947,11 +5045,23 @@ class QMEngine:
         callee = node[2]
         if callee[0] != "name":
             return False
-        try:
-            base = self._eval(callee)
-        except Exception:
-            return False
-        return isinstance(base, (list, _Dictionary))
+        # 清單15A：原以 _eval(callee) 判斷，參數為函數呼叫 F() 時
+        # callee 名稱 F 被當無括號函數先呼叫一次、之後參數再求值
+        # 一次（TracePrint F() 執行兩次、副作用加倍）。改只查變數
+        # 表（不求值）：僅變數本身持有陣列/Dictionary 才是索引。
+        key = callee[2].lower()
+        frame = self._frame()
+        if frame.is_proc and key in frame.locals:
+            value = frame.locals[key]
+            if isinstance(value, _ByRefMarker):
+                value = value.ref.value
+            return isinstance(value, (list, _Dictionary))
+        if key in self.globals:
+            return isinstance(self.globals[key], (list, _Dictionary))
+        if frame.this is not None and key in frame.this.fields:
+            return isinstance(frame.this.fields[key],
+                              (list, _Dictionary))
+        return False
 
     def _eval_call(self, node):
         _k, line, callee, arg_nodes = node
@@ -5090,8 +5200,10 @@ class QMEngine:
             if i < len(refs) and refs[i] is not None:
                 if byval:
                     value = refs[i].value
-                    frame.locals[pkey] = list(value) \
-                        if isinstance(value, list) else value
+                    # 清單15A：ByVal 陣列原淺複製，巢狀陣列與呼叫端
+                    # 共享（改 x(0)(0) 連帶改 a(0)(0)）；VBScript
+                    # ByVal 陣列為複製，同 copy_array 深複製。
+                    frame.locals[pkey] = copy_array(value)
                 else:
                     # ByRef：以 Ref 物件存入，讀寫經 _var_ref 轉接
                     frame.locals[pkey] = _ByRefMarker(refs[i])
@@ -5720,8 +5832,10 @@ def _b_midb(eng, refs, line):
 @_builtin("InStrB")
 def _b_instrb(eng, refs, line):
     vals = _vals(refs)
-    if len(vals) >= 3 and isinstance(vals[0], (int, float)):
-        start = int(vals[0]) - 1
+    if len(vals) >= 3 and isinstance(vals[0], (int, float, bool)):
+        # 清單15A：InStr(True,...) 原 int(True)=1 當起始位置 1；
+        # VBScript True=-1，起始位置須 >=1 應報錯（同 Mid/Left）。
+        start = _bankers_int(vals[0], line) - 1
         hay, needle = to_string(vals[1], line), to_string(vals[2], line)
     else:
         start = 0
@@ -5784,8 +5898,10 @@ def _b_mid(eng, refs, line):
 @_builtin("InStr")
 def _b_instr(eng, refs, line):
     vals = _vals(refs)
-    if len(vals) >= 3 and isinstance(vals[0], (int, float)):
-        start = int(vals[0]) - 1
+    if len(vals) >= 3 and isinstance(vals[0], (int, float, bool)):
+        # 清單15A：InStr(True,...) 原 int(True)=1 當起始位置 1；
+        # VBScript True=-1，起始位置須 >=1 應報錯（同 Mid/Left）。
+        start = _bankers_int(vals[0], line) - 1
         hay, needle = to_string(vals[1], line), to_string(vals[2], line)
         compare = int(to_number(vals[3], line)) if len(vals) > 3 else -1
     else:
@@ -5873,8 +5989,14 @@ def _b_string(eng, refs, line):
     if count < 0:
         raise QMError("String 長度不可為負數", line)
     value = _arg(refs, 1)
-    ch = chr(int(to_number(value, line))) if isinstance(value, (int, float)) \
-        else (to_string(value, line)[:1] or " ")
+    if isinstance(value, (int, float, bool)):
+        code = _bankers_int(value, line)
+        if not 0 <= code <= 65535:
+            # 清單15A：String(3,True) 原 chr(-1) 洩漏 Python ValueError
+            raise QMError("String 字元碼須為 0~65535", line)
+        ch = chr(code)
+    else:
+        ch = to_string(value, line)[:1] or " "
     return ch * count
 
 
@@ -6044,7 +6166,10 @@ def _b_lbound(eng, refs, line):
 @_builtin("IsArray")
 def _b_isarray(eng, refs, line):
     value = _arg(refs, 0)
-    return isinstance(value, list) and not isinstance(value, _ErasedArray)
+    # 清單15A：Erase 後動態陣列 IsArray 原回 False；VBScript Erase
+    # 釋放元素但變數仍為陣列（IsEmpty=False、UBound 報錯，語法
+    # 支援度 Erase 動態列），IsArray 應為 True。
+    return isinstance(value, list)
 
 
 # ---- 型別轉換與判斷
@@ -6188,6 +6313,10 @@ def _b_ismissing(eng, refs, line):
 @_builtin("TypeName")
 def _b_typename(eng, refs, line):
     value = _arg(refs, 0)
+    if value is MISSING:
+        # 清單15A：TypeName(缺省 Optional) 原外洩內部類名 _Missing；
+        # VBScript 缺省參數為 Error 子型別（推定標準語意）。
+        return "Error"
     if value is EMPTY:
         return "Empty"
     if value is NULL:
@@ -6220,6 +6349,8 @@ def _b_typename(eng, refs, line):
 @_builtin("VarType")
 def _b_vartype(eng, refs, line):
     value = _arg(refs, 0)
+    if value is MISSING:
+        return 10       # vbError（清單15A，同 TypeName 缺省參數）
     if value is EMPTY:
         return 0
     if value is NULL:
@@ -6375,6 +6506,14 @@ def _b_dateadd(eng, refs, line):
     interval = _str(refs, 0, line).lower()
     number = _int(refs, 1, line)
     dt = _parse_date(_arg(refs, 2), line)
+    try:
+        return _dateadd_inner(interval, number, dt, line)
+    except (OverflowError, ValueError):
+        # 清單15A：DateAdd 溢位原洩漏 Python ValueError 英文例外
+        raise QMError("DateAdd 日期超出可表示範圍", line)
+
+
+def _dateadd_inner(interval, number, dt, line):
     if interval == "yyyy":
         return _add_months(dt, number * 12)
     if interval == "q":
@@ -6532,6 +6671,12 @@ def _format_number(value, refs, line, percent=False, currency=False):
     leading = _int(refs, 2, line, -2)
     parens = _int(refs, 3, line, -2)
     group = _int(refs, 4, line, -2)
+    # 清單15A：三態參數只收 -2 預設/-1 True/0 False（VBScript
+    # vbUseDefault/vbTrue/vbFalse），原 2/5 等默默當某種開關。
+    for _tri in (leading, parens, group):
+        if _tri not in (-2, -1, 0):
+            raise QMError("Format 前導零/括號負數/分組參數須為 "
+                          "-2、-1 或 0", line)
     if percent:
         value = value * 100
     spec = "%s.%df" % ("," if group != 0 else "", decimals)
@@ -6697,9 +6842,28 @@ def _b_sebuild(eng, refs, line):
     return 0
 
 
+class _Picture(QMObject):
+    qm_type_name = "Picture"
+
+    def __init__(self, path):
+        self.path = path
+
+    def get_member(self, name, line=0):
+        if name.lower() in ("path", "filename"):
+            return self.path
+        return super().get_member(name, line)
+
+
 @_builtin("LoadPicture")
 def _b_loadpicture(eng, refs, line):
-    return _str(refs, 0, line)
+    # 清單15A：LoadPicture 原回傳路徑字串，Set p=LoadPicture(...)
+    # 報「Set 需要物件」、檔案不存在也不報錯；VBScript 回傳
+    # Picture 物件、檔案不存在為錯誤（推定錯誤形式）。
+    path = _str(refs, 0, line)
+    resolved = _resolve_win_path(path, getattr(eng, "base_dir", ""))
+    if not os.path.isfile(resolved):
+        raise QMError("LoadPicture 找不到圖片檔案：%s" % path, line)
+    return _Picture(resolved)
 
 
 class _XmlHttp(QMObject):
@@ -7078,7 +7242,13 @@ def _call_sim(backend, name, *args, **kwargs):
 def _make_key_command(action, suffix):
     def fn(eng, refs, line):
         _require(refs, 1, "Key" + action, line)
-        vk = parse_key(_arg(refs, 0))
+        try:
+            vk = parse_key(_arg(refs, 0))
+        except ValueError as exc:
+            # 清單15優先：錄製腳本 KeyPress "R",1 形式本身正確；
+            # 但鍵名寫錯時原洩漏 Python ValueError（UI 可能只見
+            # 無反應），改繁中 QMError 帶行號明確報錯。
+            raise QMError("Key%s %s" % (action, exc), line)
         # 清單9：KeyPress 0/滑鼠熱鍵碼（32769–32779，MENU 209）
         # 不是鍵盤 VK，原原樣送 backend 模擬出未知按鍵
         if not 1 <= vk <= 254:
