@@ -20,6 +20,7 @@ from qm_tools import (FONT, FONT_SMALL, FONT_BOLD, FONT_TITLE, CODE_FONT,
                       COLOR_BG, COLOR_BLUE, COLOR_GREEN, COLOR_GREEN_LIGHT,
                       UiBridge, UserVarPanel,
                       parse_uservars_safe, hotkey_display, center_window,
+                      HotkeyModeListener,
                       package_history_add, package_history_delete)
 
 IMPORT_ERRORS = []
@@ -28,10 +29,11 @@ try:
 except Exception:  # 缺 qm_icons.py 時退回純文字
     qm_icons = None
 try:
-    from qm_script import load_q, parse_key
+    from qm_script import load_q, parse_key, normalize_hotkey
 except Exception as _e:
     IMPORT_ERRORS.append("qm_script 載入失敗：%s" % _e)
     load_q = parse_key = None
+    normalize_hotkey = lambda vk, mod=0: (0, 0)  # noqa: E731
 try:
     from qm_engine import QMEngine
 except Exception as _e:
@@ -229,8 +231,8 @@ def load_elf_config(script_path=None, base_dir=None):
 
     def _int(key, fallback=0):
         try:
-            return int(_get(key, str(fallback)) or fallback)
-        except (TypeError, ValueError):
+            return int(float(_get(key, str(fallback)) or fallback))
+        except (TypeError, ValueError, OverflowError):
             return fallback
 
     config["name"] = _get("name")
@@ -242,8 +244,9 @@ def load_elf_config(script_path=None, base_dir=None):
         config["auto_run_enabled"] = 1 if _int("auto_run_enabled", 0) else 0
     else:   # 舊版 ini：秒數>0 即自動執行
         config["auto_run_enabled"] = 1 if config["auto_run_seconds"] > 0 else 0
-    config["stop_hotkey"] = _int("stop_hotkey", 0)
-    config["stop_hotkey_mod"] = _int("stop_hotkey_mod", 0)
+    # 清單9：小精靈.ini 中止熱鍵正規化（滑鼠碼保留、mod 遮罩）
+    config["stop_hotkey"], config["stop_hotkey_mod"] = normalize_hotkey(
+        _int("stop_hotkey", 0), _int("stop_hotkey_mod", 0))
     config["history_version"] = _get("history_version", "1") or "1"
     config["history_versions"] = [
         v for v in _get("history_versions", "").split(",") if v] or \
@@ -330,29 +333,57 @@ def countdown_next(remaining):
 
 def stop_hotkey_for(config, general):
     """默認中止熱鍵（純邏輯）：製作設定優先；有 ini 但未設→F12(123，
-    DIALOG 352 預設）；無 ini→腳本自身 StopHotkey。回傳 (vk, mod)。"""
+    DIALOG 352 預設）；無 ini→腳本自身 StopHotkey。回傳 (vk, mod)。
+    清單9：值正規化（'123.0'/mod 越界/滑鼠中止碼 32771 範例保留）；
+    腳本 StopHotkey=0/非法→F12（STRING 62032 沒有指定中止熱鍵）。"""
     config = config or {}
     general = general or {}
-    def _safe_int(value, fallback=0):
-        try:
-            return int(value or fallback)
-        except (TypeError, ValueError):
-            return fallback
-
-    if _safe_int(config.get("stop_hotkey")):
-        return _safe_int(config["stop_hotkey"]), \
-            _safe_int(config.get("stop_hotkey_mod"))
+    vk, mod = normalize_hotkey(config.get("stop_hotkey"),
+                               config.get("stop_hotkey_mod"))
+    if vk:
+        return vk, mod
     if config.get("has_ini"):
         return 123, 0
-    # Step16C：.Q StopHotkey 非數字原 int() 崩潰小精靈啟動。
-    return _safe_int(general.get("StopHotkey", 123), 123) or 123, \
-        _safe_int(general.get("StopHotkeyMod", 0))
+    vk, mod = normalize_hotkey(general.get("StopHotkey", 123),
+                               general.get("StopHotkeyMod", 0))
+    return (vk, mod) if vk else (123, 0)
 
 
 def hotkey_action(hotkey_id):
-    """熱鍵 id→動作（純邏輯）：1 啟動/2 暫停繼續/3 中止。"""
+    """熱鍵 id→動作（純邏輯）：1 啟動/2 暫停繼續/3 中止。
+    清單9：字串數字 id 可辨識，bool 不冒充 id=1。"""
+    if isinstance(hotkey_id, bool):
+        return None
+    try:
+        hotkey_id = int(hotkey_id)
+    except (TypeError, ValueError):
+        return None
     return {1: "run", 2: "pause", 3: "stop"}.get(hotkey_id)
 
+
+def dedupe_hotkey_specs(specs):
+    """[(id, vk, mod)] 去重（純邏輯，清單9）：同 (vk,mod) 多動作時
+    RegisterHotKey 只會成功一個、輪詢卻全觸發，行為不一致；
+    統一保留優先序 中止(3)>暫停(2)>啟動(1)，其餘捨棄。
+    回傳 (保留清單, 捨棄 id 清單)。"""
+    best = {}
+    dropped = []
+    for hid, vk, mod in specs:
+        vk, mod = normalize_hotkey(vk, mod)
+        if not vk:
+            dropped.append(hid)
+            continue
+        key = (vk, mod)
+        if key in best:
+            old = best[key]
+            if hid > old[0]:
+                dropped.append(old[0])
+                best[key] = (hid, vk, mod)
+            else:
+                dropped.append(hid)
+        else:
+            best[key] = (hid, vk, mod)
+    return sorted(best.values()), dropped
 
 def move_script_entry(entries, index, delta):
     """腳本清單上移/下移（純邏輯，DIALOG 352）：回傳 (新清單, 新序號)，
@@ -703,31 +734,38 @@ class RunnerWindow:
             except Exception:
                 pass
             self.hotkeys = None
-        if HotkeyListener is None:
+        if HotkeyListener is None and HotkeyModeListener is None:
             return
         try:
-            self.hotkeys = HotkeyListener(self._on_hotkey)
-            begin = int(general.get("BeginHotkey", 121) or 0)
-            pause = int(general.get("PauseHotkey", 0) or 0)
-            stop = int(general.get("StopHotkey", 123) or 0)
-            # 滑鼠熱鍵碼 32769~32779（範例鼠標熱鍵功能.Q=32771左鍵雙擊）
-            # 不能用 RegisterHotKey 註冊，跳過並提示改用視窗按鈕
-            for hid, vk, mod in ((1, begin, "BeginHotkeyMod"),
-                                 (2, pause, "PauseHotkeyMod"),
-                                 (3, stop, "StopHotkeyMod")):
-                if not vk:
-                    continue
-                if 32769 <= vk <= 32779:
-                    self._append_output(
-                        "滑鼠熱鍵「%s」無法以全域熱鍵註冊，請用視窗按鈕。"
-                        % hotkey_display(vk, 0))
-                    continue
-                self.hotkeys.register(hid, vk, int(general.get(mod, 0) or 0))
+            # 清單9：滑鼠熱鍵（MENU 209，範例 BeginHotkey=32771 左鍵雙擊、
+            # StopHotkey=32771）改走 HotkeyModeListener 增強模式
+            # （鍵盤 RegisterHotKey＋滑鼠輪詢），不再跳過叫使用者按鈕。
+            if HotkeyModeListener is not None:
+                self.hotkeys = HotkeyModeListener(self._on_hotkey, 1)
+            else:
+                self.hotkeys = HotkeyListener(self._on_hotkey)
+            specs = []
+            for hid, key, mod_key in (
+                    (1, "BeginHotkey", "BeginHotkeyMod"),
+                    (2, "PauseHotkey", "PauseHotkeyMod"),
+                    (3, "StopHotkey", "StopHotkeyMod")):
+                vk, mod = normalize_hotkey(
+                    general.get(key, 121 if hid == 1 else
+                                123 if hid == 3 else 0),
+                    general.get(mod_key, 0))
+                if vk:
+                    specs.append((hid, vk, mod))
+            specs, dropped = dedupe_hotkey_specs(specs)
+            for hid in dropped:
+                self._append_output(
+                    "熱鍵重複設定，%s 熱鍵未註冊（中止優先）。"
+                    % {1: "啟動", 2: "暫停/繼續", 3: "中止"}.get(hid, hid))
+            for hid, vk, mod in specs:
+                self.hotkeys.register(hid, vk, mod)
             self.hotkeys.start()
         except Exception as exc:
             self._append_output("全域熱鍵註冊失敗（仍可用視窗按鈕）：%s" % exc)
             self.hotkeys = None
-
     def _on_hotkey(self, hotkey_id):
         # 熱鍵執行緒呼叫：只丟佇列，不可直接碰 tk（after 非執行緒安全）
         self._hotkey_queue.put(hotkey_id)

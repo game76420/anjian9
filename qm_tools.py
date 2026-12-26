@@ -27,11 +27,13 @@ from tkinter import ttk, messagebox, filedialog
 IMPORT_ERRORS = []
 try:
     from qm_script import hotkey_name as _hotkey_name, parse_uservars as _parse_uservars
+    from qm_script import normalize_hotkey as _normalize_hotkey
     from qm_script import ANNOTATION_COLORS as _SCRIPT_ANNOTATION_COLORS
     from qm_script import load_annotation_colors as _script_load_annotation
 except Exception as _e:  # pragma: no cover
     IMPORT_ERRORS.append("qm_script 載入失敗：%s" % _e)
     _hotkey_name = None
+    _normalize_hotkey = None
     _parse_uservars = None
     _SCRIPT_ANNOTATION_COLORS = None
     _script_load_annotation = None
@@ -152,10 +154,13 @@ _VK_NAMES = {0: "無", 8: "Backspace", 9: "Tab", 13: "Enter", 16: "Shift",
              17: "Ctrl", 18: "Alt", 19: "Pause", 20: "CapsLock", 27: "Esc",
              32: "Space", 33: "PageUp", 34: "PageDown", 35: "End", 36: "Home",
              37: "Left", 38: "Up", 39: "Right", 40: "Down", 45: "Insert",
-             46: "Delete", 91: "Win", 92: "RWin",
+             46: "Delete", 91: "LWin", 92: "RWin",
              # 清單7：vk_display 原缺 Apps/左右修飾鍵顯示（回「鍵93」等）
              93: "Apps", 160: "LShift", 161: "RShift", 162: "LCtrl",
              163: "RCtrl", 164: "LAlt", 165: "RAlt",
+             # 清單9：vk_display 補 Clear/PrintScreen/滑鼠按鈕 VK
+             1: "左鍵", 2: "右鍵", 3: "Cancel", 4: "中鍵",
+             5: "X1鍵", 6: "X2鍵", 12: "Clear", 44: "PrintScreen",
              106: "Num*", 107: "Num+", 109: "Num-",
              110: "Num.", 111: "Num/", 144: "NumLock", 145: "ScrollLock",
              186: ";", 187: "=", 188: ",", 189: "-", 190: ".", 191: "/",
@@ -184,12 +189,27 @@ _MOUSE_HOTKEY_BUTTON = {
 }
 
 
+def _norm_hotkey(vk, mod=0):
+    if _normalize_hotkey is not None:
+        return _normalize_hotkey(vk, mod)
+    try:
+        vk, mod = int(vk or 0), int(mod or 0) & 7
+    except (TypeError, ValueError):
+        return 0, 0
+    return (vk, mod) if 1 <= vk <= 254 or vk in _MOUSE_HOTKEY_LABELS \
+        else (0, 0)
+
+
 def is_mouse_hotkey(vk):
-    return int(vk or 0) in _MOUSE_HOTKEY_LABELS
+    # 清單9：非數字 vk 原 ValueError 崩潰，改回 False
+    vk, _mod = _norm_hotkey(vk, 0)
+    return vk in _MOUSE_HOTKEY_LABELS
 
 
 def vk_display(vk):
-    vk = int(vk or 0)
+    vk, _mod = _norm_hotkey(vk, 0)
+    if not vk:
+        return "無"
     if vk in _MOUSE_HOTKEY_LABELS:
         return _MOUSE_HOTKEY_LABELS[vk]
     if vk in _VK_NAMES:
@@ -200,19 +220,11 @@ def vk_display(vk):
 
 
 def hotkey_display(vk, mod=0):
-    """mod 位元：1=Alt、2=Ctrl、4=Shift（依 INTERFACE 規格）。"""
-    vk = int(vk or 0)
-    mod = int(mod or 0)
-    if vk in _MOUSE_HOTKEY_LABELS:
-        parts = []
-        if mod & 2:
-            parts.append("Ctrl")
-        if mod & 1:
-            parts.append("Alt")
-        if mod & 4:
-            parts.append("Shift")
-        parts.append(_MOUSE_HOTKEY_LABELS[vk])
-        return "+".join(parts)
+    """mod 位元：1=Alt、2=Ctrl、4=Shift（既有慣例）。
+    清單9：非法 vk/mod 不崩潰回「無」、mod 遮罩、修飾鍵主鍵去重複。"""
+    vk, mod = _norm_hotkey(vk, mod)
+    if not vk:
+        return "無"
     if _hotkey_name is not None:
         try:
             name = _hotkey_name(vk, mod)
@@ -220,8 +232,6 @@ def hotkey_display(vk, mod=0):
                 return name
         except Exception:
             pass
-    if not vk:
-        return "無"
     parts = []
     if mod & 2:
         parts.append("Ctrl")
@@ -231,7 +241,6 @@ def hotkey_display(vk, mod=0):
         parts.append("Shift")
     parts.append(vk_display(vk))
     return "+".join(parts)
-
 
 def parse_uservars_safe(code):
     if _parse_uservars is not None:
@@ -506,6 +515,12 @@ _MODIFIER_KEYSYMS = {"Shift_L", "Shift_R", "Control_L", "Control_R",
 class HotkeyCapture(ttk.Frame):
     """按一下按鈕後擷取下一個按鍵（含 Ctrl/Alt/Shift 組合），✕ 清除。"""
 
+    # 擷取期間暫停全域熱鍵的回呼（主視窗註冊）：已 RegisterHotKey 的
+    # F10 等會被系統吃掉、Tk 收不到，擷取框永遠停在「請按熱鍵…」；
+    # 輪詢/hook 模式則會誤觸原動作。開始擷取呼叫 suspend、結束 resume。
+    suspend_hooks = []
+    _active = None
+
     def __init__(self, parent, vk=0, mod=0, width=14, on_change=None):
         super().__init__(parent)
         self._vk = int(vk or 0)
@@ -517,7 +532,12 @@ class HotkeyCapture(ttk.Frame):
         ttk.Button(self, text="✕", width=3, command=self.clear).pack(side="left", padx=(2, 0))
         # MENU 209：右鍵選單 鍵盤熱鍵(Shift/Ctrl/Alt)/滑鼠熱鍵(左/右/中/滾輪)
         self.button.bind("<Button-3>", self._popup_menu)
+        self.bind("<Destroy>", self._on_destroy)
         self._refresh()
+
+    def _on_destroy(self, event):
+        if event.widget is self and self._capturing:
+            self._stop_capture()
 
     def _popup_menu(self, event):
         menu = tk.Menu(self, tearoff=0, font=FONT)
@@ -571,16 +591,55 @@ class HotkeyCapture(ttk.Frame):
     def _start_capture(self):
         if self._capturing:
             return
+        # 同頁另一擷取框進行中：先取消它，避免兩框同時卡「請按熱鍵…」
+        active = HotkeyCapture._active
+        if active is not None and active is not self:
+            try:
+                active._stop_capture()
+            except tk.TclError:
+                pass
+        HotkeyCapture._active = self
         self._capturing = True
+        for hook in list(HotkeyCapture.suspend_hooks):
+            try:
+                hook(True)
+            except Exception:
+                pass
         self.button.configure(text="請按熱鍵…")
-        self.bind_all("<KeyPress>", self._on_key)
+        # F10 是選單啟動鍵：Tk 處理後事件不到 "all" bindtag（實測
+        # widget/toplevel 看得到、bind_all 看不到），只綁 bind_all 時
+        # F10 永遠擷取不到（網友反應啟動/停止熱鍵設不了 F9/F10）。
+        # 改綁按鈕本身（bindtag 最先，return "break" 可攔編輯器
+        # toplevel 的 F10 調試/F12 中止綁定）＋所在 toplevel；
+        # 不用 unbind_all，避免清掉其他擷取者的 <KeyPress> 綁定。
+        self._capture_binds = []
+        for widget in (self.button, self.winfo_toplevel()):
+            funcid = widget.bind("<KeyPress>", self._on_key, add="+")
+            self._capture_binds.append((widget, funcid))
+        self.button.focus_set()
 
     def _stop_capture(self):
+        was_capturing = self._capturing
         self._capturing = False
-        self.unbind_all("<KeyPress>")
+        if HotkeyCapture._active is self:
+            HotkeyCapture._active = None
+        if was_capturing:
+            for hook in list(HotkeyCapture.suspend_hooks):
+                try:
+                    hook(False)
+                except Exception:
+                    pass
+        for widget, funcid in getattr(self, "_capture_binds", []):
+            try:
+                widget.unbind("<KeyPress>", funcid)
+            except tk.TclError:
+                pass
+        self._capture_binds = []
         self._refresh()
 
     def _on_key(self, event):
+        if not self._capturing:
+            return None
         if event.keysym in _MODIFIER_KEYSYMS:
             return "break"
         if event.keysym == "Escape":
@@ -652,7 +711,18 @@ class HotkeyModeListener:
         self._inner = None          # 增強模式的 RegisterHotkey listener
 
     def register(self, hotkey_id, vk, mod=0):
-        self._registered[int(hotkey_id)] = (int(vk), int(mod))
+        # 清單9：非法 id/vk 不崩潰、同 id 非法值移除舊註冊、mod 遮罩
+        try:
+            hotkey_id = int(hotkey_id)
+        except (TypeError, ValueError):
+            return
+        vk, mod = _norm_hotkey(vk, mod)
+        if not vk:
+            self._registered.pop(hotkey_id, None)
+            if self._inner is not None:
+                self._inner.register(hotkey_id, 0, 0)
+            return
+        self._registered[hotkey_id] = (vk, mod)
         # 滑鼠熱鍵（MENU 209，32769~32779）RegisterHotKey 不支援，
         # 改由輪詢/滑鼠 hook 處理，不送進增強模式內層。
         if self._inner is not None and not is_mouse_hotkey(vk):
@@ -705,8 +775,14 @@ class HotkeyModeListener:
             except Exception:
                 pass
 
-    def _mod_down(self, user32, mod):
+    def _mod_down(self, user32, mod, main_vk=0):
+        # 清單9：主鍵即修飾鍵（Shift/Ctrl/Alt 本身）時不要求該
+        # 修飾鍵「未按下」，否則精確比對永遠不成立、熱鍵永不觸發
+        _main_bit = {16: 4, 160: 4, 161: 4, 17: 2, 162: 2, 163: 2,
+                     18: 1, 164: 1, 165: 1}.get(main_vk, 0)
         for bit, vk in _MOD_VKS:
+            if bit == _main_bit:
+                continue
             down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
             if bool(mod & bit) != down:
                 return False
@@ -733,9 +809,14 @@ class HotkeyModeListener:
                     if not btn:      # 滾輪：輪詢不支援
                         continue
                     down = bool(user32.GetAsyncKeyState(btn) & 0x8000)
-                    mod_ok = self._mod_down(user32, mod)
+                    mod_ok = self._mod_down(user32, mod, vk)
                     prev = was_down.get(hid, False)
-                    if mod_ok:
+                    # 清單9：彈起熱鍵以按下當下修飾狀態為準，先放開
+                    # Ctrl 再放開滑鼠仍觸發（原 mod_ok 變 False 漏觸發）
+                    if down and not prev:
+                        last_press[(hid, "mod")] = mod_ok
+                    if mod_ok or (action == "up" and prev and not down
+                                  and last_press.get((hid, "mod"))):
                         if action == "down" and down and not prev:
                             self._fire(hid)
                         elif action == "up" and prev and not down:
@@ -752,7 +833,7 @@ class HotkeyModeListener:
                 if mouse_only:
                     continue
                 down = bool(vk and (user32.GetAsyncKeyState(vk) & 0x8000)
-                            and self._mod_down(user32, mod))
+                            and self._mod_down(user32, mod, vk))
                 if down and not was_down.get(hid):
                     self._fire(hid)
                 was_down[hid] = down
@@ -774,18 +855,26 @@ class HotkeyModeListener:
                         ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
                         ("dwExtraInfo", ctypes.c_void_p)]
 
+        _keys_down = set()
+
         def kb_proc(code, wparam, lparam):
-            if code >= 0 and wparam in (0x0100, 0x0104):
+            if code >= 0 and wparam in (0x0100, 0x0104, 0x0101, 0x0105):
                 info = ctypes.cast(
                     lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                if not (info.flags & 0x10):     # 非腳本注入按鍵
-                    vk = int(info.vkCode)
-                    for hid, (rvk, mod) in list(self._registered.items()):
-                        if rvk == vk and self._mod_down(user32, mod):
-                            try:
-                                self.callback(hid)
-                            except Exception:
-                                pass
+                vk = int(info.vkCode)
+                if wparam in (0x0101, 0x0105):  # KEYUP/SYSKEYUP
+                    _keys_down.discard(vk)
+                elif not (info.flags & 0x10):   # 非腳本注入按鍵
+                    # 清單9：長按自動重複（WM_KEYDOWN 連發）只觸發一次，
+                    # 與普通模式輪詢邊緣觸發一致
+                    repeat = vk in _keys_down
+                    _keys_down.add(vk)
+                    if not repeat:
+                        for hid, (rvk, mod) in list(
+                                self._registered.items()):
+                            if rvk == vk and self._mod_down(
+                                    user32, mod, vk):
+                                self._fire(hid)
             return user32.CallNextHookEx(None, code, wparam, lparam)
 
         # 滑鼠熱鍵（MENU 209）：WH_MOUSE_LL，含滾輪上下
@@ -809,7 +898,9 @@ class HotkeyModeListener:
                     if wparam == 0x020A:        # WM_MOUSEWHEEL
                         delta = ctypes.c_short(
                             (info.mouseData >> 16) & 0xFFFF).value
-                        action = "wheel_up" if delta > 0 else "wheel_down"
+                        # 清單9：delta=0 不誤判滾輪向下
+                        action = ("wheel_up" if delta > 0 else
+                                  "wheel_down" if delta < 0 else None)
                         btn = 0
                     else:
                         btn, action = _mouse_msgs.get(wparam, (None, None))
@@ -817,7 +908,7 @@ class HotkeyModeListener:
                         for hid, (rvk, mod) in list(
                                 self._registered.items()):
                             if _MOUSE_HOTKEY_BUTTON.get(rvk) == (btn, action) \
-                                    and self._mod_down(user32, mod):
+                                    and self._mod_down(user32, mod, rvk):
                                 self._fire(hid)
             return user32.CallNextHookEx(None, code, wparam, lparam)
 
@@ -5216,8 +5307,11 @@ def make_package(qscript, out_zip, name=None, description_text=None,
                 "include_ui": "1" if include_ui else "0",
                 "auto_run_enabled": "1" if auto_enabled else "0",
                 "auto_run_seconds": str(auto_secs),
-                "stop_hotkey": str(int(stop_hotkey or 0)),
-                "stop_hotkey_mod": str(int(stop_hotkey_mod or 0)),
+                # 清單9：打包中止熱鍵正規化（非法值原 int() 崩潰打包）
+                "stop_hotkey": str(_norm_hotkey(
+                    stop_hotkey, stop_hotkey_mod)[0]),
+                "stop_hotkey_mod": str(_norm_hotkey(
+                    stop_hotkey, stop_hotkey_mod)[1]),
                 "selected_index": str(selected),
                 "scripts_count": str(len(script_arcs)),
                 "history_version": str(history_version or "1"),

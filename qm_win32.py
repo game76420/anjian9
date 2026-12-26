@@ -1583,6 +1583,23 @@ class Backend:
 # 對應 WinAPI RegisterHotKey 的 MOD_ALT=1、MOD_CONTROL=2、MOD_SHIFT=4，恰好相同。
 
 
+def _normalize_register_hotkey(vk, mod):
+    """RegisterHotKey 參數正規化（清單9）：滑鼠熱鍵碼 32769–32779
+    （MENU 209）與非法/越界 vk 回 (0,0) 不送 RegisterHotKey；
+    mod 只留 MOD_ALT|CONTROL|SHIFT=1|2|4；字串/浮點寬容轉換，
+    bool 不冒充鍵碼。"""
+    if isinstance(vk, bool) or isinstance(mod, bool):
+        return 0, 0
+    try:
+        vk = int(float(str(vk).strip())) if isinstance(vk, str) else int(vk)
+        mod = int(float(str(mod).strip())) if isinstance(mod, str) else int(mod or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0, 0
+    if not 1 <= vk <= 254:
+        return 0, 0
+    return vk, mod & 7
+
+
 class HotkeyListener:
     """全域熱鍵監聽：Windows 用 RegisterHotKey + 訊息迴圈執行緒；
     非 Windows 為 no-op（register 仍記錄，方便測試檢查）。
@@ -1600,7 +1617,16 @@ class HotkeyListener:
         self._ready = threading.Event()
 
     def register(self, hotkey_id, vk, mod=0):
-        self._registered[int(hotkey_id)] = (int(vk), int(mod))
+        # 清單9：非法 id/vk 不崩潰、不殘留舊註冊（同 id 覆寫/移除）
+        try:
+            hotkey_id = int(hotkey_id)
+        except (TypeError, ValueError):
+            return
+        vk, mod = _normalize_register_hotkey(vk, mod)
+        if not vk:
+            self._registered.pop(hotkey_id, None)
+        else:
+            self._registered[hotkey_id] = (vk, mod)
         if self.is_windows and self._running and self._thread_id:
             # 訊息執行緒中註冊才有效；以自訂訊息請該執行緒代為註冊
             ctypes.windll.user32.PostThreadMessageW(

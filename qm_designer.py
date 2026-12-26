@@ -417,6 +417,51 @@ def prepare_run_code(qscript, values):
 
 
 # ---------------------------------------------------------------- 運行表單
+# 清單9：設計器 Hotkey 控件擷取正規化（DIALOG 148 msctls_hotkey32
+# 按鍵組合；顯示名與 qm_script.hotkey_name 一致可 round-trip）
+_HOTKEY_KEYSYM_NAMES = {
+    "Return": "Enter", "KP_Enter": "Enter", "Escape": "Esc",
+    "Prior": "PageUp", "Next": "PageDown", "space": "Space",
+    "BackSpace": "Backspace", "Delete": "Delete", "Insert": "Insert",
+    "Caps_Lock": "CapsLock", "Num_Lock": "NumLock",
+    "Scroll_Lock": "ScrollLock", "Pause": "Pause",
+    "Print": "PrintScreen", "Sys_Req": "PrintScreen",
+    "semicolon": ";", "equal": "=", "comma": ",", "minus": "-",
+    "period": ".", "slash": "/", "grave": "`", "bracketleft": "[",
+    "backslash": "\\", "bracketright": "]", "apostrophe": "'",
+    "KP_Multiply": "Num*", "KP_Add": "Num+", "KP_Subtract": "Num-",
+    "KP_Decimal": "Num.", "KP_Divide": "Num/",
+}
+_HOTKEY_MODIFIER_KEYSYMS = {"Shift_L", "Shift_R", "Control_L",
+                            "Control_R", "Alt_L", "Alt_R",
+                            "Super_L", "Super_R", "Meta_L", "Meta_R"}
+
+
+def format_captured_hotkey(keysym, state=0):
+    """tk keysym+state → 熱鍵顯示字串；修飾鍵本身回 None（等待主鍵），
+    Esc/Backspace/Delete 無修飾鍵時回「無」（清除，推定：同
+    HotkeyCapture ✕ 清除語意）；Alt 認 0x8 與 Windows 0x20000。"""
+    if keysym in _HOTKEY_MODIFIER_KEYSYMS:
+        return None
+    state = state or 0
+    mods = []
+    if state & 0x4:
+        mods.append("Ctrl")
+    if state & 0x8 or state & 0x20000:
+        mods.append("Alt")
+    if state & 0x1:
+        mods.append("Shift")
+    if keysym in ("Escape", "BackSpace", "Delete") and not mods:
+        return "無"
+    if keysym.startswith("KP_") and keysym[3:].isdigit():
+        name = "Num" + keysym[3:]
+    elif len(keysym) == 1:
+        name = keysym.upper()
+    else:
+        name = _HOTKEY_KEYSYM_NAMES.get(keysym, keysym)
+    return "+".join(mods + [name])
+
+
 class _SetupForm(tk.Toplevel):
     def __init__(self, parent, qscript, values=None):
         super().__init__(parent)
@@ -690,19 +735,11 @@ class _SetupForm(tk.Toplevel):
         self._pending_event = "%s.%s" % (name, event)
 
     def _capture_hotkey(self, event, var, name):
-        if event.keysym not in ("Shift_L", "Shift_R", "Control_L",
-                                "Control_R", "Alt_L", "Alt_R"):
-            mods = []
-            if event.state & 0x4:
-                mods.append("Ctrl")
-            if event.state & 0x8:
-                mods.append("Alt")
-            if event.state & 0x1:
-                mods.append("Shift")
-            var.set("+".join(mods + [event.keysym]))  # 保留修飾鍵
+        text = format_captured_hotkey(event.keysym, event.state)
+        if text is not None:
+            var.set(text)
             self._note_event(name, "Hotkey")
         return "break"
-
     def _collect(self):
         result = {}
         for name, var in self._vars.items():

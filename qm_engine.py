@@ -6956,6 +6956,11 @@ def _make_key_command(action, suffix):
     def fn(eng, refs, line):
         _require(refs, 1, "Key" + action, line)
         vk = parse_key(_arg(refs, 0))
+        # 清單9：KeyPress 0/滑鼠熱鍵碼（32769–32779，MENU 209）
+        # 不是鍵盤 VK，原原樣送 backend 模擬出未知按鍵
+        if not 1 <= vk <= 254:
+            raise QMError("Key%s 鍵碼 %s 不是有效的鍵盤虛擬鍵碼"
+                          % (action, vk), line)
         count = _int(refs, 1, line, 1)
         backend = _backend(eng, line)
         sim = _sim_of(eng, suffix)
@@ -6988,9 +6993,14 @@ def _wait_backend(eng, fn_name, line):
     """
     backend = _backend(eng, line)
     box = []
-    th = threading.Thread(
-        target=lambda: box.append(getattr(backend, fn_name)()),
-        daemon=True)
+
+    def _run_wait():
+        try:
+            box.append(getattr(backend, fn_name)())
+        except Exception as exc:  # 清單9：等待執行緒例外原被吞掉回 Empty
+            box.append(exc)
+
+    th = threading.Thread(target=_run_wait, daemon=True)
     th.start()
     ctx = eng._ctx()
     while th.is_alive():
@@ -7006,6 +7016,8 @@ def _wait_backend(eng, fn_name, line):
         if ctx.stop_event.is_set() and ctx.tid != 0:
             raise _ExitThread()
         time.sleep(0.02)
+    if box and isinstance(box[0], Exception):
+        raise QMError("等待按鍵失敗：%s" % box[0], line)
     return box[0] if box else EMPTY
 
 

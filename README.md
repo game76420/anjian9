@@ -5773,3 +5773,207 @@ Windows 真機未驗證（Linux Mock 環境）。
   新增測試 evidence/test_list8.py。未改 qm_editor.py/
   qm_designer.py/qm_tools.py/按鍵精靈9.py（A/B 施工中），
   版號不動。
+
+## 反編譯修正清單9（Step16，共112項）
+
+證據：`evidence/decompile/main_dialogs.txt`（MENU 209 熱鍵右鍵選單、
+DIALOG 148 按鍵組合、DIALOG 182 調試啟動/中止/暫停/單步/步過、
+DIALOG 237 設置、DIALOG 238 熱鍵模式五式/全局熱鍵、STRING
+61990–62013/62025/62032）、`evidence/original/QuickMacroPortable/
+qmacro.ini`（[General] EndHotkey=123/Mod=0、[SysHokey]
+StepInHotkey=145/Mod=0、StepOverHotkey=145/Mod=4；SysHokey 為
+原版拼字）、66 支原版範例熱鍵值分布（BeginHotkey 121×61、122×3、
+32771×1、49×1；BeginHotkeyMod 0×65、2×1；PauseHotkey 0×65、
+120×1；StopHotkey 123×65、32771×1；其餘 Mod 全 0）。
+不重複清單1–8（已 grep 核對）；每項皆實際改程式碼，推定明標。
+未動 qm_tools.py HotkeyCapture 擷取核心與 qm_editor.py F10/F12
+綁定（主代理施工中）、未動版號。
+測試：`evidence/test_list9.py` PASS 88 / FAIL 0；迴歸
+test_list7 PASS 160、test_list8 PASS 55；Xvfb 主視窗+設定頁
+煙霧測試五功能列齊全。Windows 真機未驗證（Linux/Xvfb）。
+
+### 修飾鍵位元證據衝突（未翻轉既有慣例）
+既有慣例 1=Alt、2=Ctrl、4=Shift 與範例 BeginHotkeyMod=2
+（Ctrl+1 推定）及 RegisterHotKey MOD_* 相符；但 DIALOG 182
+「步過[Alt+ScrollLock]」與 qmacro.ini StepOverHotkeyMod=4
+若同指預設，則 4=Alt（msctls_hotkey32 HOTKEYF_SHIFT=1/
+CONTROL=2/ALT=4、MENU 209 順序 Shift/Ctrl/Alt 亦指向此）。
+樣本 ini 可能為使用者自訂值，無直接證據定案，故本清單不翻轉
+全域慣例（翻轉須連 HotkeyCapture 擷取核心一併改，主代理範圍），
+僅在此明標衝突待 chang 真機確認原版步過熱鍵實際組合。
+
+### A 熱鍵正規化/顯示/解析 qm_script.py（34項）
+1. 新增 normalize_hotkey：非法 vk（abc/None）→(0,0) 無熱鍵
+   （PauseHotkey=0 範例證據），原 hotkey_name 回「無」但各呼叫端
+   int() 崩潰。
+2. mod 只留 1|2|4（MENU 209 只有 Shift/Ctrl/Alt），越界位元遮罩。
+3. vk=0 時 mod 歸 0，清除熱鍵不殘留修飾鍵（HotkeyCapture ✕ 語意）。
+4. 滑鼠熱鍵碼只認 32769–32779（MENU 209 十一項），32780 起非法。
+5. '121.0'/'2' 浮點字串寬容轉換（.Q/ini 手改值）。
+6. bool 不冒充鍵碼（True 原變左鍵 VK 1）。
+7. 主鍵即 Shift（16/160/161）去掉 Shift mod，免「Shift+Shift」。
+8. 主鍵即 Ctrl/Alt（17/162/163、18/164/165）同上去重複。
+9. hotkey_name 非法值回「無」（原 vk_name 回原文 'abc'/'None'）。
+10. vk_name 補滑鼠按鈕 VK 1–6（左鍵/右鍵/Cancel/中鍵/X1/X2）。
+11. vk_name 補 Browser/Media/Launch VK 166–183 顯示名。
+12. vk_name 補 Kana/Kanji/Convert/NonConvert/Accept/ModeChange/
+    Sleep（21/25/28/29/30/31/95）。
+13. parse_key 認滑鼠熱鍵中文名十一項（MENU 209 原文，顯示可
+    round-trip；原報不認識的鍵名）。
+14. parse_key 認 Num*/Num+/Num-/Num./Num/ 顯示名（106/107/109/
+    110/111）。
+15. parse_key 底線不敏感（Page_Up=PageUp，DIALOG 148 查詢按鍵碼）。
+16. parse_key 補 LBUTTON/RBUTTON/CANCEL/MBUTTON/XBUTTON1/2 別名。
+17. parse_key 補 PRIOR/NEXT/SNAPSHOT 別名（33/34/44）。
+18. parse_key 補 LCONTROL/RCONTROL/LMENU/RMENU/BREAK 別名。
+19. parse_key 負數/越界數字明確報錯（原 -1 原樣回傳冒充鍵碼）。
+20. 新增 parse_hotkey_text：'Ctrl+Alt+F10'→(121,3)（原小精靈
+    文字路徑只取最後一段、修飾鍵遺失）。
+21. parse_hotkey_text 認 'Shift+左鍵雙擊' 滑鼠熱鍵文字。
+22. parse_hotkey_text '無'/空字串→(0,0) 清除語意。
+23. parse_hotkey_text 非法修飾鍵名回 (0,0) 不猜測。
+24. parse_hotkey_text 重複修飾鍵只計一次（位元或）。
+25. QScript begin_hotkey/mod 成對正規化+setter 寫回正規值。
+26. QScript pause_hotkey/mod 同上（範例 Pause 0/120）。
+27. QScript stop_hotkey/mod 同上（範例 Stop 123/32771）。
+28. qmacro_hotkeys 明寫 EndHotkey=0 保留無熱鍵（原缺鍵/0 不分、
+    被 F12 預設覆蓋）。
+29. qmacro_hotkeys 非法值（abc/負數）退原版預設不靜默變無熱鍵。
+30. qmacro_hotkeys mod 遮罩（EndHotkeyMod=9→1）。
+31. qmacro_hotkeys 認 [SysHotkey] 誤拼 fallback（僅原版
+    [SysHokey] 缺鍵時，推定寬容；寫回仍原版拼字）。
+32. MOUSE_HOTKEY_NAMES 公開匯出供各模組共用單一真相。
+33. hotkey_name 走 normalize（字串 vk '121' 顯示 F10）。
+34. vk_name 越界（255+/負數）回「無」不顯示假鍵碼。
+
+### B 顯示/監聽 qm_tools.py（非擷取核心，18項）
+35. hotkey_display 非法 vk/mod 不崩潰回「無」（原 ValueError）。
+36. hotkey_display mod 遮罩與修飾鍵主鍵去重複。
+37. vk_display 非法值回「無」。
+38. vk_display 補 Clear(12)/PrintScreen(44)（原回「鍵12/鍵44」）。
+39. vk_display 補滑鼠按鈕 VK 1–6 顯示名。
+40. vk_display 91 改 LWin 與 qm_script 一致（原 Win）。
+41. is_mouse_hotkey 非數字回 False（原崩潰）。
+42. HotkeyModeListener.register 非法 id 不崩潰。
+43. HotkeyModeListener.register 非法 vk 移除同 id 舊註冊。
+44. HotkeyModeListener.register mod 遮罩/字串寬容。
+45. _mod_down 主鍵即修飾鍵時不要求該鍵未按下（原 Shift 熱鍵
+    精確比對永不成立、永不觸發）。
+46. 輪詢滑鼠彈起熱鍵以按下當下修飾狀態為準（先放 Ctrl 再放
+    滑鼠仍觸發，原漏觸發）。
+47. 軟體模式 hook 長按自動重複只觸發一次（原 WM_KEYDOWN 連發
+    連續觸發，與普通模式邊緣觸發不一致）。
+48. 軟體模式 hook 認 KEYUP/SYSKEYUP 清除按下狀態（配合 47）。
+49. 軟體模式滾輪 delta=0 不誤判滾輪向下（MENU 209 滾輪上下）。
+50. hook 修飾鍵比對傳入主鍵（配合 45，Shift 本身可作熱鍵）。
+51. make_package 中止熱鍵正規化寫入小精靈.ini（非法值原
+    int() 崩潰打包；DIALOG 352 默認中止熱鍵）。
+52. _norm_hotkey 共用 qm_script.normalize_hotkey（缺模組時
+    本地 fallback 同規則）。
+
+### C RegisterHotKey 監聽 qm_win32.py（6項）
+53. 新增 _normalize_register_hotkey：滑鼠碼 32769–32779 不送
+    RegisterHotKey（MENU 209 滑鼠熱鍵非鍵盤 VK）。
+54. mod 只留 MOD_ALT|CONTROL|SHIFT=1|2|4。
+55. 字串/浮點 vk/mod 寬容轉換、bool 不冒充。
+56. HotkeyListener.register 非法 id 不崩潰。
+57. HotkeyListener.register 非法 vk 移除同 id 舊註冊不殘留。
+58. HotkeyListener.register 越界 vk（255+/負數）不註冊。
+
+### D 小精靈 qm_runner.py（12項）
+59. 滑鼠熱鍵改走 HotkeyModeListener 增強模式（鍵盤
+    RegisterHotKey+滑鼠輪詢），原跳過並叫使用者用視窗按鈕
+    （範例 BeginHotkey=32771 左鍵雙擊、StopHotkey=32771）。
+60. _register_hotkeys 各熱鍵正規化，單一非法值不使整組註冊失敗。
+61. 新增 dedupe_hotkey_specs：同鍵多動作保留中止>暫停>啟動
+    （RegisterHotKey 只成功一個、輪詢全觸發，原行為不一致）。
+62. 重複熱鍵捨棄時輸出提示哪個未註冊。
+63. stop_hotkey_for 製作設定滑鼠碼保留+mod 遮罩。
+64. stop_hotkey_for 腳本 StopHotkey=0/非法退 F12（STRING 62032
+    沒有指定中止熱鍵、DIALOG 352 預設 F12）。
+65. stop_hotkey_for '123.0' 浮點字串可解析。
+66. hotkey_action 字串數字 id 可辨識。
+67. hotkey_action bool 不冒充 id=1。
+68. load_elf_config 中止熱鍵正規化（滑鼠碼保留）。
+69. load_elf_config 整數鍵認浮點字串（'123.0' 原退預設）。
+70. _register_hotkeys 缺 Begin/Stop 鍵套範例預設 121/123、
+    Pause 缺鍵為 0（範例值分布證據）。
+
+### E 主視窗/設定 按鍵精靈9.py（24項）
+71. 設定熱鍵頁全局熱鍵改 STRING 62013 五功能原文列：中止全部
+    腳本運行（DIALOG 238 熱鍵功能/熱鍵設定欄；原只有全部停止/
+    全部中止兩列且語意重複）。
+72. 新增「全部腳本有效」熱鍵列（STRING 62013）。
+73. 新增「全部腳本無效」熱鍵列（STRING 62013）。
+74. 新增「單步調試熱鍵」列，值存 [SysHokey] StepIn 供編輯器
+    （DIALOG 182 單步[ScrollLock]、ini 145/0；原不可編輯）。
+75. 新增「步過調試熱鍵」列，值存 [SysHokey] StepOver
+    （DIALOG 182 步過、ini 145/4；原不可編輯）。
+76. 五功能預設值重置（DIALOG 237 預設值：F12/未設定/未設定/
+    ScrollLock/Mod=4）。
+77. 五功能保存一併寫入 settings/qmacro.ini（單步/步過經
+    _save_qmacro_ini 寫 [SysHokey]）。
+78. 中止全部熱鍵可清除為 0（原強制回 F12 無法取消；推定）。
+79. 全部有效熱鍵註冊接線 set_all_enable(True)。
+80. 全部無效熱鍵註冊接線 set_all_enable(False)。
+81. set_all_enable 後重新註冊熱鍵（原全部有效/無效後熱鍵
+    不即時生效/失效）。
+82. _register_hotkeys Enable 變體 ''/false/FALSE/no/off 皆無效
+    （原只認 '0'/'False'，Enable=false 仍註冊）。
+83. 同腳本啟動/暫停/中止同鍵只註冊優先序最高者（中止>暫停>
+    啟動，免按一次又啟動又中止）。
+84. 全局中止 EndHotkey=0 不註冊（原註冊 vk=0）。
+85. 熱鍵模式設定夾限 0–4（DIALOG 238 五式，越界原傳入監聽器）。
+86. _load_settings 逐鍵容錯（單一壞值原使後續設定全不載入）。
+87. _load_settings 整數認浮點字串。
+88. _load_settings 六組熱鍵設定正規化（stop/all_stop/step_in/
+    step_over/enable_all/disable_all）。
+89. enable_all/disable_all 設定預設 0 未設定（原版預設無證據
+    不編造）。
+90. 屬性面板熱鍵正規化顯示（非法值空白不崩潰、mod 遮罩；
+    STRING 61991/61992/62007/61994 欄位）。
+91. 屬性面板保存熱鍵正規化寫回 .Q 與 all_stop 設定。
+92. 腳本列表啟動/中止熱鍵顯示正規化（BeginHotkey=abc 原崩潰
+    整表刷新）。
+93. 運行狀態列中止/全部中止熱鍵顯示正規化。
+94. 製作小精靈優先用對話框回傳 stop_hotkey/mod（含滑鼠碼），
+    原只解析文字最後一段、修飾鍵全遺失（DIALOG 352）。
+
+### F 設計器/幫助/引擎（18項）
+95. qm_designer Hotkey 控件 Esc 清除為「無」（推定同
+    HotkeyCapture ✕；原寫入字串 Escape）。
+96. qm_designer Backspace/Delete 無修飾鍵清除（推定同上）。
+97. qm_designer Alt 認 Windows state 0x20000（原只認 0x8，
+    Windows 上 Alt 組合遺失）。
+98. qm_designer keysym 正規化 Return→Enter、Prior→PageUp、
+    Next→PageDown、space→Space 等。
+99. qm_designer 小鍵盤 KP_1→Num1、KP_Multiply→Num* 等顯示名。
+100. qm_designer 標點 keysym→字元（semicolon→; 等）。
+101. qm_designer 單字母大寫顯示（a→A，與 hotkey_name 一致）。
+102. qm_designer Super/Meta 修飾鍵本身等待主鍵不寫入。
+103. qm_designer format_captured_hotkey 純函數抽出可測
+     （DIALOG 148 msctls_hotkey32 按鍵組合）。
+104. qm_help HotkeyMode ini 值夾限 0–4（DIALOG 238 五式）。
+105. qm_help ProcessPriority 夾限 0–5（DIALOG 238 最低..最高）。
+106. qm_help HotkeyBeep 正規化 0/1（DIALOG 238 發音提示勾選）。
+107. qm_help tk_filetypes 非數字 id 回空清單不崩潰。
+108. qm_engine KeyPress 0/滑鼠熱鍵碼明確報錯（原原樣送
+     backend 模擬未知按鍵；MENU 209 滑鼠碼非鍵盤 VK）。
+109. qm_engine KeyDown/KeyUp 同上驗證（共用 _make_key_command）。
+110. qm_engine WaitKey/WaitClick 等待執行緒例外傳遞為 QMError
+     （原被吞掉回 Empty；STRING 61963/61965 等待按鍵）。
+111. 新建腳本對話框熱鍵文字 'Ctrl+F10' 正確寫入 BeginHotkey+
+     Mod（原 parse_key 失敗忽略；主視窗）。
+112. 設定頁註明全部中止熱鍵（屬性面板 STRING 61993）目前值，
+     與五功能中止全部區分不混淆。
+
+### 未驗證/推定彙總
+- Windows 真機未驗證：RegisterHotKey/輪詢/hook 實際觸發、
+  滑鼠雙擊/滾輪熱鍵、全部有效/無效熱鍵皆 Linux/Xvfb 邏輯驗證。
+- 推定項：31（SysHotkey fallback）、78（中止全部可清除）、
+  89（有效/無效預設未設定）、95、96（設計器清除鍵）。
+- 修飾鍵位元衝突見本章首段，待真機確認，未翻轉慣例。
+- 本清單改動檔案：qm_script.py、qm_tools.py（顯示/監聽器，
+  未動 HotkeyCapture 擷取核心）、qm_win32.py、qm_runner.py、
+  按鍵精靈9.py、qm_designer.py、qm_help.py、qm_engine.py、
+  README.md；新增測試 evidence/test_list9.py。版號不動。

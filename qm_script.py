@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 __all__ = [
     "QScript", "load_q", "save_q", "new_script", "decode_text",
     "parse_uservars", "hotkey_name", "vk_name", "KEY_NAMES", "parse_key",
+    "normalize_hotkey", "parse_hotkey_text", "MOUSE_HOTKEY_NAMES",
     # Step14D 原版設定/說明檔
     "QMACRO_DEFAULTS", "QMACRO_SECTIONS", "ATTACH_VIEW_MODES",
     "qmacro_defaults", "parse_qmacro_ini", "dump_qmacro_ini",
@@ -74,12 +75,19 @@ KEY_NAMES.update({
     "DIVIDE": 111, "NUMLOCK": 144, "SCROLLLOCK": 145,
     "SELECT": 41, "EXECUTE": 43, "HELP": 47, "SCROLL": 145,
     "PRTSC": 44, "LSHIFT": 160, "RSHIFT": 161, "LCTRL": 162, "RCTRL": 163,
+    # 清單9：Win32 VK 別名（DIALOG 148 按鍵組合/查詢按鍵碼）
+    "LBUTTON": 1, "RBUTTON": 2, "CANCEL": 3, "MBUTTON": 4,
+    "XBUTTON1": 5, "XBUTTON2": 6, "PRIOR": 33, "NEXT": 34,
+    "SNAPSHOT": 44, "LCONTROL": 162, "RCONTROL": 163,
+    "LMENU": 164, "RMENU": 165, "BREAK": 19, "KANA": 21,
+    "KANJI": 25, "CONVERT": 28, "NONCONVERT": 29, "ACCEPT": 30,
+    "MODECHANGE": 31, "SLEEP": 95,
     "LALT": 164, "RALT": 165,
     ";": 186, "=": 187, ",": 188, "-": 189, ".": 190, "/": 191,
     "`": 192, "[": 219, "\\": 220, "]": 221, "'": 222,
 })
 # 滑鼠熱鍵碼（MENU 209 順序，與 qm_tools.MOUSE_HOTKEYS 一致）
-_MOUSE_HOTKEY_NAMES = {
+MOUSE_HOTKEY_NAMES = {
     32769: "左鍵按下", 32770: "左鍵彈起", 32771: "左鍵雙擊",
     32772: "右鍵按下", 32773: "右鍵彈起", 32774: "右鍵雙擊",
     32775: "中鍵按下", 32776: "中鍵彈起", 32777: "中鍵雙擊",
@@ -99,19 +107,64 @@ _DISPLAY = {13: "Enter", 27: "Esc", 32: "Space", 9: "Tab", 8: "Backspace",
             12: "Clear", 41: "Select", 43: "Execute", 47: "Help",
             93: "Apps", 106: "Num*", 107: "Num+", 109: "Num-",
             110: "Num.", 111: "Num/", 160: "LShift", 161: "RShift",
-            162: "LCtrl", 163: "RCtrl", 164: "LAlt", 165: "RAlt"}
+            162: "LCtrl", 163: "RCtrl", 164: "LAlt", 165: "RAlt",
+            # 清單9：滑鼠按鈕 VK 與其餘 Win32 VK 顯示名
+            1: "左鍵", 2: "右鍵", 3: "Cancel", 4: "中鍵",
+            5: "X1鍵", 6: "X2鍵", 21: "Kana", 25: "Kanji",
+            28: "Convert", 29: "NonConvert", 30: "Accept",
+            31: "ModeChange", 95: "Sleep",
+            166: "BrowserBack", 167: "BrowserForward",
+            168: "BrowserRefresh", 169: "BrowserStop",
+            170: "BrowserSearch", 171: "BrowserFavorites",
+            172: "BrowserHome", 173: "VolumeMute", 174: "VolumeDown",
+            175: "VolumeUp", 176: "MediaNext", 177: "MediaPrev",
+            178: "MediaStop", 179: "MediaPlayPause",
+            180: "LaunchMail", 181: "LaunchMedia", 182: "LaunchApp1",
+            183: "LaunchApp2"}
+
+
+def _hotkey_int(value):
+    """熱鍵碼/mod 寬容轉 int：'121'/'121.0'/121.9 可，bool/非數字回 None。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(float(str(value).strip())) if isinstance(value, str) \
+            else int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+# 修飾鍵本身作主鍵時對應的 mod 位元（1=Alt、2=Ctrl、4=Shift，
+# 既有慣例；DIALOG 182 步過標籤與 ini Mod=4 之衝突見 README 清單9）
+_MODIFIER_VK_BIT = {16: 4, 160: 4, 161: 4, 17: 2, 162: 2, 163: 2,
+                    18: 1, 164: 1, 165: 1}
+
+
+def normalize_hotkey(vk, mod=0):
+    """正規化 (vk, mod)：非法/越界 vk→(0,0)（無熱鍵，PauseHotkey=0
+    範例證據）；mod 只留 1|2|4（MENU 209 只有 Shift/Ctrl/Alt）；
+    vk=0 時 mod 歸 0（清除熱鍵不殘留修飾鍵）；主鍵即修飾鍵時
+    去掉同名 mod（免 Shift+Shift、輪詢精確比對永不觸發）。
+    合法 vk：1–254（Win32 VK）或滑鼠熱鍵碼 32769–32779（MENU 209）。
+    """
+    vk = _hotkey_int(vk)
+    mod = _hotkey_int(mod)
+    if vk is None or not (1 <= vk <= 254 or vk in MOUSE_HOTKEY_NAMES):
+        return 0, 0
+    mod = (mod or 0) & 7
+    bit = _MODIFIER_VK_BIT.get(vk)
+    if bit:
+        mod &= ~bit
+    return vk, mod
 
 
 def vk_name(vk):
-    """虛擬鍵碼 → 顯示名稱，如 121→'F10'、65→'A'、0→'無'。"""
-    try:
-        vk = int(vk)
-    except (TypeError, ValueError):
-        return str(vk)
+    """虛擬鍵碼 → 顯示名稱，如 121→'F10'、65→'A'、0/非法→'無'。"""
+    vk, _mod = normalize_hotkey(vk, 0)
     if vk == 0:
         return "無"
-    if vk in _MOUSE_HOTKEY_NAMES:      # 範例「鼠標熱鍵功能.Q」32771=左鍵雙擊
-        return _MOUSE_HOTKEY_NAMES[vk]
+    if vk in MOUSE_HOTKEY_NAMES:      # 範例「鼠標熱鍵功能.Q」32771=左鍵雙擊
+        return MOUSE_HOTKEY_NAMES[vk]
     if 112 <= vk <= 135:
         return "F%d" % (vk - 111)
     if vk in _DISPLAY:
@@ -123,20 +176,41 @@ def vk_name(vk):
     return "鍵碼%d" % vk
 
 
+_MOUSE_NAME_TO_CODE = {name: code for code, name in
+                       MOUSE_HOTKEY_NAMES.items()}
+_NUMPAD_SYMBOL = {"NUM*": 106, "NUM+": 107, "NUM-": 109,
+                  "NUM.": 110, "NUM/": 111}
+
+
 def parse_key(value):
-    """把 KeyPress 的參數（數字或 "Enter"/"A" 等字串鍵名）轉成虛擬鍵碼。"""
+    """把 KeyPress 的參數（數字或 "Enter"/"A" 等字串鍵名）轉成虛擬鍵碼。
+
+    清單9：滑鼠熱鍵中文名（MENU 209 原文）與 Num*/Num+ 等顯示名
+    可反解析（hotkey_name 顯示字串可 round-trip）；底線/空白不敏感
+    （Page_Up=PageUp）；負數/越界數字明確報錯不冒充鍵碼。
+    """
     if isinstance(value, bool):
-        return int(value)
+        raise ValueError("不認識的鍵名：%s" % value)
     if isinstance(value, (int, float)):
-        return int(value)
+        vk = int(value)
+        if vk == 0 or 1 <= vk <= 254 or vk in MOUSE_HOTKEY_NAMES:
+            return vk
+        raise ValueError("不認識的鍵名：%s" % value)
     s = str(value).strip()
+    if s in _MOUSE_NAME_TO_CODE:
+        return _MOUSE_NAME_TO_CODE[s]
     if len(s) == 1 and s.isdigit():
         # Step16C：KeyPress "1" 指數字鍵 1（VK 49），原回傳 1
         # （滑鼠左鍵碼）；多位數字字串仍作虛擬碼（如 "65"）。
         return 48 + int(s)
     if s.lstrip("-").isdigit():
-        return int(s)
-    key = s.upper().replace(" ", "")
+        vk = int(s)
+        if vk == 0 or 1 <= vk <= 254 or vk in MOUSE_HOTKEY_NAMES:
+            return vk
+        raise ValueError("不認識的鍵名：%s" % value)
+    key = s.upper().replace(" ", "").replace("_", "")
+    if key in _NUMPAD_SYMBOL:
+        return _NUMPAD_SYMBOL[key]
     if key in KEY_NAMES:
         return KEY_NAMES[key]
     if len(s) == 1:
@@ -145,11 +219,9 @@ def parse_key(value):
 
 
 def hotkey_name(vk, mod=0):
-    """熱鍵顯示字串。mod 位元：1=Alt、2=Ctrl、4=Shift（依範例推定）。"""
-    try:
-        vk, mod = int(vk), int(mod)
-    except (TypeError, ValueError):
-        return "無"
+    """熱鍵顯示字串。mod 位元：1=Alt、2=Ctrl、4=Shift（既有慣例，
+    範例 BeginHotkeyMod=2 與 Ctrl+1 相符；其餘位元無證據，推定）。"""
+    vk, mod = normalize_hotkey(vk, mod)
     if vk == 0:
         return "無"
     parts = []
@@ -161,6 +233,33 @@ def hotkey_name(vk, mod=0):
         parts.append("Shift")
     parts.append(vk_name(vk))
     return "+".join(parts)
+
+
+def parse_hotkey_text(text):
+    """'Ctrl+Alt+F10'/'Shift+左鍵雙擊'/'無'/'' → (vk, mod)。
+
+    清單9：小精靈中止熱鍵文字原只取 '+' 後最後一段，修飾鍵遺失；
+    本函數供製作/設定文字路徑共用。無法解析回 (0, 0)。
+    修飾鍵名大小寫/空白不敏感，重複修飾鍵只計一次（位元或）。
+    """
+    s = str(text or "").strip()
+    if not s or s == "無":
+        return 0, 0
+    parts = [p.strip() for p in s.split("+") if p.strip()]
+    if not parts:
+        return 0, 0
+    mod = 0
+    for part in parts[:-1]:
+        bit = {"ctrl": 2, "control": 2, "alt": 1, "shift": 4}.get(
+            part.lower())
+        if bit is None:
+            return 0, 0
+        mod |= bit
+    try:
+        vk = parse_key(parts[-1])
+    except ValueError:
+        return 0, 0
+    return normalize_hotkey(vk, mod)
 
 
 # ---------------------------------------------------------------- 文字解碼
@@ -263,36 +362,70 @@ class QScript:
     def enable(self, v):
         self.general["Enable"] = "1" if v else "0"
 
-    def _hotkey(self, name):
-        try:
-            return int(float(self.general.get(name, 0) or 0))
-        except (TypeError, ValueError):
-            return 0
+    def _hotkey_pair(self, name):
+        # 清單9：.Q 熱鍵值正規化（非法 vk→0、mod 遮罩/去重複修飾鍵），
+        # 範例值分布 Begin 121/122/49/32771、Pause 0/120、Stop 123/32771
+        return normalize_hotkey(self.general.get(name, 0),
+                                self.general.get(name + "Mod", 0))
+
+    def _set_hotkey_pair(self, name, vk, mod):
+        vk, mod = normalize_hotkey(vk, mod)
+        self.general[name] = str(vk)
+        self.general[name + "Mod"] = str(mod)
 
     @property
     def begin_hotkey(self):
-        return self._hotkey("BeginHotkey")
+        return self._hotkey_pair("BeginHotkey")[0]
+
+    @begin_hotkey.setter
+    def begin_hotkey(self, vk):
+        self._set_hotkey_pair("BeginHotkey", vk,
+                              self.general.get("BeginHotkeyMod", 0))
 
     @property
     def begin_hotkey_mod(self):
-        return self._hotkey("BeginHotkeyMod")
+        return self._hotkey_pair("BeginHotkey")[1]
+
+    @begin_hotkey_mod.setter
+    def begin_hotkey_mod(self, mod):
+        self._set_hotkey_pair("BeginHotkey",
+                              self.general.get("BeginHotkey", 0), mod)
 
     @property
     def pause_hotkey(self):
-        return self._hotkey("PauseHotkey")
+        return self._hotkey_pair("PauseHotkey")[0]
+
+    @pause_hotkey.setter
+    def pause_hotkey(self, vk):
+        self._set_hotkey_pair("PauseHotkey", vk,
+                              self.general.get("PauseHotkeyMod", 0))
 
     @property
     def pause_hotkey_mod(self):
-        return self._hotkey("PauseHotkeyMod")
+        return self._hotkey_pair("PauseHotkey")[1]
+
+    @pause_hotkey_mod.setter
+    def pause_hotkey_mod(self, mod):
+        self._set_hotkey_pair("PauseHotkey",
+                              self.general.get("PauseHotkey", 0), mod)
 
     @property
     def stop_hotkey(self):
-        return self._hotkey("StopHotkey")
+        return self._hotkey_pair("StopHotkey")[0]
+
+    @stop_hotkey.setter
+    def stop_hotkey(self, vk):
+        self._set_hotkey_pair("StopHotkey", vk,
+                              self.general.get("StopHotkeyMod", 0))
 
     @property
     def stop_hotkey_mod(self):
-        return self._hotkey("StopHotkeyMod")
+        return self._hotkey_pair("StopHotkey")[1]
 
+    @stop_hotkey_mod.setter
+    def stop_hotkey_mod(self, mod):
+        self._set_hotkey_pair("StopHotkey",
+                              self.general.get("StopHotkey", 0), mod)
 
 _GENERAL_DEFAULTS = [
     ("SyntaxVersion", "2"), ("BeginHotkey", "121"), ("BeginHotkeyMod", "0"),
@@ -1038,21 +1171,31 @@ def qmacro_hotkeys(data):
     """原版三組系統熱鍵 → {end/step_in/step_over: (vk, mod, 顯示名)}。
     證據：[General] EndHotkey=123(F12)/Mod=0；
     [SysHokey] StepIn=145(ScrollLock)/Mod=0、
-    StepOver=145/Mod=4(Shift，mod 位元照 hotkey_name 既有推定)。
-    缺鍵套原版預設。"""
+    StepOver=145/Mod=4。缺鍵套原版預設；明寫 0＝無熱鍵保留
+    （不被預設覆蓋）；非法值退預設、mod 遮罩（清單9）。
+    [SysHotkey] 為常見誤拼，僅在原版 [SysHokey] 缺鍵時作 fallback
+    讀取（推定寬容，寫回仍用原版拼字）。"""
     defaults = qmacro_defaults()
     spec = (("end", "General", "EndHotkey"),
             ("step_in", "SysHokey", "StepInHotkey"),
             ("step_over", "SysHokey", "StepOverHotkey"))
     out = {}
     for name, section, key in spec:
-        vk = qmacro_get_int(data, section, key,
-                            int(defaults[section][key]))
-        mod = qmacro_get_int(data, section, key + "Mod",
-                             int(defaults[section][key + "Mod"]))
+        raw_vk = qmacro_get(data, section, key, None)
+        raw_mod = qmacro_get(data, section, key + "Mod", None)
+        if raw_vk is None and section == "SysHokey":
+            raw_vk = qmacro_get(data, "SysHotkey", key, None)
+            raw_mod = qmacro_get(data, "SysHotkey", key + "Mod", raw_mod)
+        if raw_vk is None:
+            raw_vk = defaults[section][key]
+        if raw_mod is None:
+            raw_mod = defaults[section][key + "Mod"]
+        vk, mod = normalize_hotkey(raw_vk, raw_mod)
+        if vk == 0 and str(raw_vk).strip() not in ("0", "0.0", ""):
+            # 非法值（abc/負數/越界）退原版預設，不靜默變無熱鍵
+            vk, mod = normalize_hotkey(defaults[section][key], raw_mod)
         out[name] = (vk, mod, hotkey_name(vk, mod))
     return out
-
 
 def qmacro_state(data):
     """qmacro.ini 其餘狀態鍵一次取齊（缺鍵套原版值、越界夾限）：

@@ -86,6 +86,7 @@ except Exception:
 IMPORT_ERRORS = []
 try:
     from qm_script import (QScript, load_q, save_q, new_script, parse_key,
+                           normalize_hotkey, parse_hotkey_text,
                            load_qmacro_ini, save_qmacro_ini,
                            qmacro_hotkeys, qmacro_state,
                            qmacro_external_tools, qmacro_window_rect)
@@ -96,6 +97,8 @@ try:
 except Exception as _e:
     IMPORT_ERRORS.append("qm_script 載入失敗：%s" % _e)
     QScript = load_q = save_q = new_script = parse_key = None
+    normalize_hotkey = lambda vk, mod=0: (0, 0)  # noqa: E731
+    parse_hotkey_text = lambda text: (0, 0)  # noqa: E731
     load_qmacro_ini = save_qmacro_ini = qmacro_hotkeys = None
     qmacro_state = qmacro_external_tools = qmacro_window_rect = None
     parse_q_text = decode_text = None
@@ -357,6 +360,10 @@ class MainWindow:
                 IMPORT_ERRORS.append("後端初始化失敗：%s" % exc)
         self.bridge = UiBridge(root, trace_cb=self._trace)
         self.hotkeys = None
+        # 熱鍵擷取期間暫停全域熱鍵：已註冊的 F10 等被系統吃掉會擷取
+        # 不到（Oliver Luo 反應），擷取結束再重新註冊。
+        if HotkeyCapture is not None:
+            HotkeyCapture.suspend_hooks.append(self._suspend_hotkeys)
         self._hotkey_actions = {}  # id -> (action, path)
         # 熱鍵監聽執行緒 -> 主執行緒（tk 非執行緒安全，同 qm_runner 作法；
         # 原直接在監聽執行緒呼叫 root.after，Windows 上可能靜默不觸發）
@@ -686,6 +693,10 @@ class MainWindow:
                     "attach_view_mode": 0,
                     "step_in_hotkey": 145, "step_in_hotkey_mod": 0,
                     "step_over_hotkey": 145, "step_over_hotkey_mod": 4,
+                    # 清單9：STRING 62013 全局熱鍵五功能之全部有效/無效
+                    # （原版預設值無證據，未設定=0 不編造）
+                    "enable_all_hotkey": 0, "enable_all_hotkey_mod": 0,
+                    "disable_all_hotkey": 0, "disable_all_hotkey_mod": 0,
                     # Step15C qmacro.ini 額外鍵（主 exe ASCII 字串證據，
                     # 見 qm_help.QMACRO_EXTRA_KEYS；預設值無證據者取
                     # 關閉/空，不編造原版預設）
@@ -708,11 +719,19 @@ class MainWindow:
                 for key in settings:
                     if key.lower() in _items:
                         value = _items[key.lower()]
-                        settings[key] = value if key in (
-                            "script_dir", "theme", "backup_dir",
-                            "last_backup_date", "editor_font_family",
-                            "debug_last_watch_vars") \
-                            or key.startswith("color_") else int(value)
+                        if key in ("script_dir", "theme", "backup_dir",
+                                   "last_backup_date",
+                                   "editor_font_family",
+                                   "debug_last_watch_vars") \
+                                or key.startswith("color_"):
+                            settings[key] = value
+                        else:
+                            # 清單9：單一壞值（如 hotkey_mode=abc）
+                            # 原使後續設定全不載入；逐鍵容錯保留預設
+                            try:
+                                settings[key] = int(float(value))
+                            except (TypeError, ValueError, OverflowError):
+                                pass
         except Exception:
             pass
         # Step14K D19：原版 qmacro.ini 存在時以原版鍵為準覆蓋
@@ -744,6 +763,18 @@ class MainWindow:
             # HotkeyMode/HotkeyBeep/ProcessPriority/備份/顏色等）
             if qmacro_extra_apply is not None:
                 qmacro_extra_apply(self._qmacro_data, settings)
+        # 清單9：熱鍵設定正規化（非法 vk→0、mod 遮罩；stop 明寫 0
+        # 保留無全局中止，不被 F12 預設覆蓋）+ 熱鍵模式夾限 0–4
+        for _k in ("stop", "all_stop", "step_in", "step_over",
+                   "enable_all", "disable_all"):
+            settings[_k + "_hotkey"], settings[_k + "_hotkey_mod"] = \
+                normalize_hotkey(settings.get(_k + "_hotkey"),
+                                 settings.get(_k + "_hotkey_mod"))
+        try:
+            settings["hotkey_mode"] = max(
+                0, min(4, int(settings.get("hotkey_mode", 0) or 0)))
+        except (TypeError, ValueError):
+            settings["hotkey_mode"] = 0
         return settings
 
     def _save_qmacro_ini(self):
@@ -1473,8 +1504,9 @@ class MainWindow:
         self._prop_state = {
             "desc": "", "file": "", "begin": (121, 0), "pause": (0, 0),
             "stop": (123, 0),
-            "all_stop": (int(self.settings.get("all_stop_hotkey", 0) or 0),
-                         int(self.settings.get("all_stop_hotkey_mod", 0) or 0)),
+            "all_stop": normalize_hotkey(
+                self.settings.get("all_stop_hotkey", 0),
+                self.settings.get("all_stop_hotkey_mod", 0)),
             "auto": False, "search": self._search_text,
             "repeat_type": "循環", "repeat_num": "1",
             "enable": True, "run_once": False}
@@ -1756,12 +1788,16 @@ class MainWindow:
         state = self._prop_state
         state["desc"] = getattr(qs, "description", "") or ""
         state["file"] = os.path.basename(path)
-        state["begin"] = (_int("BeginHotkey", 121), _int("BeginHotkeyMod"))
-        state["pause"] = (_int("PauseHotkey"), _int("PauseHotkeyMod"))
-        state["stop"] = (_int("StopHotkey", 123), _int("StopHotkeyMod"))
-        state["all_stop"] = (
-            int(self.settings.get("all_stop_hotkey", 0) or 0),
-            int(self.settings.get("all_stop_hotkey_mod", 0) or 0))
+        # 清單9：屬性熱鍵正規化（非法值顯示空白不崩潰、mod 遮罩）
+        state["begin"] = normalize_hotkey(
+            general.get("BeginHotkey", 121), general.get("BeginHotkeyMod", 0))
+        state["pause"] = normalize_hotkey(
+            general.get("PauseHotkey", 0), general.get("PauseHotkeyMod", 0))
+        state["stop"] = normalize_hotkey(
+            general.get("StopHotkey", 123), general.get("StopHotkeyMod", 0))
+        state["all_stop"] = normalize_hotkey(
+            self.settings.get("all_stop_hotkey", 0),
+            self.settings.get("all_stop_hotkey_mod", 0))
         rtype = str(repeat.get("Type", "0"))
         state["repeat_type"] = (
             "循環到按中止鍵為止" if rtype == "1"
@@ -1796,14 +1832,14 @@ class MainWindow:
                 ("begin", "BeginHotkey", "BeginHotkeyMod"),
                 ("pause", "PauseHotkey", "PauseHotkeyMod"),
                 ("stop", "StopHotkey", "StopHotkeyMod")):
-            vk, mod = state[key]
+            vk, mod = normalize_hotkey(*state[key])
             general[gkey] = vk
             general[mod_key] = mod
         general["Enable"] = 1 if state["enable"] else 0
         general["RunOnce"] = 1 if state["run_once"] else 0
         general["AutoRun"] = 1 if state["auto"] else 0
         qs.comment = self._prop_comment.get("1.0", "end").strip()
-        vk, mod = state["all_stop"]
+        vk, mod = normalize_hotkey(*state["all_stop"])
         self.settings["all_stop_hotkey"] = vk
         self.settings["all_stop_hotkey_mod"] = mod
         self._save_settings()
@@ -2570,10 +2606,12 @@ class MainWindow:
                 desc = getattr(qs, "description", "") or name
                 values = (
                     "✓" if enable else "☐",  # 原圖藍勾；☑ 在替代字體下近空白框
-                    hotkey_display(general.get("BeginHotkey", 121),
-                                   general.get("BeginHotkeyMod", 0)),
-                    hotkey_display(general.get("StopHotkey", 123),
-                                   general.get("StopHotkeyMod", 0)),
+                    hotkey_display(*normalize_hotkey(
+                        general.get("BeginHotkey", 121),
+                        general.get("BeginHotkeyMod", 0))),
+                    hotkey_display(*normalize_hotkey(
+                        general.get("StopHotkey", 123),
+                        general.get("StopHotkeyMod", 0))),
                     desc,
                 )
             row_img = self._icon("run") if (qs is not None and path in self.running) else None
@@ -3010,6 +3048,7 @@ class MainWindow:
             except Exception:
                 pass
         self.refresh()
+        self._register_hotkeys()  # 清單9：全部有效/無效後熱鍵即時生效/失效
         # STRING 61973/61974 原文說明
         self._set_status(
             "把全部腳本設為有效狀態，只有設為有效的腳本才能運行（%d 個）"
@@ -3277,11 +3316,12 @@ class MainWindow:
             for key, field in (("begin_hotkey", "BeginHotkey"),
                                ("stop_hotkey", "StopHotkey")):
                 text = str(dlg.get(key, "")).strip()
-                if text and parse_key is not None:
-                    try:
-                        qs.general[field] = str(parse_key(text))
-                    except Exception:
-                        pass
+                if text:
+                    # 清單9：'Ctrl+F10' 原 parse_key 失敗被忽略、mod 遺失
+                    vk, mod = parse_hotkey_text(text)
+                    if vk:
+                        qs.general[field] = str(vk)
+                        qs.general[field + "Mod"] = str(mod)
             qs.repeat["Type"] = str(dlg.get("repeat_type", 1))
             qs.repeat["Number"] = str(dlg.get("repeat_number", 1))
         if self.settings.get("default_run_once"):
@@ -3968,10 +4008,12 @@ class MainWindow:
         self._fill_script_list()
         self._set_status("正在運行：%s（中止熱鍵 %s，全部中止 %s）" % (
             name,
-            hotkey_display((getattr(qs, "general", {}) or {}).get("StopHotkey", 123),
-                           (getattr(qs, "general", {}) or {}).get("StopHotkeyMod", 0)),
-            hotkey_display(self.settings.get("all_stop_hotkey", 0),
-                           self.settings.get("all_stop_hotkey_mod", 0))))
+            hotkey_display(*normalize_hotkey(
+                (getattr(qs, "general", {}) or {}).get("StopHotkey", 123),
+                (getattr(qs, "general", {}) or {}).get("StopHotkeyMod", 0))),
+            hotkey_display(*normalize_hotkey(
+                self.settings.get("all_stop_hotkey", 0),
+                self.settings.get("all_stop_hotkey_mod", 0)))))
         if self.settings.get("minimize_on_run"):
             self.root.iconify()
 
@@ -4189,6 +4231,20 @@ class MainWindow:
             self.toggle_pause(path)
 
     # ------------------------------------------------------------ 全域熱鍵
+    def _suspend_hotkeys(self, suspend):
+        """熱鍵擷取期間暫停/恢復全域熱鍵（HotkeyCapture 回呼）。"""
+        if suspend:
+            if self.hotkeys is not None:
+                try:
+                    self.hotkeys.unregister_all()
+                    self.hotkeys.stop()
+                except Exception:
+                    pass
+                self.hotkeys = None
+            self._hotkey_actions = {}
+        elif not getattr(self, "_closing", False):
+            self._register_hotkeys()
+
     def _register_hotkeys(self):
         if self.hotkeys is not None:
             try:
@@ -4203,44 +4259,64 @@ class MainWindow:
         try:
             # 熱鍵模式（DIALOG 238 五式）：普通=輪詢不佔用、增強=RegisterHotKey
             # 佔用、軟體=低階 hook；硬體/共用無等同實作降級增強（見 qm_tools）
-            mode = int(self.settings.get("hotkey_mode", 0) or 0)
+            try:
+                mode = max(0, min(4, int(
+                    self.settings.get("hotkey_mode", 0) or 0)))
+            except (TypeError, ValueError):
+                mode = 0
             if HotkeyModeListener is not None:
                 listener = HotkeyModeListener(self._on_hotkey, mode)
             else:
                 listener = HotkeyListener(self._on_hotkey)
             next_id = 1
+
+            def _add(action, path, vk, mod):
+                nonlocal next_id
+                vk, mod = normalize_hotkey(vk, mod)
+                if not vk:
+                    return
+                listener.register(next_id, vk, mod)
+                self._hotkey_actions[next_id] = (action, path)
+                next_id += 1
+
             for path, qs in self.scripts.items():
                 if qs is None:
                     continue
                 general = getattr(qs, "general", {}) or {}
-                if str(general.get("Enable", 1)) in ("0", "False"):
+                # 清單9：Enable 變體（''/false/FALSE/0/False）皆無效，
+                # 原只認 '0'/'False'，Enable=false 仍註冊熱鍵
+                if str(general.get("Enable", 1)).strip().lower() in (
+                        "0", "", "false", "no", "off"):
                     continue
+                # 同腳本啟動/暫停/中止同鍵：只註冊優先序最高者
+                # （中止>暫停>啟動，清單9；免按一次又啟動又中止）
+                seen = {}
                 for action, key, mod_key in (
                         ("begin", "BeginHotkey", "BeginHotkeyMod"),
                         ("pause", "PauseHotkey", "PauseHotkeyMod"),
                         ("stop", "StopHotkey", "StopHotkeyMod")):
-                    try:
-                        vk = int(general.get(key, 0) or 0)
-                        mod = int(general.get(mod_key, 0) or 0)
-                    except (TypeError, ValueError):
-                        continue
+                    vk, mod = normalize_hotkey(general.get(key, 0),
+                                               general.get(mod_key, 0))
                     if vk:
-                        listener.register(next_id, vk, mod)
-                        self._hotkey_actions[next_id] = (action, path)
-                        next_id += 1
-            # 全域停止熱鍵（設置中可改，預設 F12）
-            listener.register(next_id, int(self.settings.get("stop_hotkey", 123)),
-                              int(self.settings.get("stop_hotkey_mod", 0)))
-            self._hotkey_actions[next_id] = ("stop_all", None)
-            next_id += 1
-            # 全部中止熱鍵（設置中可改；原版主畫面預設空白，未設定不註冊）
-            _all_stop_vk = int(self.settings.get("all_stop_hotkey", 0) or 0)
-            if _all_stop_vk:
-                listener.register(
-                    next_id, _all_stop_vk,
-                    int(self.settings.get("all_stop_hotkey_mod", 0) or 0))
-                self._hotkey_actions[next_id] = ("stop_all", None)
-                next_id += 1
+                        seen[(vk, mod)] = action  # 後者（優先序高）勝
+                for (vk, mod), action in seen.items():
+                    _add(action, path, vk, mod)
+            # 全局熱鍵五功能（STRING 62013）：中止全部（EndHotkey，
+            # qmacro.ini [General]）/全部有效/全部無效；單步/步過
+            # 為編輯器調試熱鍵（DIALOG 182），不在主視窗註冊，
+            # 設定值存 [SysHokey] 供編輯器讀取。
+            _add("stop_all", None, self.settings.get("stop_hotkey", 123),
+                 self.settings.get("stop_hotkey_mod", 0))
+            _add("enable_all", None,
+                 self.settings.get("enable_all_hotkey", 0),
+                 self.settings.get("enable_all_hotkey_mod", 0))
+            _add("disable_all", None,
+                 self.settings.get("disable_all_hotkey", 0),
+                 self.settings.get("disable_all_hotkey_mod", 0))
+            # 全部中止熱鍵（屬性面板 STRING 61993；未設定不註冊）
+            _add("stop_all", None,
+                 self.settings.get("all_stop_hotkey", 0),
+                 self.settings.get("all_stop_hotkey_mod", 0))
             listener.start()
             self.hotkeys = listener
             if getattr(listener, "degraded", False):
@@ -4250,7 +4326,6 @@ class MainWindow:
         except Exception as exc:
             self._set_status("全域熱鍵註冊失敗（仍可用視窗按鈕）：%s" % exc)
             self.hotkeys = None
-
     def _on_hotkey(self, hotkey_id):
         # 在監聽執行緒被呼叫，只入列；實際處理在主執行緒 _poll_hotkeys
         self._hotkey_queue.put(hotkey_id)
@@ -4339,6 +4414,8 @@ class MainWindow:
         return "break"
 
     def _handle_hotkey(self, hotkey_id):
+        if HotkeyCapture is not None and HotkeyCapture._active is not None:
+            return      # 熱鍵擷取中：不觸發原動作（避免設定時誤啟動）
         action, path = self._hotkey_actions.get(hotkey_id, (None, None))
         if action == "begin" and path:
             if path in self.running:
@@ -4358,6 +4435,10 @@ class MainWindow:
             self.stop_script(path)
         elif action == "stop_all":
             self.stop_all()
+        elif action == "enable_all":
+            self.set_all_enable(True)   # STRING 62013 全部腳本有效
+        elif action == "disable_all":
+            self.set_all_enable(False)  # STRING 62013 全部腳本無效
 
     # ------------------------------------------------------------ 工具/設置/幫助
     def open_picker(self):
@@ -4393,13 +4474,15 @@ class MainWindow:
                 config={"name": stem})
             if elf is None:
                 return
-            stop_vk, stop_mod = 123, 0
-            text = str(elf.get("stop_hotkey_text", "F12")).strip()
-            if text and parse_key is not None:
-                try:
-                    stop_vk = parse_key(text.split("+")[-1])
-                except Exception:
-                    pass
+            # 清單9：製作對話框已回 stop_hotkey/mod（含滑鼠熱鍵），
+            # 原只解析文字最後一段，Ctrl/Alt/Shift 與滑鼠碼全遺失
+            stop_vk, stop_mod = normalize_hotkey(
+                elf.get("stop_hotkey"), elf.get("stop_hotkey_mod"))
+            if not stop_vk:
+                stop_vk, stop_mod = parse_hotkey_text(
+                    elf.get("stop_hotkey_text", "F12"))
+            if not stop_vk:
+                stop_vk, stop_mod = 123, 0
             out_zip = filedialog.asksaveasfilename(
                 parent=self.root, title="請選擇您要生成的小精靈的路徑",
                 initialdir=app_base_dir(), initialfile=stem + "_小精靈.zip",
@@ -4778,22 +4861,35 @@ class MainWindow:
             row=9, column=1, sticky="w", padx=4, pady=4)
         ttk.Label(hotkeys, text="熱鍵設定", font=FONT).grid(
             row=9, column=2, sticky="w", padx=4, pady=4)
-        ttk.Label(hotkeys, text="全部停止", font=FONT).grid(
-            row=10, column=1, sticky="w", padx=4, pady=4)
-        stop_capture = HotkeyCapture(
-            hotkeys, int(s.get("stop_hotkey", 123)),
-            int(s.get("stop_hotkey_mod", 0)))
-        stop_capture.grid(row=10, column=2, sticky="w", padx=4, pady=4)
-        ttk.Label(hotkeys, text="全部中止", font=FONT).grid(
-            row=11, column=1, sticky="w", padx=4, pady=4)
-        all_stop_capture = HotkeyCapture(
-            hotkeys, int(s.get("all_stop_hotkey", 0) or 0),
-            int(s.get("all_stop_hotkey_mod", 0)))
-        all_stop_capture.grid(row=11, column=2, sticky="w", padx=4, pady=4)
+        # 清單9：全局熱鍵五功能照 STRING 62013 原文順序
+        # （中止全部腳本運行/全部腳本有效/全部腳本無效/
+        # 單步調試熱鍵/步過調試熱鍵；DIALOG 238 熱鍵功能/熱鍵設定欄）
+        _global_captures = {}
+        for _row, (_label, _key, _default) in enumerate((
+                ("中止全部腳本運行", "stop", (123, 0)),
+                ("全部腳本有效", "enable_all", (0, 0)),
+                ("全部腳本無效", "disable_all", (0, 0)),
+                ("單步調試熱鍵", "step_in", (145, 0)),
+                ("步過調試熱鍵", "step_over", (145, 4)))):
+            ttk.Label(hotkeys, text=_label, font=FONT).grid(
+                row=10 + _row, column=1, sticky="w", padx=4, pady=4)
+            _vk, _mod = normalize_hotkey(
+                s.get(_key + "_hotkey", _default[0]),
+                s.get(_key + "_hotkey_mod", _default[1]))
+            _cap = HotkeyCapture(hotkeys, _vk, _mod)
+            _cap.grid(row=10 + _row, column=2, sticky="w", padx=4, pady=4)
+            _global_captures[_key] = _cap
+        stop_capture = _global_captures["stop"]
         ttk.Label(hotkeys, text="各腳本的啟動/暫停/中止熱鍵在腳本屬性中設定；"
-                                "全域熱鍵在 Windows 上生效。",
-                  font=FONT_SMALL, foreground="#666666").grid(
-                      row=12, column=1, columnspan=2, sticky="w",
+                                "全部中止熱鍵（屬性面板）目前為 %s；"
+                                "全域熱鍵在 Windows 上生效。"
+                                % hotkey_display(
+                                    *normalize_hotkey(
+                                        s.get("all_stop_hotkey", 0),
+                                        s.get("all_stop_hotkey_mod", 0))),
+                  font=FONT_SMALL, foreground="#666666",
+                  wraplength=560, justify="left").grid(
+                      row=15, column=1, columnspan=2, sticky="w",
                       padx=4, pady=10)
 
         # ---- 自動備份（DIALOG 238：定期備份/自動備份）
@@ -5054,12 +5150,12 @@ class MainWindow:
                     "功能嗎？", parent=win):
                 return
             old_hotkey_mode = int(s.get("hotkey_mode", 0) or 0)
-            vk, mod = stop_capture.get()
-            s["stop_hotkey"] = vk or 123
-            s["stop_hotkey_mod"] = mod
-            vk, mod = all_stop_capture.get()
-            s["all_stop_hotkey"] = vk  # 空白=未設定（原版主畫面）
-            s["all_stop_hotkey_mod"] = mod
+            # 清單9：五功能一併保存（清除=0 保留，不強制回 F12；
+            # 單步/步過經 _save_qmacro_ini 寫 [SysHokey] 供編輯器）
+            for _key, _cap in _global_captures.items():
+                vk, mod = normalize_hotkey(*_cap.get())
+                s[_key + "_hotkey"] = vk
+                s[_key + "_hotkey_mod"] = mod
             s["minimize_on_run"] = 1 if minimize_var.get() else 0
             s["show_guide"] = 1 if guide_var.get() else 0
             s["new_script_no_dialog"] = 1 if new_dialog_var.get() else 0
@@ -5115,9 +5211,9 @@ class MainWindow:
                 self._apply_theme_colors(new_theme)
                 self._rebuild_ui()
             # STRING 62299 設置成功 + 62086 您的設置已保存
-            self._set_status("設置成功：您的設置已保存（全部中止熱鍵 %s）。"
-                             % hotkey_display(s["all_stop_hotkey"],
-                                              s["all_stop_hotkey_mod"]))
+            self._set_status("設置成功：您的設置已保存（中止全部熱鍵 %s）。"
+                             % hotkey_display(s["stop_hotkey"],
+                                              s["stop_hotkey_mod"]))
             if int(mode_var.get()) != old_hotkey_mode:
                 # STRING 62025 熱鍵模式需重啟生效（本復刻版已即時重註冊，
                 # 仍照原文提示是否現在關閉）
@@ -5132,8 +5228,14 @@ class MainWindow:
             # Step14 補齊舊版漏重置：腳本目錄/主題/熱鍵擷取/顏色/字體。
             dir_var.set(default_script_dir())
             theme_var.set(THEMES["blue"]["label"])
-            stop_capture.set(123, 0)
-            all_stop_capture.set(0, 0)  # 原版主畫面空白
+            # 清單9：五功能預設（EndHotkey F12、有效/無效未設定、
+            # StepIn ScrollLock、StepOver Mod=4，qmacro.ini 證據）
+            for _key, _default in (("stop", (123, 0)),
+                                   ("enable_all", (0, 0)),
+                                   ("disable_all", (0, 0)),
+                                   ("step_in", (145, 0)),
+                                   ("step_over", (145, 4))):
+                _global_captures[_key].set(*_default)
             for _label, key in color_categories:
                 color_vars[key].set({
                     "color_error": "#ff0000", "color_comment": "#008000",

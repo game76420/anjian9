@@ -1109,9 +1109,19 @@ def qmacro_extra_apply(data, settings):
             continue
         if kind == "int":
             try:
-                settings[field] = int(float(str(raw).strip()))
-            except (TypeError, ValueError):
+                value = int(float(str(raw).strip()))
+            except (TypeError, ValueError, OverflowError):
                 continue
+            # 清單9：熱鍵模式只有 DIALOG 238 五式（0–4）、運行優先
+            # 順序最低..最高六級（0–5）、發音提示為勾選（0/1），
+            # ini 越界值夾限不讓 UI/監聽器拿到非法模式。
+            if field == "hotkey_mode":
+                value = max(0, min(4, value))
+            elif field == "run_priority":
+                value = max(0, min(5, value))
+            elif field == "sound_tip":
+                value = 1 if value else 0
+            settings[field] = value
         elif kind == "font":
             parts = [p.strip() for p in str(raw).split(",")]
             if parts and parts[0]:
@@ -1253,7 +1263,12 @@ STRING_FILE_FILTERS = {
 def tk_filetypes(string_id):
     """STRING 篩選原文 → tkinter filetypes [(顯示名, 模式), ...]。"""
     # 清單7：未知 STRING 篩選 id 原 KeyError 崩潰，改回空清單
-    raw = STRING_FILE_FILTERS.get(int(string_id), "")
+    # 清單9：非數字 id 亦回空清單不崩潰
+    try:
+        string_id = int(string_id)
+    except (TypeError, ValueError):
+        return []
+    raw = STRING_FILE_FILTERS.get(string_id, "")
     parts = [p for p in raw.split("|")]
     out = []
     for i in range(0, len(parts) - 1, 2):
