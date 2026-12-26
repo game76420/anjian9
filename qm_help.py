@@ -1059,6 +1059,33 @@ WHATSNEW = ("按鍵精靈 : 升級說明\n"
             "|-- 優化 自動升級功能")
 
 
+def build_time_text():
+    """建置時間標記（清單17 使用者追加的辨識功能，非原版）。
+
+    打包 exe 執行時讀 exe 本身修改時間（frozen 的 sys.executable），
+    py 執行時讀主程式 *9.py 修改時間，讓使用者分辨 exe 是新是舊。
+    """
+    import glob
+    import os
+    import sys
+    import time
+    if getattr(sys, "frozen", False):
+        path = os.path.abspath(sys.executable)
+        label = "exe 建置時間"
+    else:
+        here = os.path.dirname(os.path.abspath(__file__))
+        mains = sorted(x for x in glob.glob(os.path.join(here, "*9.py"))
+                       if not os.path.basename(x).startswith("qm_"))
+        path = mains[0] if mains else os.path.abspath(__file__)
+        label = "主程式修改時間"
+    try:
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S",
+                              time.localtime(os.path.getmtime(path)))
+    except OSError:
+        stamp = "未知"
+    return "%s：%s（辨識新舊用）" % (label, stamp)
+
+
 def show_about(parent):
     """關於對話框（DIALOG 100 版面：文字左欄、確定鈕右下 135,79 50x18）。"""
     import tkinter as tk
@@ -1068,7 +1095,7 @@ def show_about(parent):
     win.resizable(False, False)
     win.transient(parent)
     # 195x106 DLU ≈ 293x172 px
-    win.geometry("350x180")
+    win.geometry("350x205")
     try:
         import qm_icons
         qm_icons.set_window_icon(win, "app")
@@ -1088,9 +1115,11 @@ def show_about(parent):
         _link.bind("<Button-1>",
                    lambda _e, s=_site: webbrowser.open("http://" + s))
     ttk.Label(win, text=ABOUT["company_label"]).place(x=6, y=108)
+    # 清單17：建置時間標記（使用者追加辨識功能，非原版 DIALOG 100）
+    ttk.Label(win, text=build_time_text()).place(x=6, y=128)
     ok_btn = ttk.Button(win, text="確定", width=12,
                         command=win.destroy)
-    ok_btn.place(x=238, y=140)  # DIALOG 100 確定 135,79 DLU 換算
+    ok_btn.place(x=238, y=164)  # DIALOG 100 確定 135,79 DLU 換算
     dialog_keys(win, [ok_btn], focus=ok_btn, on_escape=win.destroy,
                 on_return=win.destroy)
     win.grab_set()

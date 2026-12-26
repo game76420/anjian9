@@ -56,6 +56,7 @@ except Exception:
     show_new_script_dialog = None
 try:
     from qm_help import show_about as _show_about_dialog
+    from qm_help import build_time_text as _build_time_text
     from qm_help import (show_beginner_help as _show_beginner_help,
                          show_whatsnew as _show_whatsnew,
                          show_wqm_info as _show_wqm_info,
@@ -68,6 +69,7 @@ try:
                          SENTENCE_COLOR_CATEGORIES, PROP_DESCRIPTIONS)
 except Exception:
     _show_about_dialog = None
+    _build_time_text = None
     _show_beginner_help = _show_whatsnew = _show_wqm_info = None
     IMPORTER_WIZARD = IMPORTER_STRINGS = {}
     importer_conflict_text = format_import_log = None
@@ -6082,6 +6084,10 @@ class MainWindow:
                  font=FONT_BOLD, bg=COLOR_BG).pack(side="left")
         tk.Label(win, text="版本：9.51.11790（原版參考）/ Python 復刻 Step16",
                  font=FONT, bg=COLOR_BG).pack(anchor="w", padx=16, pady=3)
+        if _build_time_text is not None:
+            # 清單17：建置時間標記（使用者追加辨識功能，非原版）
+            tk.Label(win, text=_build_time_text(), font=FONT,
+                     bg=COLOR_BG).pack(anchor="w", padx=16, pady=3)
         tk.Label(win, text="版權所有  (C) 2001-2012  兄弟軟體  保留所有權利",
                  font=FONT, bg=COLOR_BG).pack(anchor="w", padx=16, pady=3)
         for label, url in (("按鍵精靈網站：", "www.anjian.com"),

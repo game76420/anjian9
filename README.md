@@ -56,7 +56,7 @@ python 按鍵精靈9.py
 
 ## 打包 exe
 
-在 Windows 雙擊 `build.bat`（純 ASCII 一行指令：先切到 bat 所在目錄、pip 安裝 PyInstaller，再以 `--noconsole --onefile --name QM9 --icon=app.ico` 打包主程式，並把 `image/`、`lib/` 以 `--add-data` 放入 exe；產出 `dist\QM9.exe`，另產生 build/ 與 QM9.spec 中間檔）。`QMScript/`、`截圖/`、README 不進 exe，範例腳本須另放 exe 旁（見「下載」）。bat 為全英文以避免 cmd 中文編碼亂碼；pip 安裝需網路。
+正確步驟（清單17）：**先關閉正在執行的舊 QM9**，在 Windows 雙擊 `build.bat`，等視窗印出 `SUCCESS` 與新 exe 的路徑、大小、修改時間後，**執行專案根目錄的 `QM9.exe`**（不是舊 `QM9_exe.zip` 解壓的、也不是別處的舊副本）。build.bat 為純 ASCII 一行指令：切到 bat 目錄、先刪除舊 `QM9.exe`/`build`/`dist`/`QM9.spec`/`__pycache__`（刪不掉會印 `FAILED` 叫你先關閉 QM9 並中止，不假裝成功）、PyInstaller 未裝才 pip 安裝、以 `--clean --noconfirm --noconsole --onefile --name QM9 --icon=app.ico` 打包並把 `image/`、`lib/` 以 `--add-data` 放入 exe，成功後把 `dist\QM9.exe` 複製到專案根目錄。任何步驟失敗都會印 `FAILED`。分辨新舊：開 exe 後看「幫助→關於」的 exe 建置時間（辨識新舊用，非原版功能），應接近你打包的時刻。`QMScript/`、`截圖/`、README 不進 exe，範例腳本須另放 exe 旁（見「下載」）。bat 全英文避免 cmd 中文編碼亂碼；首次 pip 安裝需網路。GitHub Release 的 `QM9_exe.zip` 仍是舊版，打包後把新 exe 傳回維護者換版。
 
 ## 測試
 
@@ -8200,3 +8200,34 @@ capstone 反組譯呼叫點。完整證據與差異表在專案外 evidence
   同步路徑未解。
 - Windows 真機未驗證：全域熱鍵註冊、CAPTUREBLT 擷取、DPI
   縮放、行高。不宣稱真機驗證、不宣稱腳本 100% 通用。
+
+---
+
+## 反編譯修正清單17（Step16，版號不動，打包 exe 還是舊版修正）
+
+使用者回報：「我執行 py 檔有改變，但是我打包成 exe 還是之前的」。
+
+### 根因判斷
+1. 舊 build.bat 產出在 `dist\QM9.exe`，打包完沒有任何提示產出在哪、也沒複製到專案根目錄；使用者很容易執行根目錄舊 `QM9.exe` 或舊 `QM9_exe.zip` 解壓的 exe，看起來就像打包沒更新。
+2. 舊 build.bat 沒清 `build`/`dist`/`QM9.spec`/`__pycache__`、沒加 `--clean --noconfirm`，快取/舊 spec 可能沿用。
+3. `QM9.exe` 正在執行或被防毒鎖定時覆寫會失敗，舊 exe 留著；舊 bat 最後一律 `pause`，失敗畫面看起來跟成功一樣。
+4. pip 安裝失敗或 python 指到別的環境時，錯誤訊息不明確。
+5. 程式內無建置時間/版本標記，使用者無法分辨 exe 是新是舊。
+
+### 修法
+1. build.bat 維持純 ASCII、一行、雙擊可用；切到 bat 目錄後先刪除根目錄舊 `QM9.exe` 與 `build`/`dist`/`QM9.spec`/`__pycache__`，刪不掉（exe 執行中/鎖定）印英文 `FAILED: old QM9.exe cannot be deleted. Close QM9 first...` 並中止，不假裝成功。
+2. PyInstaller 已安裝就不再跑 pip（避免無網路時誤失敗）；未安裝才 pip 安裝，失敗印 `FAILED: pip install pyinstaller failed...`。打包加 `--clean --noconfirm`，維持 `--noconsole --onefile --name QM9 --icon=app.ico` 與 `image`/`lib` add-data，exe 不含 QMScript。
+3. 打包成功後把 `dist\QM9.exe` 複製到專案根目錄 `QM9.exe`，印出 `SUCCESS`、完整路徑、檔案大小、修改時間；任何步驟失敗都印 `FAILED` 並停下。注意：打包前會先刪舊 exe，打包失敗時根目錄不會留舊 exe 冒充新版。
+4. 「幫助→關於」加建置時間標記（使用者追加的辨識功能，非原版 DIALOG 100）：exe 執行時顯示 exe 本身修改時間（frozen 的 sys.executable），py 執行時顯示主程式修改時間；主視窗版面未改。
+
+### 使用者正確打包步驟
+1. 先關閉正在執行的舊 QM9。
+2. 雙擊專案根目錄 `build.bat`，等視窗印出 `SUCCESS` 與新 exe 路徑/大小/修改時間（看到 `FAILED` 就照訊息處理，不要執行舊 exe）。
+3. 執行專案根目錄的 `QM9.exe`，開「幫助→關於」確認 exe 建置時間接近打包時刻。
+4. GitHub Release 的 `QM9_exe.zip`/`QM9.exe` 仍是舊版；打包後把新 exe 傳回維護者換版，不要直接分享舊 zip 當新版。
+
+### 驗證（與實質修正分開計）
+- build.bat 純 ASCII、一行、CRLF 檢查通過；內嵌邏輯抽出後編譯通過。
+- Linux 等效模擬（假 PyInstaller）四情境全 PASS：成功時清掉舊產物、`dist` 複製到根目錄、印 SUCCESS/大小/時間；舊 exe 鎖定時 FAILED 並叫先關閉 QM9、打包不啟動；PyInstaller 失敗時 FAILED 且根目錄不留舊 exe；pip 失敗時 FAILED 並提示檢查 Python/網路。
+- py_compile 全部 .py 通過；Xvfb 截圖「關於」畫面建置時間顯示正常（專案外 evidence `build_fix/about_build_time.png`）。
+- Windows 真機打包未驗證：未在 Windows 實際雙擊 build.bat 產出 exe，不宣稱已在 Windows 打包成功；防毒鎖定、PATH 指向等真機狀況待使用者實測回報。
