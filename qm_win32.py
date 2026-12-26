@@ -78,27 +78,24 @@ def hotkey_beep(kind, enabled=True):
 
 
 def read_hotkey_beep(base_dir):
-    """讀提示音開關：qmacro.ini [General] HotkeyBeep 優先（原版鍵，
-    缺鍵預設 1=開，證據見上）；無 qmacro.ini 時退 qmacro_py.ini
-    [General] sound_tip（本復刻版設定檔）；皆無則預設開。"""
-    for fname, key in (("qmacro.ini", "HotkeyBeep"),
-                       ("qmacro_py.ini", "sound_tip")):
-        path = os.path.join(base_dir or ".", fname)
-        if not os.path.isfile(path):
-            continue
-        parser = configparser.RawConfigParser(strict=False)
-        try:
-            parser.read(path, encoding="utf-8")
-        except Exception:
-            continue
-        if parser.has_option("General", key):
-            try:
-                return int(float(parser.get("General", key).strip())) != 0
-            except (TypeError, ValueError, OverflowError):
-                return True
-        if fname == "qmacro.ini":
-            return True    # 原版缺鍵預設 1，不再看復刻版設定檔
-    return True
+    """讀提示音開關：qmacro.ini [General] HotkeyBeep 優先（原版
+    鍵，缺鍵預設 1=開，證據見上）；無此鍵時看合併區段
+    [QM9Python] sound_tip（遷移舊檔值）；皆無則預設開。
+    用 qm_script CP950 相容解析，中文路徑值不影響讀取。"""
+    path = os.path.join(base_dir or ".", "qmacro.ini")
+    if not os.path.isfile(path):
+        return True
+    try:
+        from qm_script import load_qmacro_ini, qmacro_get
+        data = load_qmacro_ini(path)
+        raw = qmacro_get(data, "General", "HotkeyBeep", None)
+        if raw is None:
+            raw = qmacro_get(data, "QM9Python", "sound_tip", None)
+        if raw is None:
+            return True
+        return int(float(str(raw).strip())) != 0
+    except Exception:
+        return True
 
 
 # 滑鼠按鍵代碼（WaitClick/GetLastClick 回傳值，依原版慣例推定）

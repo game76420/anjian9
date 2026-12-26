@@ -30,7 +30,10 @@ __all__ = [
     # Step14D 原版設定/說明檔
     "QMACRO_DEFAULTS", "QMACRO_SECTIONS", "ATTACH_VIEW_MODES",
     "qmacro_defaults", "parse_qmacro_ini", "dump_qmacro_ini",
-    "load_qmacro_ini", "save_qmacro_ini", "qmacro_get", "qmacro_get_int",
+    "load_qmacro_ini", "save_qmacro_ini", "prune_qmacro_data",
+    "migrate_legacy_qmacro_py", "QMACRO_CUSTOM_SECTION",
+    "QMACRO_CUSTOM_PICKER_SECTION", "QMACRO_CUSTOM_ANNOTATION_SECTION",
+    "QMACRO_CUSTOM_TOOLS_SECTION", "qmacro_get", "qmacro_get_int",
     "qmacro_get_bool", "expand_qmacro_path", "qmacro_external_tools",
     "qmacro_window_rect", "qmacro_hotkeys", "qmacro_state",
     "ANNOTATION_COLORS", "parse_annotation_xml", "load_annotation_colors",
@@ -1113,13 +1116,180 @@ def load_qmacro_ini(path):
         return {}
 
 
+# 清單18：設定只剩 qmacro.ini。復刻自創鍵放 QM9Python* 區段
+# （原版讀到未知區段/鍵忽略，屬復刻追加）；與預設相同的值不寫入，
+# 修剪後無任何非預設/未知內容時不產生檔案、既有檔案則刪除。
+QMACRO_CUSTOM_SECTION = "QM9Python"
+QMACRO_CUSTOM_PICKER_SECTION = "QM9PythonPicker"
+QMACRO_CUSTOM_ANNOTATION_SECTION = "QM9PythonAnnotation"
+QMACRO_CUSTOM_TOOLS_SECTION = "QM9PythonTools"
+_QMACRO_PRUNE_DEFAULTS = {
+    # 原版鍵（Position 存點與 ExternalProgramToolbar 工具清單是使用者
+    # 資料、視窗位置是機器狀態，皆不以樣本值修剪）
+    "BeginnerHelpShow": {"HelpShowState": "1", "NewShowState": "1"},
+    "Upgrade": {"AutoCheck": "1"},
+    "MacroEditor": {"ScriptLineRecomposeTips": "1",
+                    "BlankLineAutoDel": "0",
+                    "BlankLineAutoDelTips": "1",
+                    "ScriptLineRecomposeOpen": "0",
+                    "TempBackupMacroFileInterval": "0",
+                    "ExportCommentsFile": "0",
+                    "TextViewFont": "Consolas,11,0"},
+    "MacroAttach": {"MacroAttachViewMode": "0"},
+    "Backup": {"LastRevision": "5", "CreateBackupMacroFile": "0",
+               "MacroBackupFolder": "", "MacroBackupTime": "0",
+               "LastMacroBackupTime": ""},
+    "MacroMgr": {"ActiveTab": "0"},
+    "General": {"EndHotkey": "123", "EndHotkeyMod": "0",
+                "HotkeyMode": "0", "HotkeyBeep": "1",
+                "ProcessPriority": "2", "SystemLog": "0"},
+    "SysHokey": {"StepInHotkey": "145", "StepInHotkeyMod": "0",
+                 "StepOverHotkey": "145", "StepOverHotkeyMod": "4"},
+    "EditWndStatus": {"DisableMacroEditPrompt": "0",
+                      "DisableMacroSourcePrompt": "0",
+                      "CurrentViewTab": "0", "LeftHelperTab": "0",
+                      "MacroInfoAutoHide": "0",
+                      "CommandAutoHide": "0"},
+    "Debug": {"LastWatchVarList": ""},
+    "MacroViewSentenceColors": {
+        "SentenceColorType0": "FF0000", "SentenceColorType1": "008000",
+        "SentenceColorType2": "FF00FF", "SentenceColorType3": "0000FF",
+        "SentenceColorType4": "000000", "SentenceColorType5": "FF0000",
+        "SentenceColorType6": "A000A0", "SentenceColorType7": "0000FF",
+        "SentenceColorType8": "0000FF", "SentenceColorType9": "A000A0",
+        "SentenceColorType10": "A000A0",
+        "SentenceColorType11": "0066FF"},
+    QMACRO_CUSTOM_SECTION: {
+        "minimize_on_run": "0", "show_guide": "1", "script_dir": "",
+        "new_script_no_dialog": "0", "minimize_to_tray": "1",
+        "autostart": "0", "default_run_once": "0", "theme": "blue",
+        "editor_autocomplete": "1", "all_stop_hotkey": "0",
+        "all_stop_hotkey_mod": "0", "enable_all_hotkey": "0",
+        "enable_all_hotkey_mod": "0", "disable_all_hotkey": "0",
+        "disable_all_hotkey_mod": "0", "editor_help_dismissed": "0",
+        "login_user": "", "login_server": "", "login_auto": "0",
+        "login_remember": "0", "sound_tip": "1",
+        "editor_strip_blank": "0"},
+    QMACRO_CUSTOM_PICKER_SECTION: {
+        "picker_topmost": "0", "picker_offset_enabled": "0",
+        "picker_offset": "0", "picker_enhance_color": "0",
+        "picker_show_tip": "1", "picker_main_topmost": "0",
+        "picker_magnifier_topmost": "0", "picker_capture_cursor": "0",
+        "picker_capture_sound": "0", "picker_hotkey_point_vk": "0",
+        "picker_hotkey_point_mod": "0",
+        "picker_hotkey_multi_vk": "49", "picker_hotkey_multi_mod": "2",
+        "picker_hotkey_handle_vk": "119",
+        "picker_hotkey_handle_mod": "0",
+        "picker_hotkey_nudge_vk": "0",
+        "picker_hotkey_nudge_mod": "0"},
+}
+
+
+def _qmacro_value_is_default(value, default):
+    text, want = str(value).strip(), str(default).strip()
+    if text.lower() == want.lower():
+        return True
+    try:
+        return float(text) == float(want)
+    except (TypeError, ValueError):
+        return False
+
+
+def prune_qmacro_data(data):
+    """移除與預設相同的已知鍵與空區段；未知鍵/區段原樣保留。
+
+    [ExternalProgramToolbar] 空區段是「使用者刪光全部工具」的明確
+    狀態，保留區段標記避免原版四工具復活。
+    """
+    defaults = {sec.lower(): {k.lower(): v for k, v in items.items()}
+                for sec, items in _QMACRO_PRUNE_DEFAULTS.items()}
+    out = {}
+    for sec, items in (data or {}).items():
+        kept = {}
+        sec_defaults = defaults.get(str(sec).lower(), {})
+        for key, value in (items or {}).items():
+            default = sec_defaults.get(str(key).lower())
+            if default is not None and \
+                    _qmacro_value_is_default(value, default):
+                continue
+            kept[key] = value
+        if kept or str(sec).lower() == "externalprogramtoolbar":
+            out[sec] = kept
+    return out
+
+
 def save_qmacro_ini(path, data, include_defaults=False):
-    """寫 qmacro.ini（CP950 優先，同 .Q 存檔編碼策略）。回傳路徑。"""
+    """寫 qmacro.ini（CP950 優先，無法編碼時整檔 UTF-8）。
+
+    清單18 懶寫入：先修剪預設值；修剪後為空則不產生檔案（既有
+    檔案刪除，回到全預設狀態）；內容與既有檔案相同則不重寫。
+    中文路徑 CP950 可編碼者以 CP950 存（原版可讀）；含 CP950 外
+    字元時整檔改 UTF-8，原版鍵名/數值仍完整，中文值原版可能
+    亂碼、本復刻版讀回正確。
+    """
+    if include_defaults:
+        merged = {sec: dict(items)
+                  for sec, items in (data or {}).items()}
+        for sec, items in QMACRO_DEFAULTS:
+            merged.setdefault(sec, {})
+            for key, value in items:
+                merged[sec].setdefault(key, value)
+        data = merged
+    pruned = prune_qmacro_data(data)
+    if not pruned:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return str(path)
+    if os.path.isfile(path) and load_qmacro_ini(path) == pruned:
+        return str(path)
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     with open(path, "wb") as fh:
-        fh.write(_encode_text(dump_qmacro_ini(data, include_defaults)))
+        fh.write(_encode_text(dump_qmacro_ini(pruned)))
     return str(path)
+
+
+def migrate_legacy_qmacro_py(qmacro_path):
+    """舊 qmacro_py.ini 合併進 qmacro.ini 後刪除舊檔。
+
+    qmacro.ini 既有鍵優先；舊 [General]/[Picker]/[Annotation]/[Tools]
+    分別改放 QM9Python* 區段，其他區段原名補入。合併後全預設則
+    不產生 qmacro.ini。回傳 (有無舊檔, 錯誤訊息或 "")；失敗不刪
+    舊檔、不擋啟動，由呼叫端提示。
+    """
+    folder = os.path.dirname(os.path.abspath(qmacro_path))
+    legacy_path = os.path.join(folder, "qmacro_py.ini")
+    if not os.path.isfile(legacy_path):
+        return False, ""
+    try:
+        legacy = load_qmacro_ini(legacy_path)
+        data = load_qmacro_ini(qmacro_path) \
+            if os.path.isfile(qmacro_path) else {}
+        section_map = {"general": QMACRO_CUSTOM_SECTION,
+                       "picker": QMACRO_CUSTOM_PICKER_SECTION,
+                       "annotation": QMACRO_CUSTOM_ANNOTATION_SECTION,
+                       "tools": QMACRO_CUSTOM_TOOLS_SECTION}
+        existing = {(str(sec).lower(), str(key).lower())
+                    for sec, items in data.items()
+                    for key in (items or {})}
+        for sec, items in legacy.items():
+            target = section_map.get(str(sec).lower(), sec)
+            for key, value in (items or {}).items():
+                if (str(target).lower(), str(key).lower()) in existing:
+                    continue
+                data.setdefault(target, {})[key] = value
+                existing.add((str(target).lower(), str(key).lower()))
+        save_qmacro_ini(qmacro_path, data)
+    except Exception as exc:
+        return True, "舊設定檔 qmacro_py.ini 合併失敗：%s" % exc
+    try:
+        os.remove(legacy_path)
+    except OSError as exc:
+        return True, ("舊設定已合併至 qmacro.ini，但刪除 "
+                      "qmacro_py.ini 失敗：%s" % exc)
+    return True, ""
 
 
 def qmacro_get(data, section, key, default=""):

@@ -1300,14 +1300,9 @@ class PickerWindow(tk.Toplevel):
         self._test_win = None      # 找圖找色測試獨立視窗（影片3）
         self._img_subpage = "圖像截取"
         self.picker_settings = self._load_picker_settings()
-        # qmacro.ini [Position] Position0X/Y/Color0：儲存點持久化
-        # Step14K D19：儲存點原版在 qmacro.ini [Position]；
-        # 缺檔退回舊 qmacro_py.ini 位置讀取相容
+        # qmacro.ini [Position] 儲存點（清單18 唯一設定檔）
         self._saved_points = self._read_saved_points(
             self._qmacro_config_path())
-        if not any(self._saved_points):
-            self._saved_points = self._read_saved_points(
-                self._picker_config_path())
         # chang 截圖量測：原版抓抓視窗 810x633（picker_color_chang.png）
         self.geometry("796x590")  # Step14I 原圖810x633含標題/邊框,client約796x590
         self.minsize(760, 560)
@@ -1644,25 +1639,34 @@ class PickerWindow(tk.Toplevel):
     }
 
     def _picker_config_path(self):
-        return os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "qmacro_py.ini")
+        return self._qmacro_config_path()
 
     def _qmacro_config_path(self):
-        return os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "qmacro.ini")
+        # 清單18：唯一設定檔 qmacro.ini，exe 旁（非 _MEIPASS）
+        if getattr(sys, "frozen", False):
+            base = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            base = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(base, "qmacro.ini")
 
     def _load_picker_settings(self):
         settings = dict(self._PICKER_DEFAULTS)
-        parser = configparser.ConfigParser()
         try:
-            parser.read(self._picker_config_path(), encoding="utf-8")
-            if parser.has_section("Picker"):
-                for key in settings:
-                    if parser.has_option("Picker", key):
-                        try:  # 單一壞值不拖垮其餘設定
-                            settings[key] = int(parser.get("Picker", key))
-                        except ValueError:
-                            pass
+            from qm_script import (load_qmacro_ini,
+                                   migrate_legacy_qmacro_py,
+                                   QMACRO_CUSTOM_PICKER_SECTION)
+            migrate_legacy_qmacro_py(self._qmacro_config_path())
+            data = load_qmacro_ini(self._qmacro_config_path())
+            items = {}
+            for sec, sec_items in data.items():
+                if sec.lower() == QMACRO_CUSTOM_PICKER_SECTION.lower():
+                    items = {k.lower(): v for k, v in sec_items.items()}
+            for key in settings:
+                if key.lower() in items:
+                    try:
+                        settings[key] = int(float(items[key.lower()]))
+                    except (TypeError, ValueError, OverflowError):
+                        pass
         except Exception:
             pass
         return settings
@@ -1732,23 +1736,27 @@ class PickerWindow(tk.Toplevel):
                                  self._saved_points)
 
     def _save_picker_settings(self):
-        parser = configparser.ConfigParser()
-        parser.optionxform = str   # 不把 [Position] 鍵名轉小寫
+        # 清單18：抓抓自創設定存 qmacro.ini [QM9PythonPicker]，
+        # 全預設修剪後不產生檔案。
         try:
-            parser.read(self._picker_config_path(), encoding="utf-8")
+            from qm_script import (load_qmacro_ini, save_qmacro_ini,
+                                   QMACRO_CUSTOM_PICKER_SECTION)
+            path = self._qmacro_config_path()
+            data = load_qmacro_ini(path)
+            for sec in list(data):
+                if sec.lower() in ("picker",
+                                   QMACRO_CUSTOM_PICKER_SECTION.lower()):
+                    del data[sec]
+            section = {}
+            for key, value in self.picker_settings.items():
+                try:
+                    section[key] = str(int(value))
+                except (TypeError, ValueError):
+                    continue
+            if section:
+                data[QMACRO_CUSTOM_PICKER_SECTION] = section
+            save_qmacro_ini(path, data)
         except Exception:
-            pass
-        if not parser.has_section("Picker"):
-            parser.add_section("Picker")
-        for key, value in self.picker_settings.items():
-            try:
-                parser.set("Picker", key, str(int(value)))
-            except (TypeError, ValueError):
-                continue
-        try:
-            with open(self._picker_config_path(), "w", encoding="utf-8") as fh:
-                parser.write(fh)
-        except OSError:
             pass
 
     def _apply_topmost(self, save=True):

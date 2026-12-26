@@ -67,21 +67,25 @@ except Exception:  # pragma: no cover
     _dialog_keys = None
 
 def _theme_color():
-    """Step5：選取框色跟隨主視窗主題（qmacro_py.ini theme 綠/藍）。"""
-    parser = configparser.ConfigParser()
+    """選取框色跟隨主視窗主題（qmacro.ini [QM9Python] theme）。"""
     try:
-        parser.read(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 "qmacro_py.ini"), encoding="utf-8")
-        raw = ""
-        for section in parser.sections():
-            if parser.has_option(section, "theme"):
-                raw = parser.get(section, "theme").strip().lower()
-        if raw in ("blue", "藍", "藍色", "1"):
-            return "#2e7fb8"
+        from qm_script import (load_qmacro_ini,
+                               migrate_legacy_qmacro_py, qmacro_get,
+                               QMACRO_CUSTOM_SECTION)
+        import sys as _sys
+        base = os.path.dirname(os.path.abspath(_sys.executable)) \
+            if getattr(_sys, "frozen", False) else \
+            os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(base, "qmacro.ini")
+        migrate_legacy_qmacro_py(path)
+        raw = str(qmacro_get(load_qmacro_ini(path),
+                             QMACRO_CUSTOM_SECTION, "theme", "blue")
+                  ).strip().lower()
+        if raw in ("green", "綠", "綠色", "0"):
+            return "#1faa59"
     except Exception:
         pass
-    return "#1faa59"
-
+    return "#2e7fb8"   # 主視窗預設藍
 
 # 工具箱控件原版 icon 對映：bmp381（272x16）17 格 16px，第0格指標，
 # 第1..16格依 command.xml 界面事件順序 Label/InputBox/Button/OptionBox/

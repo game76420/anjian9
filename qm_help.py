@@ -1140,33 +1140,26 @@ def _qmacro_cfg_path():
 
 
 def _read_qmacro_value(section, key, fallback=None):
-    """讀 qmacro.ini 原版鍵；缺檔/缺鍵退回舊 qmacro_py.ini 同區段鍵。"""
-    import configparser
-    import os
+    """讀 qmacro.ini 鍵（先遷移舊 qmacro_py.ini）。"""
     try:
-        from qm_script import load_qmacro_ini, qmacro_get
+        from qm_script import (load_qmacro_ini, qmacro_get,
+                               migrate_legacy_qmacro_py)
+        migrate_legacy_qmacro_py(_qmacro_cfg_path())
         value = qmacro_get(load_qmacro_ini(_qmacro_cfg_path()),
                            section, key, None)
-        if value is not None:
-            return value
-    except Exception:
-        pass
-    parser = configparser.ConfigParser()
-    parser.optionxform = str
-    try:
-        parser.read(os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "qmacro_py.ini"),
-            encoding="utf-8")
-        return parser.get(section, key, fallback=fallback)
+        return fallback if value is None else value
     except Exception:
         return fallback
 
 
 def _write_qmacro_value(section, key, value):
-    """寫 qmacro.ini 原版鍵（保留未知區段/鍵，CP950 存檔）。"""
+    """寫 qmacro.ini 鍵（保留未知區段/鍵；等於預設修剪，
+    全預設不產生檔案，清單18）。"""
     try:
-        from qm_script import load_qmacro_ini, save_qmacro_ini
+        from qm_script import (load_qmacro_ini, save_qmacro_ini,
+                               migrate_legacy_qmacro_py)
         path = _qmacro_cfg_path()
+        migrate_legacy_qmacro_py(path)
         data = load_qmacro_ini(path)
         data.setdefault(section, {})[key] = str(value)
         save_qmacro_ini(path, data)
@@ -1180,7 +1173,7 @@ def show_whatsnew(parent):
 
     DIALOG 1003「啟動時自動檢查升級」勾選，預設勾選照
     qmacro.ini [Upgrade] AutoCheck=1（Step14K D26 改存原版檔，
-    舊 qmacro_py.ini 值讀取相容）。
+    舊檔已遷移合併）。
     """
     import configparser
     import os

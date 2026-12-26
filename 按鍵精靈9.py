@@ -94,6 +94,9 @@ try:
     from qm_script import (QScript, load_q, save_q, new_script, parse_key,
                            normalize_hotkey, parse_hotkey_text,
                            load_qmacro_ini, save_qmacro_ini,
+                           migrate_legacy_qmacro_py,
+                           QMACRO_CUSTOM_SECTION,
+                           QMACRO_CUSTOM_TOOLS_SECTION,
                            qmacro_hotkeys, qmacro_state,
                            qmacro_external_tools, qmacro_window_rect)
     try:
@@ -106,6 +109,9 @@ except Exception as _e:
     normalize_hotkey = lambda vk, mod=0: (0, 0)  # noqa: E731
     parse_hotkey_text = lambda text: (0, 0)  # noqa: E731
     load_qmacro_ini = save_qmacro_ini = qmacro_hotkeys = None
+    migrate_legacy_qmacro_py = None
+    QMACRO_CUSTOM_SECTION = "QM9Python"
+    QMACRO_CUSTOM_TOOLS_SECTION = "QM9PythonTools"
     qmacro_state = qmacro_external_tools = qmacro_window_rect = None
     parse_q_text = decode_text = None
 try:
@@ -157,12 +163,12 @@ def ensure_script_dir(path=None):
     return folder
 
 
-CONFIG_PATH = os.path.join(app_base_dir(), "qmacro_py.ini")
+CONFIG_PATH = os.path.join(app_base_dir(), "qmacro.ini")
 
 
 def _qmacro_path():
-    """原版 qmacro.ini 路徑（與 qmacro_py.ini 同目錄，Step14K D19；
-    測試改 CONFIG_PATH 到暫存目錄時自動跟隨，不污染專案）。"""
+    """唯一設定檔 qmacro.ini（清單18 合併舊 qmacro_py.ini）；
+    測試改 CONFIG_PATH 到暫存目錄時自動跟隨，不污染專案。"""
     return os.path.join(os.path.dirname(os.path.abspath(CONFIG_PATH)),
                         "qmacro.ini")
 ALL_CATEGORY = "全部腳本"
@@ -416,6 +422,12 @@ class MainWindow:
                        if self._qmacro_data and 0 < _active < 4
                        else "scripts")
         self._apply_run_priority()
+        try:
+            root.update_idletasks()
+        except Exception:
+            pass
+        # 清單18：記錄啟動位置，關閉時未移動不寫視窗位置
+        self._initial_window_rect = self._current_window_rect()
         self._periodic_backup()
         self._schedule_autosave()
         self._check_autosave_recovery()
@@ -429,7 +441,9 @@ class MainWindow:
                 self._set_status(
                     "神盾看門狗已重啟程式並恢復 %d 個腳本（%s）。"
                     % (len(_restore), self._shield.last_text()))
-        if IMPORT_ERRORS:
+        if getattr(self, "_config_migration_error", ""):
+            self._set_status(self._config_migration_error)
+        elif IMPORT_ERRORS:
             self._set_status("模組載入警告：" + "；".join(IMPORT_ERRORS))
         elif not self.scripts:
             self._set_status("就緒 — QMScript 資料夾尚無腳本，按「新建」建立第一個腳本。")
@@ -719,56 +733,86 @@ class MainWindow:
                     "editor_macro_info_auto_hide": 0,
                     "editor_command_auto_hide": 0,
                     "debug_last_watch_vars": ""}
-        parser = configparser.RawConfigParser(strict=False)
-        parser.optionxform = str  # 不 lower 批註編碼鍵（D24）
-        try:
-            parser.read(CONFIG_PATH, encoding="utf-8")
-            if parser.has_section("General"):
-                _items = {k.lower(): v for k, v in
-                          parser.items("General")}
-                for key in settings:
-                    if key.lower() in _items:
-                        value = _items[key.lower()]
-                        if key in ("script_dir", "theme", "backup_dir",
-                                   "last_backup_date",
-                                   "editor_font_family",
-                                   "debug_last_watch_vars") \
-                                or key.startswith("color_"):
-                            settings[key] = value
-                        else:
-                            # 清單9：單一壞值（如 hotkey_mode=abc）
-                            # 原使後續設定全不載入；逐鍵容錯保留預設
-                            try:
-                                settings[key] = int(float(value))
-                            except (TypeError, ValueError, OverflowError):
-                                pass
-        except Exception:
-            pass
-        # Step14K D19：原版 qmacro.ini 存在時以原版鍵為準覆蓋
-        # （EndHotkey/BeginnerHelpShow/Upgrade/MacroMgr/Backup/
-        # MacroEditor/MacroAttach/SysHokey），自創鍵仍存 qmacro_py.ini
+        # 清單18：舊 qmacro_py.ini 先合併進 qmacro.ini 並刪除；
+        # 失敗不擋啟動，錯誤留待主視窗狀態列提示。
+        self._config_migration_error = ""
+        if migrate_legacy_qmacro_py is not None:
+            try:
+                _had_legacy, self._config_migration_error = \
+                    migrate_legacy_qmacro_py(_qmacro_path())
+            except Exception as exc:
+                self._config_migration_error = \
+                    "舊設定檔 qmacro_py.ini 合併失敗：%s" % exc
         self._qmacro_data = {}
         if load_qmacro_ini is not None and os.path.isfile(_qmacro_path()):
             self._qmacro_data = load_qmacro_ini(_qmacro_path())
+        # 復刻自創鍵在 [QM9Python]（含遷移來的舊 [General] 鍵）；
+        # 原版/額外鍵在下方覆蓋，優先序以 qmacro.ini 原版鍵為準。
+        _custom = {}
+        for _sec, _items in self._qmacro_data.items():
+            if _sec.lower() == QMACRO_CUSTOM_SECTION.lower():
+                _custom = {k.lower(): v for k, v in _items.items()}
+        for key in list(settings):
+            if key.lower() in _custom:
+                value = _custom[key.lower()]
+                if key in ("script_dir", "theme", "backup_dir",
+                           "last_backup_date", "editor_font_family",
+                           "debug_last_watch_vars") \
+                        or key.startswith("color_"):
+                    settings[key] = value
+                else:
+                    try:
+                        settings[key] = int(float(value))
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+        for key in ("login_user", "login_server"):
+            if key in _custom:
+                settings[key] = _custom[key]
+        for key in ("login_auto", "login_remember"):
+            if key in _custom:
+                try:
+                    settings[key] = int(float(_custom[key]))
+                except (TypeError, ValueError, OverflowError):
+                    pass
         if self._qmacro_data and qmacro_hotkeys is not None:
+            # 原版鍵有寫才覆蓋；缺鍵時保留遷移的自創鍵值，不被
+            # qmacro_hotkeys/qmacro_state 的預設值洗掉。
+            _present = {(sec.lower(), k.lower())
+                        for sec, items in self._qmacro_data.items()
+                        for k in items}
+            def _has(sec, key):
+                return (sec.lower(), key.lower()) in _present
             hotkeys = qmacro_hotkeys(self._qmacro_data)
-            settings["stop_hotkey"], settings["stop_hotkey_mod"] = \
-                hotkeys["end"][:2]
-            settings["step_in_hotkey"], settings["step_in_hotkey_mod"] = \
-                hotkeys["step_in"][:2]
-            settings["step_over_hotkey"], \
-                settings["step_over_hotkey_mod"] = hotkeys["step_over"][:2]
+            if _has("General", "EndHotkey"):
+                settings["stop_hotkey"], settings["stop_hotkey_mod"] = \
+                    hotkeys["end"][:2]
+            if _has("SysHokey", "StepInHotkey") or \
+                    _has("SysHotkey", "StepInHotkey"):
+                settings["step_in_hotkey"], \
+                    settings["step_in_hotkey_mod"] = hotkeys["step_in"][:2]
+            if _has("SysHokey", "StepOverHotkey") or \
+                    _has("SysHotkey", "StepOverHotkey"):
+                settings["step_over_hotkey"], \
+                    settings["step_over_hotkey_mod"] = \
+                    hotkeys["step_over"][:2]
             state = qmacro_state(self._qmacro_data)
-            settings["help_show"] = 1 if state["help_show"] else 0
-            settings["new_show"] = 1 if state["new_show"] else 0
-            settings["auto_check_upgrade"] = \
-                1 if state["auto_check_upgrade"] else 0
-            settings["active_tab"] = state["active_tab"]
-            settings["backup_last_revision"] = \
-                state["backup_last_revision"]
-            settings["script_line_recompose_tips"] = \
-                1 if state["script_line_recompose_tips"] else 0
-            settings["attach_view_mode"] = state["attach_view_mode"]
+            if _has("BeginnerHelpShow", "HelpShowState"):
+                settings["help_show"] = 1 if state["help_show"] else 0
+            if _has("BeginnerHelpShow", "NewShowState"):
+                settings["new_show"] = 1 if state["new_show"] else 0
+            if _has("Upgrade", "AutoCheck"):
+                settings["auto_check_upgrade"] = \
+                    1 if state["auto_check_upgrade"] else 0
+            if _has("MacroMgr", "ActiveTab"):
+                settings["active_tab"] = state["active_tab"]
+            if _has("Backup", "LastRevision"):
+                settings["backup_last_revision"] = \
+                    state["backup_last_revision"]
+            if _has("MacroEditor", "ScriptLineRecomposeTips"):
+                settings["script_line_recompose_tips"] = \
+                    1 if state["script_line_recompose_tips"] else 0
+            if _has("MacroAttach", "MacroAttachViewMode"):
+                settings["attach_view_mode"] = state["attach_view_mode"]
             # Step15C：qmacro.ini 額外鍵覆蓋（BlankLineAutoDel/
             # HotkeyMode/HotkeyBeep/ProcessPriority/備份/顏色等）
             if qmacro_extra_apply is not None:
@@ -787,18 +831,42 @@ class MainWindow:
             settings["hotkey_mode"] = 0
         return settings
 
+    # 清單18：無原版/額外鍵對映的自創設定欄位，存 [QM9Python]
+    _CUSTOM_SETTING_KEYS = (
+        "minimize_on_run", "show_guide", "script_dir",
+        "new_script_no_dialog", "minimize_to_tray", "autostart",
+        "default_run_once", "theme", "editor_autocomplete",
+        "all_stop_hotkey", "all_stop_hotkey_mod",
+        "enable_all_hotkey", "enable_all_hotkey_mod",
+        "disable_all_hotkey", "disable_all_hotkey_mod",
+        "login_user", "login_server", "login_auto", "login_remember")
+
+    def _current_window_rect(self):
+        try:
+            x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
+            w, h = self.root.winfo_width(), self.root.winfo_height()
+            if w >= 920 and h >= 600:
+                return (x, y, w, h)
+        except Exception:
+            pass
+        return None
+
     def _save_qmacro_ini(self):
-        """Step14K D19/D20/D26：原版鍵寫回 qmacro.ini（保留未知
-        區段/鍵、補齊原版預設；ExternalProgramToolbar 由工具選單
-        維護，此處不覆寫）。"""
+        """清單18：全部設定只寫 qmacro.ini 一個檔。
+
+        原版/額外鍵照原區段，自創鍵放 [QM9Python]；未知鍵/區段
+        保留。save_qmacro_ini 修剪預設值：全預設不產生檔案、
+        改回全預設刪除檔案。視窗位置僅在本次真的移動/縮放過
+        （與啟動時位置不同）才寫；ActiveTab=0 為預設不寫。
+        """
         if save_qmacro_ini is None:
             return
-        data = {sec: dict(items) for sec, items in
-                (getattr(self, "_qmacro_data", {}) or {}).items()}
-        # 檔案可能已被編輯器/幫助窗更新，重讀合併避免覆蓋
+        data = {}
         if load_qmacro_ini is not None and os.path.isfile(_qmacro_path()):
-            for sec, items in load_qmacro_ini(_qmacro_path()).items():
-                data.setdefault(sec, {}).update(items)
+            data = load_qmacro_ini(_qmacro_path())
+        elif getattr(self, "_qmacro_data", None):
+            data = {sec: dict(items)
+                    for sec, items in self._qmacro_data.items()}
         s = self.settings
         def put(sec, key, value):
             data.setdefault(sec, {})[key] = str(value)
@@ -818,45 +886,50 @@ class MainWindow:
         put("SysHokey", "StepOverHotkey", s.get("step_over_hotkey", 145))
         put("SysHokey", "StepOverHotkeyMod",
             s.get("step_over_hotkey_mod", 4))
-        # Step15C：額外鍵寫回原版區段/鍵名（推定區段見 qm_help）
         if qmacro_extra_extract is not None:
             for _sec, _items in qmacro_extra_extract(s).items():
                 data.setdefault(_sec, {}).update(_items)
-        try:
-            x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
-            w, h = self.root.winfo_width(), self.root.winfo_height()
-            if w >= 920 and h >= 600:
-                data["CQMacroMainFrameLastPos"] = {
-                    "Maximize": "0", "Left": str(x), "Top": str(y),
-                    "Right": str(x + w), "Bottom": str(y + h)}
-        except Exception:
-            pass
-        try:
-            # 不 include_defaults：否則已刪除的外部工具會被預設補回
-            save_qmacro_ini(_qmacro_path(), data)
-            self._qmacro_data = load_qmacro_ini(_qmacro_path()) \
-                if load_qmacro_ini else data
-        except Exception:
-            pass
+        # 自創鍵：保留其他模組寫的未知自創鍵（如
+        # editor_help_dismissed），清掉遷移留下的重複管理鍵。
+        custom = {}
+        for _sec, _items in list(data.items()):
+            if _sec.lower() == QMACRO_CUSTOM_SECTION.lower():
+                custom = dict(_items)
+                del data[_sec]
+        managed_elsewhere = {k.lower() for k in s} - {
+            k.lower() for k in self._CUSTOM_SETTING_KEYS}
+        for _key in list(custom):
+            if _key.lower() in managed_elsewhere:
+                del custom[_key]
+        for key in self._CUSTOM_SETTING_KEYS:
+            if key in s:
+                value = s[key]
+                if key == "script_dir" and value and \
+                        os.path.abspath(str(value)) == \
+                        os.path.abspath(default_script_dir()):
+                    value = ""   # 等於預設目錄視同未改
+                if key == "theme" and not value:
+                    value = "blue"
+                custom[key] = str(value)
+        if custom:
+            data[QMACRO_CUSTOM_SECTION] = custom
+        rect = self._current_window_rect()
+        initial = getattr(self, "_initial_window_rect", None)
+        if rect is not None and initial is not None and rect != initial:
+            x, y, w, h = rect
+            data["CQMacroMainFrameLastPos"] = {
+                "Maximize": "0", "Left": str(x), "Top": str(y),
+                "Right": str(x + w), "Bottom": str(y + h)}
+        save_qmacro_ini(_qmacro_path(), data)
+        self._qmacro_data = load_qmacro_ini(_qmacro_path()) \
+            if load_qmacro_ini and os.path.isfile(_qmacro_path()) else {}
 
     def _save_settings(self):
-        # 合併寫入：保留其他模組寫入的鍵（如編輯器 editor_help_dismissed）
-        parser = configparser.RawConfigParser(strict=False)
-        parser.optionxform = str
         try:
-            parser.read(CONFIG_PATH, encoding="utf-8")
-        except Exception:
-            pass
-        if not parser.has_section("General"):
-            parser.add_section("General")
-        for key, value in self.settings.items():
-            parser.set("General", key, str(value))
-        try:
-            with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
-                parser.write(fh)
+            self._save_qmacro_ini()
         except OSError as exc:
-            messagebox.showerror("設置", "保存設置失敗：%s" % exc, parent=self.root)
-        self._save_qmacro_ini()
+            messagebox.showerror("設置", "保存設置失敗：%s" % exc,
+                                 parent=self.root)
 
     # ------------------------------------------------------------ 主題
     def _apply_theme_colors(self, theme_name):
@@ -4870,20 +4943,22 @@ class MainWindow:
     # ------------------------------------------------------------ 自訂工具
     # 證據：STRING 62089 工具清單格式 Name/Path、62090 添加工具/刪除工具；
     # Step14K D20 改讀寫 qmacro.ini [ExternalProgramToolbar]
-    # （舊 qmacro_py.ini [Tools] 自訂工具讀取遷移：接在原版四工具後）
+    # （舊 qmacro_py.ini [Tools] 已遷移至 [QM9PythonTools]，
+    # 接在原版四工具後）
     def _legacy_custom_tools(self):
         tools = []
-        parser = configparser.RawConfigParser(strict=False)
-        parser.optionxform = str
         try:
-            parser.read(CONFIG_PATH, encoding="utf-8")
-            if parser.has_section("Tools"):
-                items = {k.lower(): v for k, v in parser.items("Tools")}
-                index = 0
-                while "name%d" % index in items:
-                    tools.append((items["name%d" % index],
-                                  items.get("path%d" % index, "")))
-                    index += 1
+            data = load_qmacro_ini(_qmacro_path()) \
+                if load_qmacro_ini else {}
+            items = {}
+            for sec, sec_items in data.items():
+                if sec.lower() == QMACRO_CUSTOM_TOOLS_SECTION.lower():
+                    items = {k.lower(): v for k, v in sec_items.items()}
+            index = 0
+            while "name%d" % index in items:
+                tools.append((items["name%d" % index],
+                              items.get("path%d" % index, "")))
+                index += 1
         except Exception:
             pass
         return tools
@@ -4909,7 +4984,8 @@ class MainWindow:
         else:
             tools = [("記事本", "notepad.exe"), ("計算器", "calc.exe"),
                      ("畫圖", "mspaint.exe"), ("腳本對比", "")]
-        if not data:
+        if not any(sec.lower() == "externalprogramtoolbar"
+                   for sec in data):
             tools = tools + self._legacy_custom_tools()
         return tools
 
@@ -4921,6 +4997,9 @@ class MainWindow:
         data = {}
         if load_qmacro_ini is not None and os.path.isfile(_qmacro_path()):
             data = load_qmacro_ini(_qmacro_path())
+        for _sec in list(data):
+            if _sec.lower() == QMACRO_CUSTOM_TOOLS_SECTION.lower():
+                del data[_sec]   # 已併入 ExternalProgramToolbar
         data["ExternalProgramToolbar"] = {}
         for index, (name, path) in enumerate(tools):
             data["ExternalProgramToolbar"]["Name%d" % index] = name
@@ -5447,7 +5526,7 @@ class MainWindow:
         ttk.Checkbutton(fmt, variable=system_log_var,
                         text="記錄系統日誌 qmacro.log（General\\SystemLog）").grid(
                             row=10, column=1, columnspan=3, sticky="w", padx=4, pady=4)  # Step15B
-        ttk.Label(fmt, text="（本頁設定保存至 qmacro_py.ini 與 qmacro.ini 原版鍵，"
+        ttk.Label(fmt, text="（本頁設定保存至 qmacro.ini，"
                             "編輯器開啟時讀取套用；自動保存由主視窗計時。）",
                   font=FONT_SMALL, foreground="#666666",
                   wraplength=540, justify="left").grid(  # Step15B 換行不撐寬欄

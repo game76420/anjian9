@@ -2,7 +2,7 @@
 """按鍵精靈9 Python 復刻版 Step7 — 腳本編輯器（繁體中文、純 tkinter、原版 icon）。
 
 Step7 編輯器功能補齊（證據 evidence/decompile/main_dialogs.txt）：
-- 讀 qmacro_py.ini 腳本格式設定（DIALOG 238 腳本格式分區）：編輯器字體、
+- 讀 qmacro.ini 腳本格式設定（DIALOG 238 腳本格式分區）：編輯器字體、
   普通視圖代碼顏色（類別照 STRING 62244）、自動保存間隔（分鐘）、
   打開自動補全、自動縮進時去除空行、導出批注檔。ini 鍵名為本復刻版
   約定（原版鍵名無證據，推定）：auto_save_interval/editor_autocomplete/
@@ -98,6 +98,9 @@ try:
                            COMMAND_ONLY_KEYWORDS, load_annotation_colors,
                            load_qmacro_ini, qmacro_hotkeys, qmacro_state,
                            save_qmacro_ini, qmacro_window_rect,
+                           migrate_legacy_qmacro_py,
+                           QMACRO_CUSTOM_SECTION,
+                           QMACRO_CUSTOM_ANNOTATION_SECTION,
                            ATTACH_VIEW_MODES)
 except Exception as _e:
     IMPORT_ERRORS.append("qm_script 載入失敗：%s" % _e)
@@ -108,6 +111,9 @@ except Exception as _e:
     COMMAND_ONLY_KEYWORDS = ("Preserve", "UBound", "Randomize", "Replace")
     load_qmacro_ini = qmacro_hotkeys = qmacro_state = None
     save_qmacro_ini = qmacro_window_rect = None
+    migrate_legacy_qmacro_py = None
+    QMACRO_CUSTOM_SECTION = "QM9Python"
+    QMACRO_CUSTOM_ANNOTATION_SECTION = "QM9PythonAnnotation"
     ATTACH_VIEW_MODES = ("大圖示", "小圖示", "列表", "詳細資訊")
 
     def load_annotation_colors(path=None):
@@ -179,7 +185,7 @@ GREEN_DARK = "#14804a"
 GREEN_LIGHT = "#dff3e6"
 HEADER_BG = "#cfe8d8"
 
-# Step5：編輯器主題跟隨主視窗設定（qmacro_py.ini [General] theme）
+# Step5：編輯器主題跟隨主視窗設定（qmacro.ini [General] theme）
 # Step15：exe 執行時設定在 exe 旁（非 _MEIPASS 暫存），同主視窗。
 def _app_base_dir():
     if getattr(sys, "frozen", False) or getattr(sys, "_MEIPASS", None):
@@ -187,7 +193,7 @@ def _app_base_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-CONFIG_PATH = os.path.join(_app_base_dir(), "qmacro_py.ini")
+CONFIG_PATH = os.path.join(_app_base_dir(), "qmacro.ini")  # 清單18 唯一設定檔
 _THEMES = {
     "green": {"main": "#1faa59", "dark": "#14804a",
               "light": "#dff3e6", "header": "#cfe8d8"},
@@ -236,14 +242,28 @@ VBS_GENERATOR_HELP = (
     "如果要用變數控制滑鼠或顏色查找等，請用“調用標準庫函數”功能")
 
 
+def _config_data():
+    """讀唯一設定檔 qmacro.ini（先遷移舊 qmacro_py.ini）。"""
+    if migrate_legacy_qmacro_py is not None:
+        try:
+            migrate_legacy_qmacro_py(CONFIG_PATH)
+        except Exception:
+            pass
+    if load_qmacro_ini is not None:
+        return load_qmacro_ini(CONFIG_PATH)
+    return {}
+
+
 def _read_config():
-    # Step14K D24：批註內容當鍵名不可 lower() 改大小寫、% 不可插值
+    # 相容舊呼叫：回傳 configparser 形式（批註鍵大小寫保留）
     parser = configparser.RawConfigParser(strict=False)
     parser.optionxform = str
-    try:
-        parser.read(CONFIG_PATH, encoding="utf-8")
-    except Exception:
-        pass
+    for sec, items in _config_data().items():
+        if sec and not parser.has_section(sec):
+            parser.add_section(sec)
+        for key, value in (items or {}).items():
+            if sec:
+                parser.set(sec, key, str(value))
     return parser
 
 
@@ -268,30 +288,36 @@ def _annotation_content(key):
 
 
 def _config_get(key, default=""):
-    parser = _read_config()
-    for section in parser.sections():
-        if parser.has_option(section, key):
-            return parser.get(section, key)
+    data = _config_data()
+    # 自創鍵優先 [QM9Python]，其餘區段次之
+    ordered = sorted(data.items(),
+                     key=lambda kv: kv[0].lower()
+                     != QMACRO_CUSTOM_SECTION.lower())
+    for _sec, items in ordered:
+        for k, v in (items or {}).items():
+            if k.lower() == key.lower():
+                return v
     return default
 
 
 def _config_set(key, value):
-    parser = _read_config()
-    if not parser.has_section("General"):
-        parser.add_section("General")
-    parser.set("General", key, str(value))
+    """寫自創鍵到 qmacro.ini [QM9Python]；等於預設時修剪，
+    全預設不產生檔案（清單18）。"""
+    if save_qmacro_ini is None:
+        return False
     try:
-        with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
-            parser.write(fh)
+        data = _config_data()
+        data.setdefault(QMACRO_CUSTOM_SECTION, {})[key] = str(value)
+        save_qmacro_ini(CONFIG_PATH, data)
         return True
     except OSError:
         return False
 
 
 def _apply_editor_theme():
-    """讀 qmacro_py.ini theme（green/blue/綠/藍/0/1 皆可），套用到模組色票。"""
+    """讀 qmacro.ini theme（green/blue/綠/藍/0/1 皆可），套用到模組色票。"""
     global GREEN, GREEN_DARK, GREEN_LIGHT, HEADER_BG, THEME_NAME
-    raw = str(_config_get("theme", "green")).strip().lower()
+    raw = str(_config_get("theme", "blue")).strip().lower()  # 主視窗預設藍
     THEME_NAME = "blue" if raw in ("blue", "藍", "藍色", "1") else "green"
     theme = _THEMES[THEME_NAME]
     GREEN, GREEN_DARK = theme["main"], theme["dark"]
@@ -339,7 +365,7 @@ def _valid_color(value):
 
 
 def load_editor_settings():
-    """讀 qmacro_py.ini 腳本格式設定（DIALOG 238）。
+    """讀 qmacro.ini 腳本格式設定（DIALOG 238）。
 
     回傳 dict：font_family/font_size、normal_colors{tag:color}、
     auto_save_interval（分鐘，0=關）、autocomplete、strip_blank、
@@ -347,8 +373,9 @@ def load_editor_settings():
     """
     family = str(_config_get("editor_font_family", "")).strip()
     size_raw = str(_config_get("editor_font_size", "")).strip()
-    if not family:      # 容錯：editor_font = 字體名,大小
-        combined = str(_config_get("editor_font", "")).strip()
+    if not family:      # 原版鍵 TextViewFont / 舊 editor_font
+        combined = str(_config_get("TextViewFont", "")
+                       or _config_get("editor_font", "")).strip()
         if combined:
             parts = [s.strip() for s in combined.replace(";", ",").split(",")]
             family = parts[0]
@@ -360,7 +387,17 @@ def load_editor_settings():
         size = CODE_FONT[1]
     size = max(6, min(48, size))
     colors = dict(_NORMAL_COLOR_DEFAULTS)
+    # 原版 [MacroViewSentenceColors] SentenceColorType0..11
+    _sentence = {}
+    for _i, _cat in enumerate(("error", "comment", "uservar", "call",
+                               "text", "stop", "condition", "jump",
+                               "label", "loop", "control", "sub")):
+        _c = _valid_color(_config_get("SentenceColorType%d" % _i, ""))
+        if _c:
+            _sentence[_cat] = _c
     for tag, category in _NORMAL_TAG_CATEGORY.items():
+        if category in _sentence:
+            colors[tag] = _sentence[category]
         for key in ("normal_color_" + tag, "normal_color_" + category,
                     "color_" + tag, "editor_color_" + category):
             color = _valid_color(_config_get(key, ""))
@@ -369,7 +406,8 @@ def load_editor_settings():
                 break
     try:
         interval = max(0, int(float(
-            _config_get("auto_save_interval", "0") or 0)))
+            _config_get("TempBackupMacroFileInterval", "")
+            or _config_get("auto_save_interval", "0") or 0)))
     except ValueError:
         interval = 0
     return {
@@ -378,8 +416,12 @@ def load_editor_settings():
         "normal_colors": colors,
         "auto_save_interval": interval,
         "autocomplete": _config_bool("editor_autocomplete", True),
-        "strip_blank": _config_bool("editor_strip_blank", False),
-        "export_annotation": _config_bool("export_annotation", False),
+        "strip_blank": _config_bool(
+            "BlankLineAutoDel",
+            _config_bool("editor_strip_blank", False)),
+        "export_annotation": _config_bool(
+            "ExportCommentsFile",
+            _config_bool("export_annotation", False)),
     }
 
 
@@ -819,7 +861,7 @@ class EditorWindow(tk.Toplevel):
                       fieldbackground="white", rowheight=20)
         _st.map("Treeview", background=[("selected", "#cce8ff")],
                 foreground=[("selected", "black")])
-        # Step7 腳本格式設定（DIALOG 238，讀 qmacro_py.ini）
+        # Step7 腳本格式設定（DIALOG 238，讀 qmacro.ini）
         self.editor_settings = load_editor_settings()
         self._code_font = (self.editor_settings["font_family"],
                            self.editor_settings["font_size"])
@@ -836,8 +878,7 @@ class EditorWindow(tk.Toplevel):
 
         # Step14K D19/D26：先讀 qmacro.ini（[SysHokey] 調試熱鍵、
         # [MacroAttach] 附件檢視、[CEditMacroMainFrameLastPos] 位置）
-        self._qmacro_path = os.path.join(
-            os.path.dirname(os.path.abspath(CONFIG_PATH)), "qmacro.ini")
+        self._qmacro_path = CONFIG_PATH
         self._qmacro_data = load_qmacro_ini(self._qmacro_path) \
             if load_qmacro_ini else {}
         self._debug_hotkeys = {}
@@ -897,6 +938,13 @@ class EditorWindow(tk.Toplevel):
             self._append_output("【模組載入警告】" + "；".join(IMPORT_ERRORS))
         if not getattr(self, "_restored_qmacro_rect", False):
             center_window(self, parent)
+        try:
+            self.update_idletasks()
+        except Exception:
+            pass
+        # 清單18：未移動/未改附件檢視時關閉不寫 qmacro.ini
+        self._initial_attach_display = self._attach_display
+        self._initial_editor_rect = self._editor_rect()
 
     # ------------------------------------------------ Step7 腳本格式設定
     def _apply_editor_settings(self):
@@ -1006,7 +1054,7 @@ class EditorWindow(tk.Toplevel):
         return pitch
 
     def reload_editor_settings(self):
-        """重讀 qmacro_py.ini 並套用（主視窗改設置後可呼叫）。"""
+        """重讀 qmacro.ini 並套用（主視窗改設置後可呼叫）。"""
         self.editor_settings = load_editor_settings()
         self._code_font = (self.editor_settings["font_family"],
                            self.editor_settings["font_size"])
@@ -1613,13 +1661,8 @@ class EditorWindow(tk.Toplevel):
         return menu
 
     def _script_dir(self):
-        # 與主視窗一致：qmacro_py.ini [General] script_dir，空則 QMScript/
-        parser = configparser.ConfigParser()
-        try:
-            parser.read(CONFIG_PATH, encoding="utf-8")
-            custom = parser.get("General", "script_dir", fallback="").strip()
-        except Exception:
-            custom = ""
+        # 與主視窗一致：qmacro.ini [QM9Python] script_dir，空則 QMScript/
+        custom = str(_config_get("script_dir", "")).strip()
         if custom:
             return custom
         # Step15：exe 執行 QMScript 在 exe 旁，原始碼在專案內
@@ -2255,8 +2298,7 @@ class EditorWindow(tk.Toplevel):
         # 座標也插不進去；開啟編輯器先載入既有儲存點回填。
         self._picker_points = []
         try:
-            _ini = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                "qmacro.ini")
+            _ini = CONFIG_PATH
             _saved = PickerWindow._read_saved_points(_ini)
             self._apply_picker_points(
                 [(i + 1, int(p["x"]), int(p["y"]),
@@ -4404,24 +4446,37 @@ class EditorWindow(tk.Toplevel):
         self._attach_update_state()
         self._attach_update_preview()
 
-    def _save_qmacro_state(self):
-        """寫回 qmacro.ini 原版鍵（附件檢視/編輯器位置），保留未知鍵。"""
-        if save_qmacro_ini is None:
-            return
-        data = {sec: dict(items) for sec, items in
-                (getattr(self, "_qmacro_data", {}) or {}).items()}
-        mode = ATTACH_VIEW_MODES.index(self._attach_display) \
-            if self._attach_display in ATTACH_VIEW_MODES else 0
-        data.setdefault("MacroAttach", {})["MacroAttachViewMode"] = str(mode)
+    def _editor_rect(self):
         try:
             x, y = self.winfo_rootx(), self.winfo_rooty()
             w, h = self.winfo_width(), self.winfo_height()
             if w >= 800 and h >= 500:
-                data["CEditMacroMainFrameLastPos"] = {
-                    "Maximize": "0", "Left": str(x), "Top": str(y),
-                    "Right": str(x + w), "Bottom": str(y + h)}
+                return (x, y, w, h)
         except Exception:
             pass
+        return None
+
+    def _save_qmacro_state(self):
+        """寫回 qmacro.ini（保留未知鍵）；清單18：附件檢視與
+        視窗位置僅在本次真的改過才寫，全預設不產生檔案。"""
+        if save_qmacro_ini is None:
+            return
+        data = _config_data()
+        if self._attach_display != getattr(
+                self, "_initial_attach_display", self._attach_display):
+            mode = ATTACH_VIEW_MODES.index(self._attach_display) \
+                if self._attach_display in ATTACH_VIEW_MODES else 0
+            data.setdefault("MacroAttach", {})[
+                "MacroAttachViewMode"] = str(mode)
+            self._initial_attach_display = self._attach_display
+        rect = self._editor_rect()
+        if rect is not None and rect != getattr(
+                self, "_initial_editor_rect", None):
+            x, y, w, h = rect
+            data["CEditMacroMainFrameLastPos"] = {
+                "Maximize": "0", "Left": str(x), "Top": str(y),
+                "Right": str(x + w), "Bottom": str(y + h)}
+            self._initial_editor_rect = rect
         try:
             save_qmacro_ini(self._qmacro_path, data)
             self._qmacro_data = data
@@ -6850,7 +6905,7 @@ class EditorWindow(tk.Toplevel):
             pass
 
     def dismiss_help(self):
-        """點紅字連結：關閉底部幫助並記住（qmacro_py.ini）。"""
+        """點紅字連結：關閉底部幫助並記住（qmacro.ini）。"""
         self._help_dismissed = True
         _config_set("editor_help_dismissed", 1)
         self._hide_help_tab()
@@ -8424,27 +8479,30 @@ class EditorWindow(tk.Toplevel):
         return win
 
     # 批註 DIALOG 375：內容/高亮/對所有腳本有效/清空內容/刪除批註/確定
-    # 高亮色照 annotation.xml；對所有腳本有效存 qmacro_py.ini [Annotation]
+    # 高亮色照 annotation.xml；對所有腳本有效存 qmacro.ini [QM9PythonAnnotation]
     # （原版儲存格式無證據，此為推定），未勾選僅本編輯器有效。
     def _load_annotations(self):
         parser = _read_config()
-        if parser.has_section("Annotation"):
-            for key, color in parser.items("Annotation"):
+        _sec = QMACRO_CUSTOM_ANNOTATION_SECTION
+        if parser.has_section(_sec):
+            for key, color in parser.items(_sec):
                 content = _annotation_content(key)
                 if content and re.match(r"#[0-9a-fA-F]{6}$", color or ""):
                     self._annotations[content] = color
         self._apply_annotations()
 
     def _save_annotations_global(self):
-        parser = _read_config()
-        if parser.has_section("Annotation"):
-            parser.remove_section("Annotation")  # 清舊明文鍵遷移編碼鍵
-        parser.add_section("Annotation")
-        for content, color in self._annotations.items():
-            parser.set("Annotation", _annotation_key(content), color)
+        data = _config_data()
+        for _sec in list(data):
+            if _sec.lower() in ("annotation",
+                                QMACRO_CUSTOM_ANNOTATION_SECTION.lower()):
+                del data[_sec]
+        if self._annotations:
+            data[QMACRO_CUSTOM_ANNOTATION_SECTION] = {
+                _annotation_key(c): color
+                for c, color in self._annotations.items()}
         try:
-            with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
-                parser.write(fh)
+            save_qmacro_ini(CONFIG_PATH, data)
         except OSError as exc:
             self._append_output("批註保存失敗：%s" % exc)
 
@@ -8487,16 +8545,18 @@ class EditorWindow(tk.Toplevel):
         if content not in self._annotations:
             return False
         del self._annotations[content]
-        parser = _read_config()
-        if parser.has_section("Annotation"):
-            for key in (_annotation_key(content), content):
-                if parser.has_option("Annotation", key):
-                    parser.remove_option("Annotation", key)
-            try:
-                with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
-                    parser.write(fh)
-            except OSError:
-                pass
+        data = _config_data()
+        for _sec in list(data):
+            if _sec.lower() in ("annotation",
+                                QMACRO_CUSTOM_ANNOTATION_SECTION.lower()):
+                for key in (_annotation_key(content), content):
+                    data[_sec].pop(key, None)
+                if not data[_sec]:
+                    del data[_sec]
+        try:
+            save_qmacro_ini(CONFIG_PATH, data)
+        except OSError:
+            pass
         self._apply_annotations()
         self.status.configure(text="已刪除批註「%s」" % content)
         return True

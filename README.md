@@ -8231,3 +8231,48 @@ capstone 反組譯呼叫點。完整證據與差異表在專案外 evidence
 - Linux 等效模擬（假 PyInstaller）四情境全 PASS：成功時清掉舊產物、`dist` 複製到根目錄、印 SUCCESS/大小/時間；舊 exe 鎖定時 FAILED 並叫先關閉 QM9、打包不啟動；PyInstaller 失敗時 FAILED 且根目錄不留舊 exe；pip 失敗時 FAILED 並提示檢查 Python/網路。
 - py_compile 全部 .py 通過；Xvfb 截圖「關於」畫面建置時間顯示正常（專案外 evidence `build_fix/about_build_time.png`）。
 - Windows 真機打包未驗證：未在 Windows 實際雙擊 build.bat 產出 exe，不宣稱已在 Windows 打包成功；防毒鎖定、PATH 指向等真機狀況待使用者實測回報。
+
+---
+
+## 設定檔合併清單18（Step16，版號不動）
+
+使用者拍板：「合併成一個 qmacro.ini，沒改設定就不產生」。
+
+### 改了什麼
+1. 只剩 `qmacro.ini` 一個設定檔：復刻自創鍵合併進 `qmacro.ini` 的
+   `[QM9Python]`（主題/script_dir/登入等）、`[QM9PythonPicker]`
+   （抓抓設定）、`[QM9PythonAnnotation]`（批註）、
+   `[QM9PythonTools]`（遷移中的外部工具）區段；原版讀到未知區段
+   忽略，屬復刻追加、非原版格式。原版鍵（熱鍵/HotkeyBeep/視窗
+   位置/[Position] 抓抓存點/[SysHokey]/外部工具/新手幫助等）維持
+   原區段原鍵名；既有未知鍵/區段保留、不遺失。
+2. 沒改設定就不產生：啟動/關閉不再無條件寫檔。寫入前先修剪與
+   預設相同的值，修剪後為空則不產生檔案（既有檔案刪除，回到全
+   預設狀態）；內容與既有檔案相同不重寫。視窗位置與 ActiveTab
+   判定：與啟動時相同（未移動/未切換）不寫，使用者真的移動視窗
+   或切換分頁才寫；編輯器視窗位置/附件檢視同理。抓抓存點/清空、
+   批註、外部工具、設定對話框確定等明確修改照常寫入；外部工具
+   刪光全部時保留空 `[ExternalProgramToolbar]` 區段標記，避免原版
+   四工具復活。
+3. 舊檔遷移：偵測到舊 `qmacro_py.ini` 時自動合併進 `qmacro.ini`
+   （原版鍵優先、自創鍵補入），成功後刪除舊檔；合併後全預設則不
+   產生 `qmacro.ini` 且刪除舊檔。刪除失敗不擋啟動、狀態列提示；
+   合併失敗保留舊檔並提示。不刪使用者其他檔案。
+4. 編碼：CP950 優先（中文路徑/值原版可讀）；含 CP950 外字元時
+   整檔改 UTF-8，原版鍵名/數值完整、中文值原版可能亂碼、本復刻
+   版讀回正確。
+5. 設定對話框「保存至 qmacro_py.ini」等文字同步改為 qmacro.ini；
+   編輯器/設計器主題預設與主視窗一致為藍色，缺檔不再誤判綠色。
+
+### 驗證（與實質修正分開計）
+- 情境測試 30 PASS（專案外 evidence `ini_merge/test_ini_merge.py`，
+  Xvfb/暫存目錄）：全新啟動關閉無 ini；改主題只產生 qmacro.ini；
+  改回預設檔案消失；舊雙檔遷移只剩一個且設定不丟、原版鍵優先；
+  舊檔全預設遷移後兩檔皆無；原版未知鍵保留；中文 script_dir
+  CP950 往返；CP950 外字元 UTF-8 往返；抓抓存點/清空；提示音
+  開關；編輯器主題讀寫；刪光外部工具空區段保留。
+- py_compile 全部 .py 通過；Xvfb 設定對話框截圖正常
+  （evidence `ini_merge/settings_qmacro_ini.png`）。
+- Windows 真機未驗證：原版程式實際讀取合併後 qmacro.ini、exe
+  旁設定檔位置、檔案鎖定時刪除舊檔提示，未在真機實測，
+  不宣稱真機驗證、不宣稱腳本 100% 通用。
