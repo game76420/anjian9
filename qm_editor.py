@@ -754,6 +754,7 @@ class EditorWindow(tk.Toplevel):
         self._folded = {}            # 起始行 -> 結束行（已折疊）
         self._break_line = None      # 目前斷點暫停行
         self._normal_rows = []       # 普通檢視顯示列 -> 物理行號
+        self._focus_after_eof = False  # 焦點在檔尾之後（末行無換行時游標夾不住，另記）
         self._break_release = threading.Event()
         self._completion_win = None
         self._completion_items = []  # [(插入文字, 顯示文字)]
@@ -3759,6 +3760,7 @@ class EditorWindow(tk.Toplevel):
                 and self.get_code() and not self.get_code().endswith("\n"):
             text = "\n" + text
         self.code.insert("insert", text)
+        self._focus_after_eof = False
         self._modified = True
         self._refresh_gutter()
         self._schedule_highlight()
@@ -4721,9 +4723,18 @@ class EditorWindow(tk.Toplevel):
         # 使用者看不到插入會落在哪。
         self.normal.tag_configure("insert_focus", background="#e6e6e6")
         self._focus_rule = tk.Frame(self.normal, bg="#262626", height=1)  # 量測黑線核心26
-        self._focus_chevron = tk.Label(
-            self.normal, text=">", font=(FONT_SMALL[0], 10, "bold"),
-            bg="white", fg="#404040", padx=0, pady=0)
+        # 三角量測（editor_focus_line_chang.png）：分隔線 x124、
+        # 三角 x134-139（線右 10-15px）、文字左緣 x146，三角
+        # 全在文字左邊距內、距字 7px。舊版 Label「>」寬逾邊距
+        # 壓到字（chang 回報），改 7x11 小三角畫布置於邊距內。
+        # 三角掛外層 frame（非 Text 子控件）：Text 內 place 座標
+        # 被 padx/內部偏移，實測落點與 winfo_x 不一致會壓字或
+        # 落入行號欄；frame 座標=行號欄63+分隔線1+邊距9。
+        self._focus_chevron = tk.Canvas(
+            frame, width=7, height=11, bg="white",
+            highlightthickness=0, borderwidth=0)
+        self._focus_chevron.create_polygon(
+            1, 1, 1, 10, 6, 5, outline="#404040", fill="white")
         self.normal.bind("<Configure>",
                          lambda _e: self.after_idle(
                              self._draw_insert_focus), add="+")
@@ -4853,11 +4864,21 @@ class EditorWindow(tk.Toplevel):
             self._normal_job = None
         lines = self._physical_lines()
         rows = self._normal_display_rows(lines)
+        # 焦點在檔尾之後且末行有內容：加一列虛擬空列承載灰底
+        # （黑線在最後一行下方、灰底空列、三角；chang 明確
+        # 規則：每一行的焦點都是那行的底下，點最後一行焦點在
+        # 最後一行底下）。末行已是空行時該空列即檔尾列。
+        eof_row = bool(getattr(self, "_focus_after_eof", False)
+                       and lines and lines[-1].strip())
+        if not eof_row:
+            self._focus_after_eof = False
+        if eof_row:
+            rows = rows + [len(lines) + 1]
         self._normal_rows = rows
         self.normal.configure(state="normal")
         self.normal.delete("1.0", "end")
         for row, index in enumerate(rows, 1):
-            line = lines[index - 1]
+            line = lines[index - 1] if index <= len(lines) else ""
             indent = line[:len(line) - len(line.lstrip())].replace(
                 "\t", "    ")
             text, category = translate_line(line)
@@ -4865,19 +4886,21 @@ class EditorWindow(tk.Toplevel):
             if row < len(rows):
                 self.normal.insert("end", "\n")
         self.normal.configure(state="disabled")
-        self._fill_gutter(self.normal_gutter, len(lines), labels=rows)
+        self._fill_gutter(self.normal_gutter, len(lines),
+                          labels=rows[:-1] + [""] if eof_row else rows)
         self.normal.tag_remove("break_line", "1.0", "end")
         if self._break_line in rows:
             row = rows.index(self._break_line) + 1
             self.normal.tag_add("break_line", "%d.0" % row,
                                 "%d.end" % row)
-        # 焦點選取灰底：灰底列=黑線列=插入焦點列（chang 影片：
-        # 點任一行該行灰底、黑線在該行上方、插入在該行之前；
-        # 焦點在檔尾空行 14 時灰底即 14 列）
+        # 焦點灰底：灰底列=黑線下方列=插入焦點列（chang 明確
+        # 規則 2026-12-26：每一行的焦點都是那行的底下，點第
+        # N 行黑線在第 N 行下方、插入在第 N 行之後；點最後
+        # 一行焦點在檔尾之後的空列）
         self.normal.tag_remove("insert_focus", "1.0", "end")
         focus = self._insert_focus_line()
         row = self._display_row_for(focus)
-        if focus <= len(lines) and row <= len(rows):
+        if row <= len(rows):
             # 含換行字元使灰底延伸整行寬（原版截圖灰底橫貫）
             self.normal.tag_add(
                 "insert_focus", "%d.0" % row,
@@ -4892,14 +4915,25 @@ class EditorWindow(tk.Toplevel):
         """插入焦點物理行號：插入出現在此行之前（1..行數+1）。
 
         以原始碼 insert 游標行號為準；插入後游標自然下移到
-        插入內容之後，焦點隨之下移、連續插入依序排列。"""
+        插入內容之後，焦點隨之下移、連續插入依序排列。
+        檔尾之後（末行無換行）游標被 Tk 夾在末行，以
+        _focus_after_eof 另記，回傳行數+1。"""
+        if getattr(self, "_focus_after_eof", False):
+            return len(self._physical_lines()) + 1
         return int(self.code.index("insert").split(".")[0])
 
     def set_insert_focus(self, line):
         """設定插入焦點到第 line 物理行之前（line=行數+1 檔尾後）。"""
-        total = len(self._physical_lines())
+        lines = self._physical_lines()
+        total = len(lines)
         line = max(1, min(line, total + 1))
-        self.code.mark_set("insert", "%d.0" % line)
+        if line > total and not lines[-1].strip():
+            line = total  # 檔尾空列即焦點列，不再往下
+        self._focus_after_eof = line > total
+        if self._focus_after_eof:
+            self.code.mark_set("insert", "end-1c")
+        else:
+            self.code.mark_set("insert", "%d.0" % line)
         self._refresh_normal()
         if line <= total:
             self.status.configure(text="插入位置：第 %d 行之前" % line)
@@ -4917,6 +4951,14 @@ class EditorWindow(tk.Toplevel):
         rows = getattr(self, "_normal_rows", None) or \
             self._normal_display_rows()
         row = self._display_row_for(self._insert_focus_line())
+        if delta > 0 and row >= len(rows) \
+                and not getattr(self, "_focus_after_eof", False):
+            # 末列再下：焦點到最後一行底下（檔尾之後空列）
+            focus = self.set_insert_focus(
+                len(self._physical_lines()) + 1)
+            self.normal.see("end")
+            self.after_idle(self._draw_insert_focus)
+            return "break"
         row = max(1, min(len(rows), row + delta))
         focus = self.set_insert_focus(rows[row - 1])
         self.normal.see("%d.0" % row)
@@ -4954,31 +4996,50 @@ class EditorWindow(tk.Toplevel):
             chevron.place_forget()
             return
         rule.place(x=0, y=y_top, relwidth=1.0, height=1)  # 原版黑線自分隔線橫貫
-        chevron.place(x=0, y=max(0, y_top - 7))
-        rule.lift()
-        chevron.lift()
+        # 三角置邊距內：frame 座標行號欄63+分隔線1+9=73 起、
+        # 尖端 79，文字左緣約 64+21=85，距字約 6px 不壓字
+        # （原版量測：分隔線右10-15、距字7）。
+        chevron.place(x=self.normal.winfo_x() + 9,
+                      y=self.normal.winfo_y() + max(0, y_top - 5))
+        tk.Misc.lift(rule)
+        tk.Misc.lift(chevron)  # Canvas.lift 是 tag_raise，勿用
 
     def _normal_line(self, event):
-        """點擊位置的物理行號（顯示列映射回物理行）。"""
+        """點擊位置的物理行號（顯示列映射回物理行）。
+
+        點最後一列下方空白（更下方亦同）回傳行數+1（檔尾
+        之後）：Tk index @x,y 會夾回末列，須以末列 bbox
+        底緣判定，否則點不到檔尾焦點（chang 回報）。"""
+        rows = getattr(self, "_normal_rows", None) or \
+            self._normal_display_rows()
+        if rows:
+            bbox = self.normal.bbox("%d.0" % len(rows))
+            if bbox and event.y > bbox[1] + bbox[3]:
+                return len(self._physical_lines()) + 1
         index = self.normal.index("@%d,%d" % (event.x, event.y))
         return self._physical_for_display(int(index.split(".")[0]))
 
     def _normal_click(self, event):
-        # chang 影片：點任一行（不分上/下半）=選取該行灰底、
-        # 黑線在該行上方、三角在左、插入在該行之前。舊版
-        # 上半=行前/下半=行後與影片衝突，已改。
+        # chang 明確規則（2026-12-26）：每一行的焦點都是那行
+        # 的底下——點第 N 行黑線在第 N 行下方、灰底為其下
+        # 一列、插入在第 N 行之後；點最後一行焦點在檔尾
+        # 之後空列。點檔尾下方空白同樣到檔尾之後。
         line = self._normal_line(event)
-        focus = self.set_insert_focus(line)
+        total = len(self._physical_lines())
+        focus = self.set_insert_focus(
+            line + 1 if line <= total else total + 1)
         try:
             self.normal.focus_set()  # 之後 Up/Down 逐行移動
         except tk.TclError:
             pass
-        total = len(self._physical_lines())
         if total:
             self._show_help_for_line(min(focus, total))
 
     def _normal_double_click(self, event):
         line = self._normal_line(event)
+        if line > len(self._physical_lines()):
+            self.set_insert_focus(line)
+            return
         if self._edit_normal_line(line):
             return
         self._switch_view("raw")
@@ -5140,6 +5201,10 @@ class EditorWindow(tk.Toplevel):
 
     def _normal_delete_key(self, _event=None):
         # Del 刪焦點行（原版 Del 行為無直接證據，推定同語句刪除）
+        # 焦點在檔尾之後空列時無行可刪，不誤刪最後一行
+        if getattr(self, "_focus_after_eof", False):
+            self.status.configure(text="焦點在最後一行之後，無語句可刪除")
+            return "break"
         self.delete_line()
         return "break"
 
@@ -5415,6 +5480,8 @@ class EditorWindow(tk.Toplevel):
         mark = "●" if index in self.breakpoints else (
             "⚑" if index in self.bookmarks else " ")
         if normal:
+            if index == "":
+                return ""  # 檔尾之後虛擬空列不編號（推定）
             # 普通行號左緣對齊（量測）：數字在最左，記號在數字後，
             # 不因位數/記號改變數字左緣
             return "%d%s%s" % (index, fold, mark)
@@ -5436,6 +5503,8 @@ class EditorWindow(tk.Toplevel):
             self._gutter_line_text(i, fold_starts, normal=normal)
             for i in labels))
         for row, index in enumerate(labels, 1):
+            if index == "":
+                continue
             if normal:
                 fold_at = len(str(index))
                 mark_at = fold_at + 1
@@ -5466,6 +5535,7 @@ class EditorWindow(tk.Toplevel):
 
     def _on_modified(self, _event=None):
         if self.code.edit_modified():
+            self._focus_after_eof = False
             self._modified = True
             self.code.edit_modified(False)
             if getattr(self, "_syntax_ok", False):
@@ -7551,7 +7621,11 @@ class EditorWindow(tk.Toplevel):
         return "break"
 
     def _normal_context_menu(self, event):
-        return self._statement_menu(event, self._normal_line(event), False)
+        line = self._normal_line(event)
+        if line > len(self._physical_lines()):
+            self.set_insert_focus(line)  # 檔尾空列無語句選單
+            return "break"
+        return self._statement_menu(event, line, False)
 
     def _normal_gutter_menu(self, event):
         return self._statement_menu(

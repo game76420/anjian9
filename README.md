@@ -6452,3 +6452,99 @@ gutter pitch 實測補齊，點行=灰底+黑線在該行上方+左三角+
 非像素相似度）；唯一未過普通pitch原版23.7 vs Linux 28
 （無正黑體字體限制，Windows預期約24推定未驗證）。
 改檔 qm_editor.py；測試 evidence/test_lineno_align.py 全PASS。
+
+## 反編譯修正清單13（Step16，共206項）
+
+證據：`lib/*.qml` 11 檔（Big5，Function/Sub 宣告、參數名、
+檔內例子/註解與實作）、`evidence/original/QuickMacroPortable/
+doc/command.xml` 常數 13 分類節點、`doc/syntax.xml` 142
+Keyword 全表、`plugin/*.ini` 方法分組（qm_plugins.PLUGIN_UI
+182 方法）。不重複清單1–12（已 grep 核對：清單11/12 為
+VBS 函數/方法/屬性/運算符/常數「分類」/界面控件說明，
+lib 命令庫函數、個別常數、syntax 關鍵字皆未覆蓋）；每項
+皆實際改程式碼，推定明標。本清單只改 qm_help.py（未改
+qm_editor.py，版號不動，未打包、未動 GitHub，專案未加
+無關檔案）。測試：`evidence/test_list13.py` PASS 780 /
+FAIL 0；迴歸 test_list7 PASS 160、test_list8 PASS 55、
+test_list9 PASS 88、test_list10 PASS 160、test_list11
+PASS 219、test_list12 PASS 415。Windows 真機未驗證
+（Linux 邏輯驗證）。
+
+### A lib 命令庫函數說明 qm_help.py（49項）
+
+原 `get_help()` 對命令樹「我的命令庫」49 葉（11 庫）一律
+回空字串，點選只剩分類名。新增 `LIB_HELP` 49 項並接線：
+`Lib.庫.函數`、`庫.函數`、裸函數名（49 名全唯一）三種
+查法一致，`all_commands()` 含 49 項；`Lib.不存在.函數`
+回空字串不猜。格式照 qm_commands.BUILTIN_LIB_FUNCTIONS
+插入形式（Function 賦值、Sub Call，參數名/順序照 qml
+宣告）；解釋依 qml 例子與實作（如文件庫行數=0 的逐行
+行為、算法.得到字符串中字母的數量只計小寫、網游前台
+喊話/橢圓漸開線無限循環、網絡.發送郵件收件放 CC），
+無例子者依函數名與實作敘述，屬【推定】用語。
+
+1. API 6：查找窗口句柄/激活窗口並置前/設置窗口透明度/
+   設置窗口鼠標穿透/取消窗口設置/運行程序。
+2. 圖像 2：查找屏幕圖片數量/無限屏幕截圖。
+3. 文件 7：讀取/刪除/替換/插入指定行文本內容、遍歷
+   指定目錄下所有文件名/文件夾名、判斷文件夾是否存在。
+4. 測試 5：移動/Yidong/連接/加法/彈出窗口。
+5. 窗口 2：得到鼠標在窗口上位置/彈出對話框。
+6. 算法 13：結構數組排序/提取字串符中所有數字/提取
+   漢字拼音首字母/中文漢字轉拼音/隨機字符串/隨機
+   數字串/隨機取姓名/得到字符串中字母的數量/十六進制
+   轉十進制/乘法表生成器/洗牌/判斷是否在一條直線上/
+   角度計算。
+7. 系統 1：結束進程。網游 4：前台喊話/方形漸開線/
+   圓形漸開線/橢圓漸開線。網絡 4：獲得網頁源文件/
+   獲得外網IP地址/發送郵件/獲取網絡時間。鍵盤 3：
+   鍵盤組合鍵/鍵盤按鍵組/KeyList。常用函數 2：兩點
+   距離/等待顏色。
+
+### B VBS 個別常數說明 qm_help.py（131項）
+
+清單12 只補常數 13 分類說明，`get_help("vbRed")` 等個別
+常數仍回空字串。新增 `CONST_HELP` 131 項（名稱/值/分類/
+解釋），與 qm_engine.CONSTANTS 逐值核對同集（引擎 pi
+無原版證據不列）；撞名者（Alias/System/Volume 等）附加
+於既有說明後不覆蓋。值照引擎常數表（清單7/12 已查證
+分類值），中文名依 VBScript 標準語意【推定】用語。
+
+1. 字符串 10：vbCr/vbLf/vbCrLf/vbNewLine/vbTab/vbBack/
+   vbFormFeed/vbVerticalTab/vbNullChar/vbNullString。
+2. 其他 3：vbTrue/vbFalse/vbObjectError。
+3. MsgBox 27：按鈕 6、圖示 4、預設鈕 4、強制回應 2、
+   進階 4（HelpButton/SetForeground/Right/RtlReading）、
+   返回值 7（vbOK…vbNo）。
+4. 顏色 8、比較 3、日期和時間 24（星期 7+週規則 5+
+   月份 12）、日期格式 5、VarType 17、Tristate 6
+   （vb 前綴與無前綴）、文件輸入/輸出 3（ForReading/
+   ForWriting/ForAppending）、FileAttributes 16（vb*
+   7+裸名 9）、SpecialFolder 3、DriveType 6。
+
+### C syntax 關鍵字/插件名說明 qm_help.py（26項）
+
+doc/syntax.xml 142 Keyword 逐一查 `get_help()`，原 26 個
+回空字串。新增 `KEYWORD_HELP` 26 項接線：語法 10
+（Private/Public/Declare/As/Alias/With/To/Step/Each/In，
+格式依 VBScript 語法與 API.qml Declare 實例【推定】
+用語）＋插件名 16（Color/File/Sys/Window/Bkgnd/
+BkgndColor/Msg/Media/Encrypt/Console/Pic/Net/Web/
+Office/Memory/GetSysInfo，中文名與方法數依 plugin/*.ini
+分組計數：Web 35、Window 31、File 24、Bkgnd 17、
+Memory 15、Sys 12、Color 8、GetSysInfo 7、Console 5、
+Msg/Media/Office/BkgndColor 各 4、Net 3、Encrypt 2、
+Pic 1）；`get_help("Plugin.Color")` 只寫插件名回插件
+說明（撞名如 Plugin.File 原 File 對像說明在前、插件
+說明附加）。syntax.xml 無 ColorEx 關鍵字，未列入本類
+（ColorEx 方法說明清單11 前已由 ini 產生覆蓋）。
+
+### 未驗證/推定彙總
+
+- A/C 中文解釋與 B 常數中文名為【推定】用語（原版幫助
+  為外部 HTML/論壇連結，證據包內無全文）；函數簽名、
+  參數、例子、常數值、插件方法數皆有 qml/ini/engine
+  證據逐項核對。
+- lib 函數執行行為未改、未逐一實跑（API/網游/網絡等
+  需 Windows/網路）；本輪只補說明與查詢接線。
+- Windows 真機未驗證（Linux 邏輯驗證）。

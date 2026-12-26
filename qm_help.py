@@ -711,9 +711,243 @@ QUI_HELP = {
     "BrowseBox": "控件：BrowseBox 瀏覽框\n解釋：檔案/資料夾路徑瀏覽選擇框（9.50 新增）；command.xml 此節點無事件範本（insertinfo 為空）。",
 }
 
+# 清單13：lib 命令庫函數說明（49項）。證據：lib/*.qml
+# 11 檔 Function/Sub 宣告、參數名與檔內例子/註解（Big5）；
+# 原 get_help 對命令樹「我的命令庫」49 葉一律回空字串。
+# 格式照 qm_commands.BUILTIN_LIB_FUNCTIONS 插入形式
+# （Function 賦值、Sub Call）；解釋依 qml 實作與例子，
+# 無例子者依函數名與實作敘述，屬【推定】用語。
+LIB_HELP = {
+    'Lib.API.查找窗口句柄': '命令庫：Lib.API.查找窗口句柄（API.qml）\n格式：變量名=Lib.API.查找窗口句柄(窗口類名,窗口標題)\n解釋：以 FindWindow 依類名/標題查找窗口句柄並返回；類名或標題傳 0 表示該項不限（例子：MsgBox lib.API.查找窗口句柄("notepad",0)）。',
+    'Lib.API.激活窗口並置前': '命令庫：Lib.API.激活窗口並置前（API.qml）\n格式：Call Lib.API.激活窗口並置前(窗口句柄)\n解釋：句柄非 0 時 ShowWindow(SW_SHOWNORMAL=1) 顯示並 SetForegroundWindow 置前激活。',
+    'Lib.API.設置窗口透明度': '命令庫：Lib.API.設置窗口透明度（API.qml）\n格式：Call Lib.API.設置窗口透明度(窗口句柄,透明度)\n解釋：透明度 0~255；加 WS_EX_LAYERED 後以 SetLayeredWindowAttributes(LWA_ALPHA) 設定（例子透明度 100）。',
+    'Lib.API.設置窗口鼠標穿透': '命令庫：Lib.API.設置窗口鼠標穿透（API.qml）\n格式：Call Lib.API.設置窗口鼠標穿透(窗口句柄)\n解釋：加 WS_EX_LAYERED|WS_EX_TRANSPARENT，鼠標點擊穿透該窗口。',
+    'Lib.API.取消窗口設置': '命令庫：Lib.API.取消窗口設置（API.qml）\n格式：Call Lib.API.取消窗口設置(窗口句柄,模式)\n解釋：模式 0 一般窗體：擴展樣式清 0；模式 1 UpdateLayeredWindow 畫窗體：只保留 WS_EX_LAYERED。',
+    'Lib.API.運行程序': '命令庫：Lib.API.運行程序（API.qml）\n格式：Call Lib.API.運行程序(程序路徑)\n解釋：拆出目錄與檔名後 ShellExecute open 運行（例子 Lib.API.運行程序("E:\\\\網絡遊戲\\\\S三國策6\\\\GLSGC.exe")）。',
+    'Lib.圖像.查找屏幕圖片數量': '命令庫：Lib.圖像.查找屏幕圖片數量（圖像.qml）\n格式：變量名=Lib.圖像.查找屏幕圖片數量(左坐標,上坐標,右坐標,下坐標,圖片路徑,相似度)\n解釋：在區域內反覆 FindPic 計數並返回圖片數量（例子 0,0,800,300,"C:\\\\圖標.bmp",0.9）。',
+    'Lib.圖像.無限屏幕截圖': '命令庫：Lib.圖像.無限屏幕截圖（圖像.qml）\n格式：Call Lib.圖像.無限屏幕截圖(左坐標,上坐標,右坐標,下坐標,保存圖片路徑,文件格式)\n解釋：以年月日時分秒組檔名，Plugin.Pic.PrintScreen 截圖存到保存路徑（例子 "C:\\\\","bmp"）。',
+    'Lib.文件.讀取指定行文本內容': '命令庫：Lib.文件.讀取指定行文本內容（文件.qml）\n格式：變量名=Lib.文件.讀取指定行文本內容(文本路徑,行數)\n解釋：FSO 讀第 N 行返回；行數溢出返回「溢出！」，文件不存在返回「文件不存在！」（例子 "C:\\\\Log.txt",3）。',
+    'Lib.文件.刪除指定行文本內容': '命令庫：Lib.文件.刪除指定行文本內容（文件.qml）\n格式：Call Lib.文件.刪除指定行文本內容(文本路徑,行數)\n解釋：逐行重寫文本、跳過指定行；行數=0 時每一行都跳過（照 qml 原邏輯）。',
+    'Lib.文件.替換指定行文本內容': '命令庫：Lib.文件.替換指定行文本內容（文件.qml）\n格式：Call Lib.文件.替換指定行文本內容(文本路徑,文本內容,行數)\n解釋：逐行重寫，指定行換成文本內容；行數=0 時每一行都替換（照 qml 原邏輯）。',
+    'Lib.文件.插入文本內容到指定行': '命令庫：Lib.文件.插入文本內容到指定行（文件.qml）\n格式：Call Lib.文件.插入文本內容到指定行(文本路徑,文本內容,行數)\n解釋：逐行重寫並在指定行之後插入文本內容一行；行數=0 時每行後都插入（照 qml 原邏輯）。',
+    'Lib.文件.遍歷指定目錄下所有文件名': '命令庫：Lib.文件.遍歷指定目錄下所有文件名（文件.qml）\n格式：變量名=Lib.文件.遍歷指定目錄下所有文件名(文件夾路徑)\n解釋：返回存每一個文件名的數組（Split 以逗號切分，末尾多一空元素，UBound-1 為最後一項）。',
+    'Lib.文件.遍歷指定目錄下所有文件夾名': '命令庫：Lib.文件.遍歷指定目錄下所有文件夾名（文件.qml）\n格式：變量名=Lib.文件.遍歷指定目錄下所有文件夾名(文件夾路徑)\n解釋：返回存每一個子文件夾名的數組（Split 以逗號切分，末尾多一空元素）。',
+    'Lib.文件.判斷文件夾是否存在': '命令庫：Lib.文件.判斷文件夾是否存在（文件.qml）\n格式：變量名=Lib.文件.判斷文件夾是否存在(文件夾路徑)\n解釋：返回 FSO FolderExists 結果 True/False（例子 "c:\\\\WINDOWS"）。',
+    'Lib.測試.移動': '命令庫：Lib.測試.移動（測試.qml）\n格式：Call Lib.測試.移動(a,b)\n解釋：MoveTo a,b、Delay 1000 後再 Call lib.測試.Yidong(500,200)（測試庫範例）。',
+    'Lib.測試.Yidong': '命令庫：Lib.測試.Yidong（測試.qml）\n格式：Call Lib.測試.Yidong(a,b)\n解釋：MoveTo a,b（移動的英文名版，測試庫範例）。',
+    'Lib.測試.連接': '命令庫：Lib.測試.連接（測試.qml）\n格式：Call Lib.測試.連接(a,b)\n解釋：MsgBox a & "   " & b 彈框顯示兩參數連接（測試庫範例）。',
+    'Lib.測試.加法': '命令庫：Lib.測試.加法（測試.qml）\n格式：變量名=Lib.測試.加法(a,b)\n解釋：返回 a+b（測試庫範例）。',
+    'Lib.測試.彈出窗口': '命令庫：Lib.測試.彈出窗口（測試.qml）\n格式：Call Lib.測試.彈出窗口()\n解釋：Call Lib.窗口.彈出對話框("彈出窗口a",9000,"這是在窗口庫中實現的",0) 跨庫調用範例。',
+    'Lib.窗口.得到鼠標在窗口上位置': '命令庫：Lib.窗口.得到鼠標在窗口上位置（窗口.qml）\n格式：變量名=Lib.窗口.得到鼠標在窗口上位置()\n解釋：Plugin.Window.MousePoint 取鼠標下句柄、GetCursorPos 減 GetClientRect 左上，返回 "x|y" 相對坐標。',
+    'Lib.窗口.彈出對話框': '命令庫：Lib.窗口.彈出對話框（窗口.qml）\n格式：變量名=Lib.窗口.彈出對話框(提示內容,等待時間,提示標題,顯示樣式)\n解釋：WScript.Shell Popup 彈框，返回 CInt(按鈕結果)；等待時間 0 不自動關閉（例子樣式 68）。',
+    'Lib.算法.結構數組排序': '命令庫：Lib.算法.結構數組排序（算法.qml）\n格式：變量名=Lib.算法.結構數組排序(數組,返回類型)\n解釋：數組元素格式「數字大小=值」（如 "100=A"），依數字排序後依返回類型返回。',
+    'Lib.算法.提取字串符中所有數字': '命令庫：Lib.算法.提取字串符中所有數字（算法.qml）\n格式：變量名=Lib.算法.提取字串符中所有數字(字符串)\n解釋：提取字符串中所有數字字元連成一串返回（例子 "dfghhj12dsfg3..."）。',
+    'Lib.算法.提取漢字拼音首字母': '命令庫：Lib.算法.提取漢字拼音首字母（算法.qml）\n格式：變量名=Lib.算法.提取漢字拼音首字母(中文漢字)\n解釋：返回每個漢字拼音首字母串（例子 "我是一隻魚！"）。',
+    'Lib.算法.中文漢字轉拼音': '命令庫：Lib.算法.中文漢字轉拼音（算法.qml）\n格式：變量名=Lib.算法.中文漢字轉拼音(中文漢字)\n解釋：返回漢字轉拼音串（例子 "我是一隻魚！"）。',
+    'Lib.算法.隨機字符串': '命令庫：Lib.算法.隨機字符串（算法.qml）\n格式：變量名=Lib.算法.隨機字符串(位數)\n解釋：返回指定位數隨機字符串（例子 16 位）。',
+    'Lib.算法.隨機數字串': '命令庫：Lib.算法.隨機數字串（算法.qml）\n格式：變量名=Lib.算法.隨機數字串(位數)\n解釋：返回指定位數隨機數字串（例子 16 位）。',
+    'Lib.算法.隨機取姓名': '命令庫：Lib.算法.隨機取姓名（算法.qml）\n格式：變量名=Lib.算法.隨機取姓名()\n解釋：隨機返回一個姓名。',
+    'Lib.算法.得到字符串中字母的數量': '命令庫：Lib.算法.得到字符串中字母的數量（算法.qml）\n格式：變量名=Lib.算法.得到字符串中字母的數量(字符串)\n解釋：以 RegExp Pattern "([a-z]{1})" 計小寫字母個數返回（照 qml 原邏輯，只計小寫）。',
+    'Lib.算法.十六進制轉十進制': '命令庫：Lib.算法.十六進制轉十進制（算法.qml）\n格式：變量名=Lib.算法.十六進制轉十進制(十六進制字符串)\n解釋：十六進制字符串轉十進制數返回（例子 "FFFFFF"）。',
+    'Lib.算法.乘法表生成器': '命令庫：Lib.算法.乘法表生成器（算法.qml）\n格式：Call Lib.算法.乘法表生成器()\n解釋：生成乘法表（Call lib.算法.乘法表生成器()）。',
+    'Lib.算法.洗牌': '命令庫：Lib.算法.洗牌（算法.qml）\n格式：變量名=Lib.算法.洗牌(字符串內容)\n解釋：打亂一句內容順序後返回（qml 說明原文；例子 "123啊456"）。',
+    'Lib.算法.判斷是否在一條直線上': '命令庫：Lib.算法.判斷是否在一條直線上（算法.qml）\n格式：變量名=Lib.算法.判斷是否在一條直線上(起點x坐標,起點y坐標,終點x坐標,終點y坐標,判斷點x坐標,判斷點y坐標)\n解釋：以 y=k*x+b 判斷第三點是否在前兩點直線上，例子以 CBool 包住結果。',
+    'Lib.算法.角度計算': '命令庫：Lib.算法.角度計算（算法.qml）\n格式：變量名=Lib.算法.角度計算(中心點x坐標,中心點y坐標,移動點x坐標,移動點y坐標)\n解釋：返回移動點相對中心點角度：上 0°、右 90°、下 180°、左 270°（例子 0,0,10,10）。',
+    'Lib.系統.結束進程': '命令庫：Lib.系統.結束進程（系統.qml）\n格式：Call Lib.系統.結束進程(映像名稱)\n解釋：WMI Win32_Process 依 Name 查進程並 Terminate（例子 "notepad.exe"）。',
+    'Lib.網游.前台喊話': '命令庫：Lib.網游.前台喊話（網游.qml）\n格式：Call Lib.網游.前台喊話(數組內容,每句間隔秒,循環時間秒)\n解釋：逐句 SayString+KeyPressS 13，每句間隔與整輪循環各 Delay 秒數，Goto 開始無限循環（無停止條件，照 qml）。',
+    'Lib.網游.方形漸開線': '命令庫：Lib.網游.方形漸開線（網游.qml）\n格式：Call Lib.網游.方形漸開線(中心點x坐標,中心點y坐標,兩點間距離,圈數)\n解釋：鼠標以方形漸開線逐點 MoveTo（Delay 10），圈數為外層循環次數（例子 400,300,20,20）。',
+    'Lib.網游.圓形漸開線': '命令庫：Lib.網游.圓形漸開線（網游.qml）\n格式：Call Lib.網游.圓形漸開線(中心點x坐標,中心點y坐標,兩點間距離,遞增半徑,圈數)\n解釋：第一圈半徑 30、每圈加遞增半徑，圓形漸開線 MoveTo（例子 400,300,20,20,20）。',
+    'Lib.網游.橢圓漸開線': '命令庫：Lib.網游.橢圓漸開線（網游.qml）\n格式：Call Lib.網游.橢圓漸開線(中心點x坐標,中心點y坐標,兩點間距離,橫坐標範圍)\n解釋：橢圓漸開線 SetCursorPos 移動並比較移動前後點色，Goto start 無限重複（打怪動作在 qml 中為註釋）。',
+    'Lib.網絡.獲得網頁源文件': '命令庫：Lib.網絡.獲得網頁源文件（網絡.qml）\n格式：變量名=Lib.網絡.獲得網頁源文件(網頁地址)\n解釋：Microsoft.XMLHTTP Get 取 ResponseBody，Adodb.Stream 以 GB2312 轉字串返回；無 http:// 前綴自動補。',
+    'Lib.網絡.獲得外網IP地址': '命令庫：Lib.網絡.獲得外網IP地址（網絡.qml）\n格式：變量名=Lib.網絡.獲得外網IP地址()\n解釋：取 http://iframe.ip138.com/ic.asp 內容中 [ ] 之間的 IP 返回。',
+    'Lib.網絡.發送郵件': '命令庫：Lib.網絡.發送郵件（網絡.qml）\n格式：變量名=Lib.網絡.發送郵件(你的郵箱帳號,你的郵箱密碼,發送郵件地址,郵件主題,郵件內容,郵件附件)\n解釋：CDO.Message 經 smtp.<帳號網域>:25 認證發送（收件放 CC、附件非空才加）；成功返回 True、Err 時 False。',
+    'Lib.網絡.獲取網絡時間': '命令庫：Lib.網絡.獲取網絡時間（網絡.qml）\n格式：變量名=Lib.網絡.獲取網絡時間()\n解釋：向 NIST 時間伺服器 :13 逐台查詢，取回時間 +8/24（東八區）返回；30 秒取不到彈框提示連網。',
+    'Lib.鍵盤.鍵盤組合鍵': '命令庫：Lib.鍵盤.鍵盤組合鍵（鍵盤.qml）\n格式：Call Lib.鍵盤.鍵盤組合鍵(鍵盤碼,模擬方式)\n解釋：組合鍵字串如 "Ctrl + Alt + A"；模擬方式 0普通、1硬件、2超級。',
+    'Lib.鍵盤.鍵盤按鍵組': '命令庫：Lib.鍵盤.鍵盤按鍵組（鍵盤.qml）\n格式：Call Lib.鍵盤.鍵盤按鍵組(鍵碼組,模擬方式,毫秒延時)\n解釋：逗號分隔鍵碼組如 "A,B,C,SPACE,D,E,F,G" 逐鍵按，鍵間延時毫秒；模擬方式 0/1/2 同上。',
+    'Lib.鍵盤.KeyList': '命令庫：Lib.鍵盤.KeyList（鍵盤.qml）\n格式：Call Lib.鍵盤.KeyList(鍵碼組,模擬方式,毫秒延時)\n解釋：逐字元輸入字串（含符號）；輸入引號須寫一對 ""；模擬方式 0普通、1硬件、2超級。',
+    'Lib.常用函數.兩點距離': '命令庫：Lib.常用函數.兩點距離（常用函數.qml）\n格式：變量名=Lib.常用函數.兩點距離(x1,y1,x2,y2)\n解釋：返回 Sqr((x2-x1)^2+(y2-y1)^2) 兩點直線距離。',
+    'Lib.常用函數.等待顏色': '命令庫：Lib.常用函數.等待顏色（常用函數.qml）\n格式：Call Lib.常用函數.等待顏色(x,y,顏色,超時毫秒)\n解釋：每 50ms 比對 GetPixelColor(x,y)=顏色，相符即返回，超時毫秒到亦返回。',
+}
+
+# 清單13：VBS 個別常數說明（131項）。證據：command.xml
+# 常數 13 分類節點（清單12 分類說明）+ qm_engine.CONSTANTS
+# 逐值核對（pi 無原版證據不列）；原 get_help("vbRed") 等
+# 個別常數一律回空字串。值照引擎常數表，中文名依
+# VBScript 標準語意【推定】用語。
+_CONST_ROWS = (
+    ('vbCr', '"\\r"', '字符串常數', '回車字元'),
+    ('vbLf', '"\\n"', '字符串常數', '換行字元'),
+    ('vbCrLf', '"\\r\\n"', '字符串常數', '回車+換行'),
+    ('vbNewLine', '"\\r\\n"', '字符串常數', '平台換行（本引擎同 vbCrLf）'),
+    ('vbTab', '"\\t"', '字符串常數', '定位字元'),
+    ('vbBack', '"\\b"', '字符串常數', '退格字元'),
+    ('vbFormFeed', '"\\f"', '字符串常數', '換頁字元'),
+    ('vbVerticalTab', '"\\v"', '字符串常數', '垂直定位字元'),
+    ('vbNullChar', '"\\0"', '字符串常數', '空字元'),
+    ('vbNullString', '""', '字符串常數', '空字串（原為空字串指標，本引擎為空字串）'),
+    ('vbTrue', '-1', '其他常數', '真值'),
+    ('vbFalse', '0', '其他常數', '假值'),
+    ('vbObjectError', '-2147221504', '其他常數', '自訂錯誤編號基準，Err.Raise vbObjectError+編號'),
+    ('vbOKOnly', '0', 'MsgBox 常數', '只顯示確定鈕'),
+    ('vbOKCancel', '1', 'MsgBox 常數', '確定/取消鈕'),
+    ('vbAbortRetryIgnore', '2', 'MsgBox 常數', '中止/重試/忽略鈕'),
+    ('vbYesNoCancel', '3', 'MsgBox 常數', '是/否/取消鈕'),
+    ('vbYesNo', '4', 'MsgBox 常數', '是/否鈕'),
+    ('vbRetryCancel', '5', 'MsgBox 常數', '重試/取消鈕'),
+    ('vbCritical', '16', 'MsgBox 常數', '錯誤圖示'),
+    ('vbQuestion', '32', 'MsgBox 常數', '詢問圖示'),
+    ('vbExclamation', '48', 'MsgBox 常數', '警告圖示'),
+    ('vbInformation', '64', 'MsgBox 常數', '資訊圖示'),
+    ('vbDefaultButton1', '0', 'MsgBox 常數', '預設第一鈕'),
+    ('vbDefaultButton2', '256', 'MsgBox 常數', '預設第二鈕'),
+    ('vbDefaultButton3', '512', 'MsgBox 常數', '預設第三鈕'),
+    ('vbDefaultButton4', '768', 'MsgBox 常數', '預設第四鈕'),
+    ('vbApplicationModal', '0', 'MsgBox 常數', '應用程式強制回應'),
+    ('vbSystemModal', '4096', 'MsgBox 常數', '系統強制回應'),
+    ('vbMsgBoxHelpButton', '16384', 'MsgBox 常數', '顯示說明鈕'),
+    ('vbMsgBoxSetForeground', '65536', 'MsgBox 常數', '對話框置前'),
+    ('vbMsgBoxRight', '524288', 'MsgBox 常數', '文字靠右'),
+    ('vbMsgBoxRtlReading', '1048576', 'MsgBox 常數', '由右至左閱讀順序'),
+    ('vbOK', '1', 'MsgBox 常數', '返回值：按確定'),
+    ('vbCancel', '2', 'MsgBox 常數', '返回值：按取消'),
+    ('vbAbort', '3', 'MsgBox 常數', '返回值：按中止'),
+    ('vbRetry', '4', 'MsgBox 常數', '返回值：按重試'),
+    ('vbIgnore', '5', 'MsgBox 常數', '返回值：按忽略'),
+    ('vbYes', '6', 'MsgBox 常數', '返回值：按是'),
+    ('vbNo', '7', 'MsgBox 常數', '返回值：按否'),
+    ('vbBlack', '0', '顏色常數', '黑色'),
+    ('vbRed', '255', '顏色常數', '紅色（BGR）'),
+    ('vbGreen', '65280', '顏色常數', '綠色（BGR）'),
+    ('vbYellow', '65535', '顏色常數', '黃色（BGR）'),
+    ('vbBlue', '16711680', '顏色常數', '藍色（BGR）'),
+    ('vbMagenta', '16711935', '顏色常數', '洋紅（BGR）'),
+    ('vbCyan', '16776960', '顏色常數', '青色（BGR）'),
+    ('vbWhite', '16777215', '顏色常數', '白色'),
+    ('vbBinaryCompare', '0', '比較常數', '二進位比較（分大小寫）'),
+    ('vbTextCompare', '1', '比較常數', '文字比較（不分大小寫）'),
+    ('vbDatabaseCompare', '2', '比較常數', '資料庫比較'),
+    ('vbSunday', '1', '日期和時間常數', '星期日'),
+    ('vbMonday', '2', '日期和時間常數', '星期一'),
+    ('vbTuesday', '3', '日期和時間常數', '星期二'),
+    ('vbWednesday', '4', '日期和時間常數', '星期三'),
+    ('vbThursday', '5', '日期和時間常數', '星期四'),
+    ('vbFriday', '6', '日期和時間常數', '星期五'),
+    ('vbSaturday', '7', '日期和時間常數', '星期六'),
+    ('vbUseSystem', '0', '日期和時間常數', '使用系統設定'),
+    ('vbUseSystemDayOfWeek', '0', '日期和時間常數', '週首日用系統設定'),
+    ('vbFirstJan1', '1', '日期和時間常數', '含 1 月 1 日之週為第一週'),
+    ('vbFirstFourDays', '2', '日期和時間常數', '至少四天之週為第一週'),
+    ('vbFirstFullWeek', '3', '日期和時間常數', '第一個完整週為第一週'),
+    ('vbJanuary', '1', '日期和時間常數', '一月'),
+    ('vbFebruary', '2', '日期和時間常數', '二月'),
+    ('vbMarch', '3', '日期和時間常數', '三月'),
+    ('vbApril', '4', '日期和時間常數', '四月'),
+    ('vbMay', '5', '日期和時間常數', '五月'),
+    ('vbJune', '6', '日期和時間常數', '六月'),
+    ('vbJuly', '7', '日期和時間常數', '七月'),
+    ('vbAugust', '8', '日期和時間常數', '八月'),
+    ('vbSeptember', '9', '日期和時間常數', '九月'),
+    ('vbOctober', '10', '日期和時間常數', '十月'),
+    ('vbNovember', '11', '日期和時間常數', '十一月'),
+    ('vbDecember', '12', '日期和時間常數', '十二月'),
+    ('vbGeneralDate', '0', '日期格式常數', '一般日期格式'),
+    ('vbLongDate', '1', '日期格式常數', '長日期格式'),
+    ('vbShortDate', '2', '日期格式常數', '短日期格式'),
+    ('vbLongTime', '3', '日期格式常數', '長時間格式'),
+    ('vbShortTime', '4', '日期格式常數', '短時間格式'),
+    ('vbEmpty', '0', 'VarType 常數', '未初始化'),
+    ('vbNull', '1', 'VarType 常數', 'Null'),
+    ('vbInteger', '2', 'VarType 常數', '整數'),
+    ('vbLong', '3', 'VarType 常數', '長整數'),
+    ('vbSingle', '4', 'VarType 常數', '單精度浮點'),
+    ('vbDouble', '5', 'VarType 常數', '雙精度浮點'),
+    ('vbCurrency', '6', 'VarType 常數', '貨幣'),
+    ('vbDate', '7', 'VarType 常數', '日期'),
+    ('vbString', '8', 'VarType 常數', '字串'),
+    ('vbObject', '9', 'VarType 常數', '物件'),
+    ('vbError', '10', 'VarType 常數', '錯誤'),
+    ('vbBoolean', '11', 'VarType 常數', '布林'),
+    ('vbVariant', '12', 'VarType 常數', 'Variant'),
+    ('vbDataObject', '13', 'VarType 常數', '資料物件'),
+    ('vbDecimal', '14', 'VarType 常數', '十進制'),
+    ('vbByte', '17', 'VarType 常數', '位元組'),
+    ('vbArray', '8192', 'VarType 常數', '陣列（與其他值相加）'),
+    ('vbTristateTrue', '-1', 'Tristate 常數', 'True'),
+    ('vbTristateFalse', '0', 'Tristate 常數', 'False'),
+    ('vbTristateUseDefault', '-2', 'Tristate 常數', '用預設'),
+    ('TristateTrue', '-1', 'Tristate 常數', 'True（無 vb 前綴寫法）'),
+    ('TristateFalse', '0', 'Tristate 常數', 'False（無 vb 前綴寫法）'),
+    ('TristateUseDefault', '-2', 'Tristate 常數', '用預設（無 vb 前綴寫法）'),
+    ('ForReading', '1', '文件輸入/輸出常數', '讀取模式'),
+    ('ForWriting', '2', '文件輸入/輸出常數', '寫入模式'),
+    ('ForAppending', '8', '文件輸入/輸出常數', '附加模式'),
+    ('vbReadOnly', '1', 'FileAttributes 常數', '唯讀'),
+    ('vbHidden', '2', 'FileAttributes 常數', '隱藏'),
+    ('vbSystem', '4', 'FileAttributes 常數', '系統'),
+    ('vbVolume', '8', 'FileAttributes 常數', '磁碟標籤'),
+    ('vbDirectory', '16', 'FileAttributes 常數', '資料夾'),
+    ('vbArchive', '32', 'FileAttributes 常數', '封存'),
+    ('vbAlias', '64', 'FileAttributes 常數', '捷徑/別名'),
+    ('Normal', '0', 'FileAttributes 常數', '一般檔案'),
+    ('ReadOnly', '1', 'FileAttributes 常數', '唯讀'),
+    ('Hidden', '2', 'FileAttributes 常數', '隱藏'),
+    ('System', '4', 'FileAttributes 常數', '系統'),
+    ('Volume', '8', 'FileAttributes 常數', '磁碟標籤'),
+    ('Directory', '16', 'FileAttributes 常數', '資料夾'),
+    ('Archive', '32', 'FileAttributes 常數', '封存'),
+    ('Alias', '64', 'FileAttributes 常數', '捷徑/別名'),
+    ('Compressed', '2048', 'FileAttributes 常數', '壓縮'),
+    ('WindowsFolder', '0', 'SpecialFolder 常數', 'Windows 資料夾'),
+    ('SystemFolder', '1', 'SpecialFolder 常數', '系統資料夾'),
+    ('TemporaryFolder', '2', 'SpecialFolder 常數', '暫存資料夾'),
+    ('UnknownType', '0', 'DriveType 常數', '未知類型'),
+    ('Removable', '1', 'DriveType 常數', '抽取式磁碟'),
+    ('Fixed', '2', 'DriveType 常數', '固定磁碟'),
+    ('Remote', '3', 'DriveType 常數', '網路磁碟'),
+    ('CDRom', '4', 'DriveType 常數', '光碟機'),
+    ('RamDisk', '5', 'DriveType 常數', 'RAM 磁碟'),
+)
+CONST_HELP = {
+    _n: "常數：%s（%s）\n值：%s\n解釋：%s" % (_n, _c, _v, _m)
+    for _n, _v, _c, _m in _CONST_ROWS}
+del _CONST_ROWS
+
+# 清單13：syntax.xml 142 關鍵字中原無說明者（26項：
+# 語法 10 + 插件名 16）。證據：doc/syntax.xml Keyword
+# 全表逐一查 get_help；插件中文名/方法數依 plugin/*.ini
+# （qm_plugins.PLUGIN_UI 182 方法分組計數）。
+KEYWORD_HELP = {
+    'Private': '語法：Private\n格式：Private 變量名 / Private Sub 過程名()\n解釋：宣告模組/類別私有成員，外部不可存取（syntax.xml 關鍵字）。',
+    'Public': '語法：Public\n格式：Public 變量名 / Public Sub 過程名()\n解釋：宣告公開成員（syntax.xml 關鍵字）。',
+    'Declare': '語法：Declare\n格式：Declare Function 名稱 Lib "DLL" [Alias "別名"] (參數) As 類型\n解釋：宣告外部 DLL API（API.qml 實例；syntax.xml 關鍵字）。',
+    'As': '語法：As\n格式：Dim 變量 As 類型\n解釋：指定宣告類型（syntax.xml 關鍵字）。',
+    'Alias': '語法：Alias\n格式：Declare Function 名稱 Lib "DLL" Alias "實際名稱"\n解釋：Declare 時指定 DLL 內實際函數名；同名 FileAttributes 常數 Alias=64 見附加說明（syntax.xml 關鍵字）。',
+    'With': '語法：With\n格式：With 物件\n    .屬性=值\nEnd With\n解釋：區塊內以 . 開頭存取同一物件成員（syntax.xml 關鍵字）。',
+    'To': '語法：To\n格式：For 變量=起 To 迄 [Step 步進]\n解釋：For 循環終值（syntax.xml 關鍵字）。',
+    'Step': '語法：Step\n格式：For 變量=起 To 迄 Step 步進\n解釋：For 循環步進值，可為負（syntax.xml 關鍵字）。',
+    'Each': '語法：Each\n格式：For Each 元素 In 集合\n解釋：逐一走訪集合/陣列元素（syntax.xml 關鍵字）。',
+    'In': '語法：In\n格式：For Each 元素 In 集合\n解釋：For Each 的集合來源（syntax.xml 關鍵字）。',
+    'Color': '插件：Plugin.Color（顏色插件）\n格式：Call Plugin.Color.方法名(參數)\n解釋：顏色插件，共 8 個方法，方法說明查 Plugin.Color.<方法名>。',
+    'File': '插件：Plugin.File（文件插件）\n格式：Call Plugin.File.方法名(參數)\n解釋：文件插件，共 24 個方法，方法說明查 Plugin.File.<方法名>。',
+    'Sys': '插件：Plugin.Sys（系統插件）\n格式：Call Plugin.Sys.方法名(參數)\n解釋：系統插件，共 12 個方法，方法說明查 Plugin.Sys.<方法名>。',
+    'Window': '插件：Plugin.Window（窗口插件）\n格式：Call Plugin.Window.方法名(參數)\n解釋：窗口插件，共 31 個方法，方法說明查 Plugin.Window.<方法名>。',
+    'Bkgnd': '插件：Plugin.Bkgnd（後台插件）\n格式：Call Plugin.Bkgnd.方法名(參數)\n解釋：後台插件，共 17 個方法，方法說明查 Plugin.Bkgnd.<方法名>。',
+    'BkgndColor': '插件：Plugin.BkgndColor（後台取色找色(兼容老版本，不推薦使用)）\n格式：Call Plugin.BkgndColor.方法名(參數)\n解釋：後台取色找色(兼容老版本，不推薦使用)，共 4 個方法，方法說明查 Plugin.BkgndColor.<方法名>。',
+    'Msg': '插件：Plugin.Msg（信息提示插件）\n格式：Call Plugin.Msg.方法名(參數)\n解釋：信息提示插件，共 4 個方法，方法說明查 Plugin.Msg.<方法名>。',
+    'Media': '插件：Plugin.Media（多媒體插件）\n格式：Call Plugin.Media.方法名(參數)\n解釋：多媒體插件，共 4 個方法，方法說明查 Plugin.Media.<方法名>。',
+    'Encrypt': '插件：Plugin.Encrypt（加解密插件）\n格式：Call Plugin.Encrypt.方法名(參數)\n解釋：加解密插件，共 2 個方法，方法說明查 Plugin.Encrypt.<方法名>。',
+    'Console': '插件：Plugin.Console（控制台插件）\n格式：Call Plugin.Console.方法名(參數)\n解釋：控制台插件，共 5 個方法，方法說明查 Plugin.Console.<方法名>。',
+    'Pic': '插件：Plugin.Pic（圖像插件）\n格式：Call Plugin.Pic.方法名(參數)\n解釋：圖像插件，共 1 個方法，方法說明查 Plugin.Pic.<方法名>。',
+    'Net': '插件：Plugin.Net（網絡插件）\n格式：Call Plugin.Net.方法名(參數)\n解釋：網絡插件，共 3 個方法，方法說明查 Plugin.Net.<方法名>。',
+    'Memory': '插件：Plugin.Memory（內存/進程插件）\n格式：Call Plugin.Memory.方法名(參數)\n解釋：內存/進程插件，共 15 個方法，方法說明查 Plugin.Memory.<方法名>。',
+    'Office': '插件：Plugin.Office（辦公文檔插件）\n格式：Call Plugin.Office.方法名(參數)\n解釋：辦公文檔插件，共 4 個方法，方法說明查 Plugin.Office.<方法名>。',
+    'Web': '插件：Plugin.Web（網頁插件）\n格式：Call Plugin.Web.方法名(參數)\n解釋：網頁插件，共 35 個方法，方法說明查 Plugin.Web.<方法名>。',
+    'GetSysInfo': '插件：Plugin.GetSysInfo（獲取系統信息(兼容老版本，不推薦使用)）\n格式：Call Plugin.GetSysInfo.方法名(參數)\n解釋：獲取系統信息(兼容老版本，不推薦使用)，共 7 個方法，方法說明查 Plugin.GetSysInfo.<方法名>。',
+}
+
 _LOOKUP = {}
 for _name, _text in (list(HELP.items()) + list(PLUGIN_HELP.items())
-                     + list(VBS_HELP.items())):
+                     + list(VBS_HELP.items()) + list(LIB_HELP.items())):
     _LOOKUP[_name.lower()] = _text
     if "." not in _name:
         _LOOKUP.setdefault(_name.lower(), _text)
@@ -739,7 +973,9 @@ for _name, _text in (list(VBS_METHOD_HELP.items())
                      + list(VBS_PROPERTY_HELP.items())
                      + list(VBS_OPERATOR_HELP.items())
                      + list(VBS_CONSTANT_HELP.items())
-                     + list(QUI_HELP.items())):
+                     + list(QUI_HELP.items())
+                     + list(CONST_HELP.items())
+                     + list(KEYWORD_HELP.items())):
     _key = _name.lower()
     if _key in _LOOKUP:
         if _text not in _LOOKUP[_key]:
@@ -747,6 +983,17 @@ for _name, _text in (list(VBS_METHOD_HELP.items())
     else:
         _LOOKUP[_key] = _text
 del _name, _text, _key
+# 清單13：Lib 別名接線——「算法.洗牌」兩段式與裸函數名
+# （49 名全唯一才對映裸名；撞既有說明者不覆蓋）。
+_LIB_BARE = {}
+for _name, _text in LIB_HELP.items():
+    _parts = _name.split(".")
+    _LOOKUP.setdefault((".".join(_parts[1:])).lower(), _text)
+    _LIB_BARE.setdefault(_parts[2].lower(), []).append(_text)
+for _bare, _texts in _LIB_BARE.items():
+    if len(_texts) == 1:
+        _LOOKUP.setdefault(_bare, _texts[0])
+del _LIB_BARE, _name, _text
 
 
 def get_help(name):
@@ -763,8 +1010,13 @@ def get_help(name):
         # 清單7：command.ini [UserVar] 下拉型自定義變量
         # DropList{...} 形式，查 DropList 原回空字串
         return _LOOKUP.get("uservar", "")
+    if key.startswith("lib."):
+        # 清單13：Lib.X.Y 精確查，不以函數名猜命令庫
+        return _LOOKUP.get(key, "")
     if key.startswith("plugin."):
-        return ""
+        # 清單13：Plugin.Color 等只寫插件名回插件說明
+        return _LOOKUP.get(key.split(".", 1)[1], "") \
+            if key.count(".") == 1 else ""
     if "." in key:
         # Bkgnd.FindPic 等寫法補 Plugin. 前綴精確查，不以方法名猜插件
         return _LOOKUP.get("plugin." + key, "")
@@ -780,7 +1032,8 @@ def all_commands():
     return sorted(set(HELP) | set(PLUGIN_HELP) | set(VBS_HELP)
                   | set(VBS_METHOD_HELP) | set(VBS_PROPERTY_HELP)
                   | set(VBS_OPERATOR_HELP) | set(VBS_CONSTANT_HELP)
-                  | set(QUI_HELP))
+                  | set(QUI_HELP) | set(LIB_HELP) | set(CONST_HELP)
+                  | set(KEYWORD_HELP))
 
 
 # ---------------------------------------------------------------- 關於/升級說明
