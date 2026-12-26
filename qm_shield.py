@@ -275,6 +275,9 @@ def load_state(path):
 
 def save_state(path, state):
     """原子寫入狀態檔（tmp+replace），看門狗與主程序共用。"""
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     tmp = "%s.tmp%d" % (path, os.getpid())
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(state, fh, ensure_ascii=False)
@@ -290,7 +293,7 @@ def update_state(path, **kw):
 
 # ------------------------------------------------------------------ 看門狗
 def pid_alive(pid):
-    if not pid:
+    if not pid or isinstance(pid, bool):
         return False
     try:
         pid = int(pid)
@@ -341,8 +344,14 @@ def should_restart(state, parent_alive, now=None, max_restarts=3,
     if parent_alive:
         return False, "parent_alive"
     now = time.time() if now is None else now
-    stamps = [t for t in state.get("restart_stamps", [])
-              if now - t < window]
+    stamps = []
+    for t in state.get("restart_stamps", []) or []:
+        try:
+            t = float(t)
+        except (TypeError, ValueError):
+            continue  # 損壞狀態檔時間戳不使看門狗崩潰
+        if now - t < window:
+            stamps.append(t)
     if len(stamps) >= max_restarts:
         return False, "restart_limit"
     return True, "parent_dead"
@@ -390,13 +399,23 @@ class Watchdog(object):
         if not ok:
             return False
         now = time.time() if now is None else now
-        stamps = [t for t in state.get("restart_stamps", [])
-                  if now - t < self.window] + [now]
+        stamps = []
+        for t in state.get("restart_stamps", []) or []:
+            try:
+                t = float(t)
+            except (TypeError, ValueError):
+                continue
+            if now - t < self.window:
+                stamps.append(t)
+        stamps.append(now)
         update_state(self.state_path, restart_stamps=stamps,
                      clean_exit=False, restored=False)
         env = dict(os.environ)
         env["QM_SHIELD_RESTORE"] = self.state_path
-        proc = self._spawn(self.relaunch_cmd, env)
+        try:
+            proc = self._spawn(self.relaunch_cmd, env)
+        except Exception:
+            return False  # 重啟失敗不使看門狗迴圈崩潰，下輪再試
         self.restarts += 1
         new_pid = getattr(proc, "pid", None)
         if new_pid:
@@ -458,8 +477,15 @@ class EngineGuard(object):
     scheduler(delay, fn) 可注入（主視窗用 root.after，測試用假排程）。"""
 
     def __init__(self, max_attempts=3, base_delay=1.0, scheduler=None):
-        self.max_attempts = max_attempts
-        self.base_delay = base_delay
+        try:
+            self.max_attempts = max(0, int(max_attempts))
+        except (TypeError, ValueError):
+            self.max_attempts = 3
+        try:
+            self.base_delay = max(0.0, float(base_delay))
+        except (TypeError, ValueError):
+            self.base_delay = 1.0
+        self.last_error = ""
         self._scheduler = scheduler or self._timer
         self._attempts = {}
         self._pending = set()
@@ -491,7 +517,10 @@ class EngineGuard(object):
 
         def _run():
             self._pending.discard(key)
-            restart()
+            try:
+                restart()
+            except Exception as exc:  # 重啟失敗記錄，不冒泡炸 GUI 排程
+                self.last_error = str(exc)
 
         self._scheduler(delay, _run)
         return True
@@ -644,6 +673,8 @@ class ShieldController(object):
 
     def deactivate(self, restore_title=True):
         """停止神盾（復刻版提供；原版選單無此項）。"""
+        if not self.active:
+            return False  # 未啟動按停止不覆寫狀態檔/標題
         self.active_type = None
         for job in (self._rotate_job, self._sync_job):
             if job is not None:
@@ -741,17 +772,23 @@ class ShieldController(object):
 
         同時自動重新啟動上次神盾型號（不彈成功訊息，僅狀態提示
         由呼叫端顯示）。"""
-        if os.environ.get("QM_SHIELD_RESTORE") != self.state_path:
+        restore = os.environ.get("QM_SHIELD_RESTORE") or ""
+        if not restore or os.path.abspath(restore) != os.path.abspath(
+                self.state_path):
             return []
         state = load_state(self.state_path)
         if not state.get("active") or state.get("restored"):
             return []
-        scripts = [p for p in state.get("running_scripts", [])
-                   if p and os.path.isfile(p)]
+        scripts = list(dict.fromkeys(
+            p for p in state.get("running_scripts", []) or []
+            if p and os.path.isfile(p)))
         label = state.get("shield_type") or state.get("last_type")
         if label in SHIELD_LABELS:
-            # 舊看門狗仍在監看（狀態檔 pid 已更新交接），不重複起
-            self.activate(label, spawn_watchdog=False)
+            # 舊看門狗仍在監看（狀態檔 pid 已更新交接），不重複起；
+            # 重新啟動失敗不標 restored，保留下次恢復機會
+            ok, _msg = self.activate(label, spawn_watchdog=False)
+            if not ok:
+                return scripts
         update_state(self.state_path, restored=True)
         return scripts
 
@@ -769,7 +806,7 @@ def build_shield_menu(parent, controller, on_activate, on_register=None,
         menu.add_command(label=last, state="disabled")
         menu.add_separator()
     for _id, label in SHIELD_TYPES:
-        mark = "✓ " if controller is not None \
+        mark = "√ " if controller is not None \
             and controller.active_type == label else ""
         menu.add_command(label=mark + label,
                          command=lambda l=label: on_activate(l))
@@ -791,36 +828,46 @@ def show_register_dialog(parent):
     from tkinter import messagebox
     win = tk.Toplevel(parent)
     win.title("按鍵精靈 - 神盾")
-    win.geometry("400x218")
+    win.geometry("460x262")  # DIALOG 203 400x218 DLU 換算
     win.resizable(False, False)
     win.transient(parent)
-    tk.Label(win, text="請輸入註冊碼").place(x=20, y=150)
+    # DIALOG 203：請輸入註冊碼 20,160；註冊綁定 296,154 39x19、
+    # 解除綁定 340,154 39x19（DLU 換算約 58x28px，舊版 width=10
+    # 字元寬使兩鈕溢出 400 寬窗外，Linux 實測右緣 406/450）
+    tk.Label(win, text="請輸入註冊碼").place(x=20, y=132)
     entry = tk.Entry(win, width=34)
-    entry.place(x=20, y=170)
+    entry.place(x=20, y=154, width=310, height=26)
     note = tk.Label(
-        win, justify="left", wraplength=360, fg="#555555",
+        win, justify="left", wraplength=420, fg="#555555",
         text="神盾為原版會員線上授權＋內核驅動保護；本復刻版不連網、"
              "無會員系統，註冊綁定/解除綁定為降級明說，不會假裝"
              "綁定成功。用戶態神盾（標題隨機化/看門狗/引擎重啟）"
              "不需註冊碼即可由工具列「神盾」選單啟動。")
-    note.place(x=20, y=16)
+    note.place(x=20, y=12)
 
     def _downgrade(action):
         messagebox.showinfo(
             "按鍵精靈 - 神盾",
             "%s為原版線上會員服務，本復刻版未連接，未執行%s。"
             % (action, action), parent=win)
-    tk.Button(win, text="註冊綁定", width=10,
-              command=lambda: _downgrade("註冊綁定")).place(x=296, y=146)
-    tk.Button(win, text="解除綁定", width=10,
-              command=lambda: _downgrade("解除綁定")).place(x=340, y=146)
-    tk.Label(win, fg="#3366cc", cursor="hand2",
-             text="點擊這裡獲得註冊碼    忘記解綁註冊碼請點擊這裡"
-                  "聯繫我們手動幫您解綁").place(x=29, y=196)
-    tk.Label(win, fg="#888888",
+    tk.Button(win, text="註冊綁定",
+              command=lambda: _downgrade("註冊綁定")).place(
+                  x=340, y=154, width=56, height=26)
+    tk.Button(win, text="解除綁定",
+              command=lambda: _downgrade("解除綁定")).place(
+                  x=400, y=154, width=56, height=26)
+    link = tk.Label(win, fg="#3366cc", cursor="hand2", wraplength=402,
+                    justify="left", font=("", 9),
+                    text="點擊這裡獲得註冊碼    忘記解綁註冊碼請點擊這裡"
+                         "聯繫我們手動幫您解綁")
+    link.place(x=29, y=186, width=402)
+    # 連結文字可點（舊版只有 hand2 游標、無綁定像死連結）：
+    # 不連網，明說降級
+    link.bind("<Button-1>", lambda _e: _downgrade("獲得註冊碼"))
+    tk.Label(win, fg="#888888", wraplength=402, justify="left",
              text="本軟體受智慧財產權法保護，軟著登字24507號，"
                   "所有智慧財產權歸兄弟軟體所有，侵權必究",
-             font=("", 8)).place(x=29, y=205)
+             font=("", 8)).place(x=29, y=228, width=402)
     entry.focus_set()
     return win
 
@@ -836,7 +883,10 @@ def _watchdog_main(argv):
             state_path = argv[i + 1]
             i += 2
         elif arg == "--parent-pid" and i + 1 < len(argv):
-            parent_pid = int(argv[i + 1])
+            try:
+                parent_pid = int(argv[i + 1])
+            except ValueError:
+                return 2
             i += 2
         elif arg == "--":
             relaunch = argv[i + 1:]

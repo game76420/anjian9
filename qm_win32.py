@@ -300,7 +300,12 @@ class Backend:
 
     def scan_code(self, vk):
         """VK 的掃描碼：Windows MapVirtualKey，失敗/非 Windows 查表。"""
-        vk = int(vk)
+        try:
+            vk = int(vk)
+        except (TypeError, ValueError):
+            # 清單14C：非數值鍵碼原洩漏 ValueError；查無掃描碼
+            # 回 0（清單8 MapVirtualKey 失敗慣例）
+            return 0
         if self.is_windows:
             scan = self._user32.MapVirtualKeyW(vk, 0)
             if scan:
@@ -783,7 +788,16 @@ class Backend:
 
     def set_screen(self, w, h, depth=32):
         """設定螢幕解析度/色深，成功回 1、失敗回 0（Mock 只記錄）。"""
-        self._record("set_screen", int(w), int(h), int(depth))
+        # 清單14C：寬/高非正或色深不在 8/16/24/32（Sys.ini 設置
+        # 屏幕，色深值域推定同插件層驗證）直接失敗回 0；原 Mock
+        # 照收並把 fake_size 改成 (0,0)，後續取色/截圖全錯位
+        try:
+            w, h, depth = int(w), int(h), int(depth)
+        except (TypeError, ValueError):
+            return 0
+        if w <= 0 or h <= 0 or depth not in (8, 16, 24, 32):
+            return 0
+        self._record("set_screen", w, h, depth)
         if not self.is_windows:
             self.fake_size = (int(w), int(h))
             return 1
@@ -830,7 +844,13 @@ class Backend:
         return hwnd
 
     def _fake(self, hwnd):
-        return self.fake_windows.get(int(hwnd or 0))
+        try:
+            return self.fake_windows.get(int(hwnd or 0))
+        except (TypeError, ValueError):
+            # 清單14C：非數值句柄原洩漏 ValueError（window_text
+            # ("abc") 等）；視為窗口不存在回 None，呼叫端回
+            # 空字串/0（推定，比照句柄 0 慣例）
+            return None
 
     def window_find(self, class_name, title):
         """依類名/標題找窗口（0 或空字串=不限），回傳 hwnd，找不到 0。"""

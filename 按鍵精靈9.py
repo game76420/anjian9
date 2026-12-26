@@ -1490,7 +1490,7 @@ class MainWindow:
         for text, icon, cmd, padx, tip in (
                 ("保存", "prop_save", self._save_prop_panel, (26, 0),
                  "保存當前腳本的屬性"),
-                ("恢復", "prop_restore", self._update_prop_panel, (52, 0),
+                ("恢復", "prop_restore", self._restore_prop_defaults, (52, 0),
                  "恢復到預設的屬性")):
             img = self._icon(icon)
             btn = tk.Label(btn_row, text="" if img else text, image=img or "",
@@ -1512,6 +1512,7 @@ class MainWindow:
             "enable": True, "run_once": False}
         self._prop_value_labels = {}
         self._prop_custom_open = False
+        self._prop_dirty = False
         # Step15B：格區改 Canvas 捲動，保存列與說明框釘住不被擠出
         _prop_canvas = tk.Canvas(tab_prop, bg="white", highlightthickness=0,
                                  yscrollincrement=20)
@@ -1686,6 +1687,7 @@ class MainWindow:
             return
         if kind == "bool":
             self._prop_state[key] = not self._prop_state[key]
+            self._prop_dirty = True
             self._refresh_prop_labels()
             return
         if kind == "hotkey":
@@ -1710,6 +1712,7 @@ class MainWindow:
                 return
             done.append(True)
             self._prop_state[key] = editor.get().strip()
+            self._prop_dirty = True
             editor.destroy()
             if key == "repeat_type":   # Type=1 清空次數顯示，反之補 1
                 if self._prop_state[key] == "循環到按中止鍵為止":
@@ -1726,7 +1729,15 @@ class MainWindow:
         editor.bind("<FocusOut>", commit)
         if kind == "combo":
             editor.bind("<<ComboboxSelected>>", commit)
-        editor.bind("<Escape>", lambda _e: editor.destroy())
+        def cancel(_event=None):
+            # Esc 取消：先標記 done，destroy 觸發的 FocusOut 不再
+            # commit（舊版取消後值仍被寫回 _prop_state）
+            if done:
+                return
+            done.append(True)
+            editor.destroy()
+            self._refresh_prop_labels()
+        editor.bind("<Escape>", cancel)
 
     def _edit_prop_hotkey(self, key):
         win = tk.Toplevel(self.root)
@@ -1740,6 +1751,7 @@ class MainWindow:
 
         def ok():
             self._prop_state[key] = capture.get()
+            self._prop_dirty = True
             self._refresh_prop_labels()
             win.destroy()
         row = tk.Frame(win, bg="white")
@@ -1766,6 +1778,31 @@ class MainWindow:
     def _on_search_changed(self, *_args):
         self._search_text = self._prop_state["search"].strip()
         self._fill_script_list()
+
+    def _restore_prop_defaults(self):
+        """恢復到預設的屬性（STRING 32830）：熱鍵/運行/循環回新腳本
+        預設（範例「我的腳本1.Q」BeginHotkey=121/StopHotkey=123、
+        Repeat Type=1 Number=1）；描述/檔案名/快查/註解非預設屬性，
+        不動（推定）。舊版只重載檔案值，未保存編輯被默默丟棄且
+        已保存的非預設屬性永遠恢復不了。"""
+        if not hasattr(self, "_prop_state"):
+            return
+        if not self.selected_path():
+            self._set_status("請先選取一個腳本，再恢復預設屬性。")
+            return
+        state = self._prop_state
+        state["begin"] = (121, 0)
+        state["pause"] = (0, 0)
+        state["stop"] = (123, 0)
+        state["auto"] = False
+        state["repeat_type"] = "循環到按中止鍵為止"
+        state["repeat_num"] = ""
+        state["enable"] = True
+        state["run_once"] = bool(
+            self.settings.get("default_run_once"))
+        self._prop_dirty = True
+        self._refresh_prop_labels()
+        self._set_status("已恢復到預設的屬性，按「保存」寫回腳本檔。")
 
     def _update_prop_panel(self):
         if not hasattr(self, "_prop_state"):
@@ -1813,6 +1850,7 @@ class MainWindow:
             "0", "False", "")
         self._prop_comment.delete("1.0", "end")
         self._prop_comment.insert("1.0", getattr(qs, "comment", "") or "")
+        self._prop_dirty = False
         self._refresh_prop_labels()
         self._prop_hint.configure(text="修改後按「保存」寫回腳本檔。")
 
@@ -1862,6 +1900,7 @@ class MainWindow:
         self._fill_script_list()
         self._register_hotkeys()
         self._update_prop_panel()
+        self._prop_dirty = False
         self._set_status("已保存腳本屬性：%s" % os.path.basename(path))
 
     # ------------------------------------------------------------ 定時運行
@@ -2186,7 +2225,7 @@ class MainWindow:
         link = tk.Label(head, text="全部打開", font=FONT, fg=self.c_dark,
                         bg="white", cursor="hand2")
         link.pack(side="left", padx=24)
-        link.bind("<Button-1>", lambda _e: self.show_all())
+        link.bind("<Button-1>", lambda _e: self._open_all_recent())
         self.recent_list = ttk.Treeview(left, columns=("desc",), show="tree",
                                         selectmode="browse", height=6,
                                         style="Recent.Treeview")
@@ -2214,6 +2253,25 @@ class MainWindow:
         tk.Label(mascot, image=robot_img,
                  text="" if robot_img is not None else "按鍵精靈",
                  font=FONT_TITLE, bg="white", fg=self.c_dark).pack()
+
+    def _open_all_recent(self):
+        """快速引導「全部打開」：把最近修改清單逐支開進編輯器分頁
+        （舊版只切到全部腳本頁，點了像沒反應；原版行為無證據，
+        依連結文字字面實作，推定）。"""
+        paths = [p for p in getattr(self, "_recent_paths", [])
+                 if os.path.isfile(p)]
+        if not paths:
+            self._set_status("最近修改清單是空的，沒有可打開的腳本。")
+            return
+        opened = 0
+        for path in paths:
+            if path.lower().endswith(".qe"):
+                continue
+            qs = self.scripts.get(path)
+            if qs is not None:
+                self._open_editor(qs)
+                opened += 1
+        self._set_status("已打開最近修改的 %d 個腳本。" % opened)
 
     def _fill_recent(self):
         if not hasattr(self, "recent_list"):
@@ -2424,7 +2482,13 @@ class MainWindow:
         if not name:
             return
         name = name.strip()
+        # Windows 保留裝置名與尾隨點在原版 Windows 上建不出資料夾
+        # （CON/PRN/AUX/NUL/COM1-9/LPT1-9），先擋下給 STRING 62003
+        _reserved = {"CON", "PRN", "AUX", "NUL"} | {
+            "%s%d" % (p, i) for p in ("COM", "LPT") for i in range(1, 10)}
         if (not name or name in (ALL_CATEGORY, ROOT_CATEGORY)
+                or name.endswith(".")
+                or name.split(".")[0].upper() in _reserved
                 or any(ch in name for ch in '\\/:*?"<>|')):
             # STRING 62003
             messagebox.showwarning(
@@ -2475,6 +2539,16 @@ class MainWindow:
             return
         self.current_category = ALL_CATEGORY
         self.refresh()
+        # 刪除後分類樹無選取（全部腳本無節點）與目前分類不一致：
+        # 選回根節點並回報，避免使用者以為刪除沒反應
+        try:
+            if self.category_tree.exists("cat:root"):
+                self.category_tree.selection_set("cat:root")
+                self.category_tree.focus("cat:root")
+        except tk.TclError:
+            pass
+        self._update_prop_panel()
+        self._set_status("已刪除分類，目前顯示全部腳本。")
 
     def _visible_paths(self):
         paths = sorted(self.scripts.keys())
@@ -3295,7 +3369,14 @@ class MainWindow:
         if not name:
             return
         name = name.strip()
-        if not name or any(ch in name for ch in '\\/:*?"<>|'):
+        # 使用者打「xxx.Q」不要變成 xxx.Q.Q；保留裝置名同分類規則
+        if name.lower().endswith(".q"):
+            name = name[:-2].strip()
+        _reserved = {"CON", "PRN", "AUX", "NUL"} | {
+            "%s%d" % (p, i) for p in ("COM", "LPT") for i in range(1, 10)}
+        if (not name or name.endswith(".")
+                or name.split(".")[0].upper() in _reserved
+                or any(ch in name for ch in '\\/:*?"<>|')):
             messagebox.showwarning(
                 "新建腳本",
                 "腳本檔案名已存在或者命名不合法，請重新命名。\r\n"
@@ -3387,8 +3468,10 @@ class MainWindow:
             if os.path.exists(target):
                 choice = self._ask_import_exists(self.root)
                 if choice == "abort":
+                    # 「終止」=中止整批導入（DIALOG 192/STRING 61927
+                    # 語意；舊版只略過該檔繼續下一檔，與按鈕文字不符）
                     skipped.append(name)
-                    continue
+                    break
                 if choice == "retry":
                     stem, ext = os.path.splitext(name)
                     target = self._unique_path(folder, stem, ext)
@@ -3758,10 +3841,13 @@ class MainWindow:
                 saved += 1
             except Exception as exc:
                 failed.append(str(exc))
-        # 屬性面板有選中腳本時一併保存屬性
-        if self.selected_path():
+        # 屬性面板有未保存修改時才一併保存（舊版每次保存全部都
+        # 重寫屬性，可能覆寫註解且狀態不提）
+        prop_saved = False
+        if self.selected_path() and getattr(self, "_prop_dirty", False):
             try:
                 self._save_prop_panel()
+                prop_saved = True
             except Exception as exc:
                 failed.append(str(exc))
         self.refresh()
@@ -3770,7 +3856,9 @@ class MainWindow:
                 "保存所有腳本", "部分腳本保存失敗：%s" % "；".join(failed),
                 parent=self.root)
         else:
-            self._set_status("已保存所有腳本（編輯器 %d 支）。" % saved)
+            self._set_status(
+                "已保存所有腳本（編輯器 %d 支%s）。"
+                % (saved, "＋屬性面板" if prop_saved else ""))
 
     def save_as_selected(self):
         path = self._require_selected()
@@ -3808,6 +3896,13 @@ class MainWindow:
         try:
             shutil.copyfile(path, target)
             self.refresh()
+            for iid, row_path in getattr(self, "_row_paths", {}).items():
+                if row_path == target:
+                    self.script_list.selection_set(iid)
+                    self.script_list.see(iid)
+                    self._on_script_select()
+                    break
+            self._set_status("已複製腳本：%s" % os.path.basename(target))
         except OSError as exc:
             messagebox.showerror("複製腳本", "失敗：%s" % exc, parent=self.root)
 
@@ -4071,8 +4166,10 @@ class MainWindow:
 
     def pause_selected(self):
         path = self.selected_path()
-        if path:
-            self.toggle_pause(path)
+        if not path:
+            self._set_status("您未選中腳本，請選中一個腳本再重試。")
+            return
+        self.toggle_pause(path)
 
     def continue_selected(self):
         path = self.selected_path()
@@ -4103,11 +4200,16 @@ class MainWindow:
             self._set_status("暫停/繼續失敗：%s" % exc)
 
     def stop_selected(self):
+        # 只停選中腳本；全部停止有獨立選單/熱鍵（舊版選中未運行
+        # 腳本按停止會把其他運行中腳本全停，語意過寬，推定修正）
         path = self.selected_path()
-        if path and path in self.running:
+        if not path:
+            self._set_status("您未選中腳本，請選中一個腳本再重試。")
+        elif path in self.running:
             self.stop_script(path)
         else:
-            self.stop_all()
+            self._set_status("選中的腳本未在運行：%s"
+                             % os.path.basename(path))
 
     def stop_script(self, path):
         info = self.running.get(path)
@@ -4165,9 +4267,19 @@ class MainWindow:
             sel = tree.selection()
             return row_paths.get(sel[0]) if sel else None
 
+        refresh_after = [None]
+
         def refresh_tasks():
             if not win.winfo_exists():
                 return
+            # 手動按「刷新」先取消待執行排程，避免每次點擊多一條
+            # 800ms 迴圈累積（實測點 3 次 after 數 4→7）
+            if refresh_after[0] is not None:
+                try:
+                    win.after_cancel(refresh_after[0])
+                except tk.TclError:
+                    pass
+                refresh_after[0] = None
             keep = selected()
             tree.delete(*tree.get_children())
             row_paths.clear()
@@ -4194,24 +4306,42 @@ class MainWindow:
             if not self.running and not self.schedules:
                 tree.insert("", "end", values=("（目前沒有運行中的腳本）",
                                                "", "", ""))
-            win.after(800, refresh_tasks)
+            refresh_after[0] = win.after(800, refresh_tasks)
 
         bar = tk.Frame(win, bg="white")
         bar.pack(fill="x", padx=8, pady=(0, 8))
         # STRING 62293/62281/62283/62256 原文；運行選中的腳本舊版未接線
         buttons = []
+        def _run_selected():
+            sel = selected()
+            if not isinstance(sel, str):
+                self._set_status("請先選取運行中/待定時以外的腳本列。")
+            elif sel in self.running:
+                self._set_status("腳本已在運行：%s" % os.path.basename(sel))
+            else:
+                self.run_script(sel)
+
+        def _stop_selected():
+            sel = selected()
+            if isinstance(sel, str):
+                self.stop_script(sel)
+            else:
+                self._set_status("請先選取運行中的腳本列再停止。")
+
+        def _cancel_selected():
+            sel = selected()
+            if isinstance(sel, dict):
+                self.cancel_schedule(sel)
+            else:
+                self._set_status("請先選取待定時的列再取消定時。")
+
         for text, func in (
-                ("運行選中的腳本",
-                 lambda: isinstance(selected(), str)
-                 and selected() not in self.running
-                 and self.run_script(selected())),
+                ("運行選中的腳本", _run_selected),
                 ("暫停選中的腳本",
                  lambda: self._task_pause(selected(), True)),
                 ("繼續", lambda: self._task_pause(selected(), False)),
-                ("停止選中的腳本", lambda: isinstance(selected(), str)
-                 and self.stop_script(selected())),
-                ("取消定時", lambda: isinstance(selected(), dict)
-                 and self.cancel_schedule(selected())),
+                ("停止選中的腳本", _stop_selected),
+                ("取消定時", _cancel_selected),
                 ("全部停止", self.stop_all),
                 ("刷新", refresh_tasks),
                 ("關閉", win.destroy)):
@@ -4229,6 +4359,12 @@ class MainWindow:
         info = self.running.get(path) if isinstance(path, str) else None
         if info and info["paused"] != pause:
             self.toggle_pause(path)
+        elif info:
+            self._set_status("腳本已%s：%s"
+                             % ("暫停" if pause else "在運行中",
+                                os.path.basename(path)))
+        else:
+            self._set_status("請先選取運行中的腳本列。")
 
     # ------------------------------------------------------------ 全域熱鍵
     def _suspend_hotkeys(self, suspend):
@@ -4443,9 +4579,17 @@ class MainWindow:
     # ------------------------------------------------------------ 工具/設置/幫助
     def open_picker(self):
         # 追蹤視窗參照，整個關閉時才能停抓抓跟隨（Step13；原先丟棄參照）
+        # 單例（推定）：多開抓抓會互搶 bind_all Ctrl+Alt+1..0，
+        # 關一個解除另一個綁定；已開就置前
         self._tool_windows = [w for w in self._tool_windows
                               if _widget_alive(w)]
-        self._tool_windows.append(PickerWindow(self.root, self.backend))
+        for win in self._tool_windows:
+            if isinstance(win, PickerWindow):
+                win.deiconify(); win.lift(); win.focus_set()
+                return win
+        win = PickerWindow(self.root, self.backend)
+        self._tool_windows.append(win)
+        return win
 
     def open_recorder(self):
         def on_done(code):
@@ -4456,10 +4600,16 @@ class MainWindow:
             qs = new_script("錄製的腳本", code)
             self._open_editor(qs)
         # 追蹤視窗參照，整個關閉時才能停錄製 hook（Step13）
+        # 單例（推定）：多開錄製視窗 hook/ScrollLock 互相干擾
         self._tool_windows = [w for w in self._tool_windows
                               if _widget_alive(w)]
-        self._tool_windows.append(
-            RecorderWindow(self.root, self.backend, on_done=on_done))
+        for win in self._tool_windows:
+            if isinstance(win, RecorderWindow):
+                win.deiconify(); win.lift(); win.focus_set()
+                return win
+        win = RecorderWindow(self.root, self.backend, on_done=on_done)
+        self._tool_windows.append(win)
+        return win
 
     def make_package_action(self):
         path = self._require_selected()
@@ -4638,7 +4788,13 @@ class MainWindow:
     def add_custom_tool(self):
         name = simpledialog.askstring("添加工具", "工具名稱：",
                                       parent=self.root)
-        if not name:
+        if not name or not name.strip():
+            return
+        tools = self._load_custom_tools()
+        if any(t[0] == name.strip() for t in tools):
+            messagebox.showwarning(
+                "添加工具", "已有同名工具「%s」，請換一個名稱。"
+                % name.strip(), parent=self.root)
             return
         path = filedialog.askopenfilename(
             title="添加工具", filetypes=[("程式", "*.exe"),
@@ -4646,7 +4802,6 @@ class MainWindow:
             parent=self.root)
         if not path:
             return
-        tools = self._load_custom_tools()
         tools.append((name.strip(), path))
         self._save_custom_tools(tools)
         self._rebuild_custom_tools_menu()
@@ -4676,11 +4831,13 @@ class MainWindow:
 
         def confirm():
             sel = listbox.curselection()
-            if sel:
-                removed = tools.pop(sel[0])
-                self._save_custom_tools(tools)
-                self._rebuild_custom_tools_menu()
-                self._set_status("已刪除工具：%s" % removed[0])
+            if not sel:
+                self._set_status("請先選取要刪除的工具。")
+                return
+            removed = tools.pop(sel[0])
+            self._save_custom_tools(tools)
+            self._rebuild_custom_tools_menu()
+            self._set_status("已刪除工具：%s" % removed[0])
             win.destroy()
         bar = ttk.Frame(win)
         bar.pack(pady=(0, 10))
@@ -4698,11 +4855,30 @@ class MainWindow:
         win.grab_set()
 
     def _open_external(self, program):
+        program = str(program or "").strip()
+        if not program:
+            self._set_status("工具路徑是空的，無法開啟。")
+            return
+        # 原版 qmacro.ini 外部工具路徑含 $WindowsPath/$SystemPath
+        # 佔位符，舊版原樣 Popen 在 Windows 上也開不起來
+        expanded = program
+        if sys.platform == "win32":
+            windir = os.environ.get("WINDIR", r"C:\Windows")
+            expanded = (program
+                        .replace("$WindowsPath", windir)
+                        .replace("$SystemPath",
+                                 os.path.join(windir, "System32")))
+        elif "$" in program:
+            self._set_status(
+                "「%s」是 Windows 系統工具，Linux 上無法開啟。"
+                % os.path.basename(program.replace("\\", "/")))
+            return
         try:
-            subprocess.Popen([program])
+            subprocess.Popen([expanded])
+            self._set_status("已開啟工具：%s" % expanded)
         except Exception as exc:
             messagebox.showerror("工具", "無法開啟 %s：%s\n（此工具僅在 Windows 上可用）"
-                                 % (program, exc), parent=self.root)
+                                 % (expanded, exc), parent=self.root)
 
     def _apply_autostart(self, enabled):
         """開機自啟：Windows 寫 HKCU Run 註冊表；非 Windows 回傳 False。"""
@@ -5135,8 +5311,13 @@ class MainWindow:
             # STRING 62233：關閉自動保存/備份時警告確認
             try:
                 new_interval = max(0, int(autosave_var.get()))
-            except (TypeError, ValueError):
-                new_interval = 0
+            except (TypeError, ValueError, tk.TclError):
+                # IntVar 欄位打非數字時 .get() 拋 TclError，舊版
+                # 未捕捉，點「確定」直接例外、設定視窗卡住
+                messagebox.showwarning(
+                    "設置", "自動保存間隔請輸入整數分鐘（0=關閉）。",
+                    parent=win)
+                return
             closing_autosave = (
                 (int(s.get("auto_save_interval", 0) or 0) > 0
                  and new_interval == 0)
@@ -5152,8 +5333,17 @@ class MainWindow:
             old_hotkey_mode = int(s.get("hotkey_mode", 0) or 0)
             # 清單9：五功能一併保存（清除=0 保留，不強制回 F12；
             # 單步/步過經 _save_qmacro_ini 寫 [SysHokey] 供編輯器）
+            _seen_hotkeys = {}
             for _key, _cap in _global_captures.items():
                 vk, mod = normalize_hotkey(*_cap.get())
+                if vk and (vk, mod) in _seen_hotkeys:
+                    # picker STRING 62153 原文（主視窗五功能同理，推定）
+                    messagebox.showwarning(
+                        "設置", "此熱鍵已被設置，請換其他熱鍵設置。",
+                        parent=win)
+                    return
+                if vk:
+                    _seen_hotkeys[(vk, mod)] = _key
                 s[_key + "_hotkey"] = vk
                 s[_key + "_hotkey_mod"] = mod
             s["minimize_on_run"] = 1 if minimize_var.get() else 0
@@ -5162,8 +5352,13 @@ class MainWindow:
             s["minimize_to_tray"] = 1 if tray_var.get() else 0
             s["default_run_once"] = 1 if run_once_var.get() else 0
             s["sound_tip"] = 1 if sound_var.get() else 0
-            s["run_priority"] = max(0, min(5, int(round(priority_var.get()))))
-            s["hotkey_mode"] = int(mode_var.get())
+            try:
+                s["run_priority"] = max(
+                    0, min(5, int(round(priority_var.get()))))
+                s["hotkey_mode"] = int(mode_var.get())
+            except (TypeError, ValueError, tk.TclError):
+                s["run_priority"] = 2
+                s["hotkey_mode"] = old_hotkey_mode
             s["auto_backup_periodic"] = self.BACKUP_PERIODS.index(
                 periodic_var.get()) if periodic_var.get() in \
                 self.BACKUP_PERIODS else 0
@@ -5196,6 +5391,22 @@ class MainWindow:
             theme_changed = new_theme != self.theme_name
             s["theme"] = new_theme
             new_dir = dir_var.get().strip()
+            # 腳本/備份目錄驗證：填到檔案路徑舊版套用後 refresh
+            # makedirs 拋 FileExistsError；填空舊版存空字串但
+            # 本次不換目錄，重啟卻變預設目錄，前後不一致
+            if new_dir and os.path.isfile(new_dir):
+                messagebox.showwarning(
+                    "設置", "腳本目錄不能是檔案路徑：%s" % new_dir,
+                    parent=win)
+                return
+            _backup_dir = backup_dir_var.get().strip()
+            if _backup_dir and os.path.isfile(_backup_dir):
+                messagebox.showwarning(
+                    "設置", "備份目錄不能是檔案路徑：%s" % _backup_dir,
+                    parent=win)
+                return
+            if not new_dir:
+                new_dir = self.script_dir
             s["script_dir"] = new_dir
             self._save_settings()
             self._apply_run_priority()
@@ -5214,7 +5425,7 @@ class MainWindow:
             self._set_status("設置成功：您的設置已保存（中止全部熱鍵 %s）。"
                              % hotkey_display(s["stop_hotkey"],
                                               s["stop_hotkey_mod"]))
-            if int(mode_var.get()) != old_hotkey_mode:
+            if s["hotkey_mode"] != old_hotkey_mode:
                 # STRING 62025 熱鍵模式需重啟生效（本復刻版已即時重註冊，
                 # 仍照原文提示是否現在關閉）
                 if messagebox.askyesno(
@@ -5438,21 +5649,37 @@ class MainWindow:
             folder = filedialog.askdirectory(
                 title="增加資料夾", parent=win)
             if folder:
-                add_paths([os.path.join(folder, name)
-                           for name in sorted(os.listdir(folder))
+                try:
+                    names = sorted(os.listdir(folder))
+                except OSError as exc:
+                    messagebox.showerror(
+                        "增加資料夾", "無法讀取資料夾：%s" % exc,
+                        parent=win)
+                    return
+                add_paths([os.path.join(folder, name) for name in names
                            if os.path.isfile(os.path.join(folder, name))])
 
         def remove_selected():
+            if not listbox.curselection():
+                messagebox.showinfo(
+                    win.title(), "請先選取要移除的檔案。", parent=win)
+                return
             for index in reversed(listbox.curselection()):
                 files.pop(index)
             refresh_list()
 
+        importing = [False]
+
         def do_import():
+            if importing[0]:
+                return
             if not files:
                 messagebox.showinfo(
                     win.title(), IMPORTER_STRINGS.get(104, "沒有選擇導入的檔！"),
                     parent=win)
                 return
+            importing[0] = True
+            import_btn.configure(state="disabled")
             win.title(wizard.get("steps", ("", "正在導入"))[1]
                       if len(wizard.get("steps", ())) > 1 else win.title())
             # Importer DIALOG 132 正在導入：progress + %d/%d + log 清單
@@ -5550,7 +5777,10 @@ class MainWindow:
                 command=lambda: show_text_dialog(
                     win, wizard.get("view_log", "查看日誌檔"),
                     _read_log(log_path)))
+            view_log_btn.configure(state="normal")
             view_log_btn.focus_set()
+            importing[0] = False
+            import_btn.configure(state="normal")
 
         def _read_log(path):
             try:
@@ -5574,7 +5804,8 @@ class MainWindow:
                               justify="left", text="")
         done_label.pack(anchor="w")
         view_log_btn = ttk.Button(
-            done_frame, text=wizard.get("view_log", "查看日誌檔"))
+            done_frame, text=wizard.get("view_log", "查看日誌檔"),
+            state="disabled")  # 導入完成前無日誌可看（舊版死鈕）
         view_log_btn.pack(anchor="w", pady=4)
         bar = ttk.Frame(win)
         bar.pack(pady=(0, 10))
@@ -5650,9 +5881,9 @@ class MainWindow:
         img = self._icon("app")
         if img is not None:
             tk.Label(head, image=img, bg=COLOR_BG).pack(side="left", padx=(0, 10))
-        tk.Label(head, text="按鍵精靈9 — Python 復刻版 Step11",
+        tk.Label(head, text="按鍵精靈9 — Python 復刻版 Step16",
                  font=FONT_BOLD, bg=COLOR_BG).pack(side="left")
-        tk.Label(win, text="版本：9.51.11790（原版參考）/ Python 復刻 Step11",
+        tk.Label(win, text="版本：9.51.11790（原版參考）/ Python 復刻 Step16",
                  font=FONT, bg=COLOR_BG).pack(anchor="w", padx=16, pady=3)
         tk.Label(win, text="版權所有  (C) 2001-2012  兄弟軟體  保留所有權利",
                  font=FONT, bg=COLOR_BG).pack(anchor="w", padx=16, pady=3)

@@ -144,8 +144,13 @@ def show_text_dialog(parent, title, text, width=64, height=22):
     _txt_scroll.pack(side="right", fill="y", pady=8)
     txt.pack(fill="both", expand=True, padx=(8, 0), pady=8)  # Step15B 捲軸
     win.minsize(420, 300)
-    ttk.Button(win, text="確定", width=12, command=win.destroy).pack(pady=(0, 8))  # DIALOG 100 確定
+    ok_btn = ttk.Button(win, text="確定", width=12, command=win.destroy)
+    ok_btn.pack(pady=(0, 8))  # DIALOG 100 確定
+    # Esc/Enter 關閉＋預設焦點（舊版只能滑鼠點確定，鍵盤無反應）
+    win.bind("<Escape>", lambda _e: win.destroy())
+    win.bind("<Return>", lambda _e: win.destroy())
     center_window(win, parent)
+    ok_btn.focus_set()
     return win
 
 
@@ -387,6 +392,9 @@ class UiBridge:
                 return self._msgbox_dialog(*payload)
             if kind == "inputbox":
                 return self._inputbox_dialog(*payload)
+            if kind == "call":
+                # 舊版主執行緒 call_in_main 直接回 default 不執行
+                return payload()
             return default
         event = threading.Event()
         box = {}
@@ -584,6 +592,8 @@ class HotkeyCapture(ttk.Frame):
         self._refresh()
 
     def clear(self):
+        if self._capturing:
+            self._stop_capture()
         self.set(0, 0)
         if self.on_change:
             self.on_change(0, 0)
@@ -1049,16 +1059,21 @@ class UserVarDialog(tk.Toplevel):
         save_btn = ttk.Button(frame, text="保存", width=12,
                               command=self._ok)
         save_btn.pack(side="left", padx=6)
+        def _reset():
+            self.panel.reset()
+            self._uv_hint.configure(
+                text="已恢復默認值，按「保存」生效。")
         reset_btn = ttk.Button(frame, text="恢復默認", width=12,
-                               command=self.panel.reset)
+                               command=_reset)
         reset_btn.pack(side="left", padx=6)
         exit_btn = ttk.Button(frame, text="退出", width=12,
                               command=self.destroy)
         exit_btn.pack(side="left", padx=6)
-        ttk.Label(self, font=FONT_SMALL, foreground="#666666",
-                  text="如果腳本裡更新了設置界面但這裡沒有刷新，"
-                       "請重啟按鍵精靈就可以刷新。").pack(
-                           anchor="w", padx=12, pady=(0, 10))
+        self._uv_hint = ttk.Label(
+            self, font=FONT_SMALL, foreground="#666666",
+            text="如果腳本裡更新了設置界面但這裡沒有刷新，"
+                 "請重啟按鍵精靈就可以刷新。")
+        self._uv_hint.pack(anchor="w", padx=12, pady=(0, 10))
         center_window(self, parent)
         if _dialog_keys is not None:
             # DIALOG 266 底列序 保存/恢復默認/退出；Esc=退出、Enter=保存
@@ -1448,6 +1463,13 @@ class PickerWindow(tk.Toplevel):
 
     def _close(self):
         self._test_running = False
+        # 還原主界面置頂（開啟抓抓時依 DIALOG 377 設定覆寫父視窗
+        # topmost，關閉後舊版不還原，主視窗被永久置頂/取消置頂）
+        try:
+            if self.master is not None:
+                self.master.attributes("-topmost", False)
+        except tk.TclError:
+            pass
         for _win in (getattr(self, "_mag_win", None),
                      getattr(self, "_test_win", None)):
             try:
@@ -2127,7 +2149,11 @@ class PickerWindow(tk.Toplevel):
             self.picker_settings["picker_offset"] = int(
                 self.offset_value.get() or 0)
         except ValueError:
-            self.picker_settings["picker_offset"] = 0
+            # 舊版靜默變 0 並寫回設定，使用者不知道打錯
+            self.offset_value.set(
+                str(self.picker_settings.get("picker_offset", 0)))
+            self.status.configure(text="偏移量請輸入整數，已還原原值。")
+            return
         self._save_picker_settings()
         self._refresh()
 
@@ -2216,14 +2242,46 @@ class PickerWindow(tk.Toplevel):
                 offset = 0
         point = {"x": int(self._x) + offset, "y": int(self._y) + offset,
                  "bgr": self._bgr.zfill(6)[-6:]}
+        # 放大鏡「按下抓點熱鍵時」下拉（picker STRING 62016：
+        # 獲取顏色與坐標/只獲取顏色/只獲取坐標）舊版只改文字、
+        # _save_point 從不讀，選了無效果。只取一項時另一項保留
+        # 該槽原值（無原值用目前點，推定）
+        action = ""
+        if getattr(self, "hotkey_action", None) is not None:
+            try:
+                action = self.hotkey_action.get()
+            except tk.TclError:
+                action = ""
         if slot is not None and 1 <= slot <= 10:
             while len(self._saved_points) < slot:
                 self._saved_points.append(None)
+            old = self._saved_points[slot - 1]
+            if old:
+                if action == "只獲取顏色":
+                    point["x"], point["y"] = old["x"], old["y"]
+                elif action == "只獲取坐標":
+                    point["bgr"] = old["bgr"]
             self._saved_points[slot - 1] = point
             index = slot
         else:
-            self._saved_points.append(point)
-            index = len(self._saved_points)
+            # 原版固定 10 點（DIALOG 285 十列）；舊版 append 超過
+            # 10 點，清單/ini 只存 10 點，狀態卻顯示點 11+
+            filled = [p for p in self._saved_points if p]
+            if len(filled) >= 10:
+                self.status.configure(
+                    text="儲存點已滿 10 點，請先刪除或清空再抓點。")
+                return
+            # 補進第一個空槽，保持序號與熱鍵列對應
+            index = None
+            for i in range(10):
+                if i >= len(self._saved_points):
+                    self._saved_points.append(point)
+                    index = i + 1
+                    break
+                if not self._saved_points[i]:
+                    self._saved_points[i] = point
+                    index = i + 1
+                    break
         self._fill_points()
         self._save_saved_points()   # qmacro.ini [Position]
         # STRING 61934 加入到“點%d”；偏移時 picker STRING 62111 偏移坐標
@@ -2329,6 +2387,7 @@ class PickerWindow(tk.Toplevel):
     def _delete_point(self):
         sel = self.points_list.selection()
         if not sel:
+            self.status.configure(text="請先選取要刪除的儲存點。")
             return
         idx = int(sel[0])
         if 0 <= idx < len(self._saved_points):
@@ -2337,11 +2396,16 @@ class PickerWindow(tk.Toplevel):
                 self._saved_points.pop()
         self._fill_points()
         self._save_saved_points()
+        self.status.configure(text="已刪除點%d。" % (idx + 1))
 
     def _clear_points(self):
+        if not any(self._saved_points):
+            self.status.configure(text="目前沒有儲存點可清空。")
+            return
         self._saved_points = []
         self._fill_points()
         self._save_saved_points()
+        self.status.configure(text="已清空全部儲存點。")
 
     def _point_code(self, point):
         return ('IfColor %d, %d, "%s", 0 Then\n'
@@ -2360,15 +2424,25 @@ class PickerWindow(tk.Toplevel):
 
     # ---- 複製/插入 ----
     def _copy(self, text, what):
+        if not str(text or "").strip():
+            # 句柄頁未獲取就按複製：舊版複製空字串還顯示已複製
+            self.status.configure(text="沒有可複製的%s，請先獲取。" % what)
+            return
         self.clipboard_clear()
         self.clipboard_append(text)
         self.status.configure(text="已複製%s：%s" % (what, text))
 
     def _copy_pos(self):
-        self._copy("MoveTo %d, %d" % (self._x, self._y), "坐標")
+        # 與「插入 MoveTo」一致：選取的儲存點優先（舊版右鍵複製
+        # 坐標用目前滑鼠點，複製到的不是選中那一點）
+        point = self._selected_point()
+        x, y = (point["x"], point["y"]) if point else (self._x, self._y)
+        self._copy("MoveTo %d, %d" % (x, y), "坐標")
 
     def _copy_color(self):
-        self._copy('"%s"' % self._bgr.zfill(6)[-6:], "顏色")
+        point = self._selected_point()
+        bgr = point["bgr"] if point else self._bgr
+        self._copy('"%s"' % str(bgr).zfill(6)[-6:], "顏色")
 
     def _copy_getpixel(self):
         self._copy("顏色 = GetPixelColor(%d, %d)" % (self._x, self._y), "程式碼")
@@ -2522,10 +2596,17 @@ class PickerWindow(tk.Toplevel):
         if self.backend is None:
             self.status.configure(text="無法取得顏色。")
             return
+        use_hwnd = getattr(self, "c_use_hwnd", None) is not None \
+            and self.c_use_hwnd.get()
+        if use_hwnd and not self.c_hwnd.get().strip():
+            # 舊版 int(0, 0) TypeError 直接例外（實測），且語意上
+            # 勾了指定句柄卻空白不該靜默改螢幕取色
+            messagebox.showwarning(
+                "顏色獲取", "已勾選指定視窗句柄，請先輸入句柄。",
+                parent=self)
+            return
         try:
-            hwnd = int(self.c_hwnd.get() or 0, 0) \
-                if getattr(self, "c_use_hwnd", None) is not None \
-                and self.c_use_hwnd.get() else 0
+            hwnd = int(self.c_hwnd.get().strip(), 0) if use_hwnd else 0
             x, y = int(self.c_x.get()), int(self.c_y.get())
         except ValueError:
             messagebox.showwarning("顏色獲取", "句柄與坐標請輸入整數。",
@@ -2592,6 +2673,8 @@ class PickerWindow(tk.Toplevel):
                                (value >> 16) & 0xFF)
 
     def _color_from_dec(self):
+        if not self.c_dec.get().strip():
+            return
         try:
             value = int(self.c_dec.get().strip())
             if not 0 <= value <= 0xFFFFFF:
@@ -2603,6 +2686,9 @@ class PickerWindow(tk.Toplevel):
                                (value >> 16) & 0xFF)
 
     def _color_from_rgb_hexparts(self):
+        if not any(v.get().strip() for v in
+                   (self.c_r_hex, self.c_g_hex, self.c_b_hex)):
+            return
         try:
             vals = [int(v or "0", 16) for v in (self.c_r_hex.get(), self.c_g_hex.get(), self.c_b_hex.get())]
             if any(not 0 <= v <= 255 for v in vals):
@@ -2612,6 +2698,9 @@ class PickerWindow(tk.Toplevel):
             messagebox.showwarning("顏色獲取", "請輸入6位的十六進位的顏色值。", parent=self)
 
     def _color_from_rgb(self):
+        if not any(v.get().strip()
+                   for v in (self.c_r, self.c_g, self.c_b)):
+            return
         try:
             vals = [int(v) for v in (self.c_r.get(), self.c_g.get(), self.c_b.get())]
             if any(not 0 <= v <= 255 for v in vals):
@@ -2793,12 +2882,19 @@ class PickerWindow(tk.Toplevel):
         tk.Label(row, text="返回變數：X", font=FONT, bg="white").pack(
             side="left")
         self.t_var_x = tk.StringVar(value="intX")
-        ttk.Entry(row, textvariable=self.t_var_x, width=8,
-                  font=FONT).pack(side="left", padx=4)
+        _vx = ttk.Entry(row, textvariable=self.t_var_x, width=8,
+                        font=FONT)
+        _vx.pack(side="left", padx=4)
+        # 舊版返回變數改完不刷新代碼預覽，按生成抄到舊變數名
+        _vx.bind("<KeyRelease>",
+                 lambda _e: self._refresh_test_code())
         tk.Label(row, text="Y", font=FONT, bg="white").pack(side="left")
         self.t_var_y = tk.StringVar(value="intY")
-        ttk.Entry(row, textvariable=self.t_var_y, width=8,
-                  font=FONT).pack(side="left", padx=4)
+        _vy = ttk.Entry(row, textvariable=self.t_var_y, width=8,
+                        font=FONT)
+        _vy.pack(side="left", padx=4)
+        _vy.bind("<KeyRelease>",
+                 lambda _e: self._refresh_test_code())
         tk.Button(row, text="生成", font=FONT,
                   command=self._copy_test_code).pack(side="right")
         self.t_attach_path = tk.BooleanVar(value=False)
@@ -3004,6 +3100,12 @@ class PickerWindow(tk.Toplevel):
         self.t_code.insert("1.0", code)
 
     def _copy_test_code(self):
+        # 舊版不驗證就複製，非法顏色/變數也照抄進腳本
+        error = self._validate_test()
+        if error:
+            messagebox.showwarning("找圖找色測試", error, parent=self)
+            return
+        self._refresh_test_code()
         code = self.t_code.get("1.0", "end").strip()
         if self.picker_settings.get("picker_show_tip"):
             # DIALOG 377 生成腳本提示框 + picker STRING 62127
@@ -3019,9 +3121,17 @@ class PickerWindow(tk.Toplevel):
                  "Ctrl+V貼上上")
 
     def _insert_test_code(self):
+        error = self._validate_test()
+        if error:
+            messagebox.showwarning("找圖找色測試", error, parent=self)
+            return
+        self._refresh_test_code()
+        code = self.t_code.get("1.0", "end").strip()
         if self.on_insert:
-            self.on_insert(self.t_code.get("1.0", "end").strip() + "\n")
+            self.on_insert(code + "\n")
             self.status.configure(text="已插入找圖找色腳本到編輯器。")
+        else:
+            self._copy(code, "代碼")
 
     def _validate_test(self):
         """驗證訊息照 picker STRING 62136/62142/62143/62148/62154/62155。"""
@@ -3662,7 +3772,15 @@ class PickerWindow(tk.Toplevel):
         try:
             if self._img_hwnd_var.get() and hasattr(
                     self.backend, "bkgnd_capture"):
-                hwnd = int(self._img_hwnd_entry.get().strip() or 0, 0)  # 支援 0x 句柄，同顏色頁
+                _hwnd_text = self._img_hwnd_entry.get().strip()
+                if not _hwnd_text:
+                    # 舊版 int(0, 0) TypeError，錯誤訊息看不懂
+                    messagebox.showwarning(
+                        "圖像截取",
+                        "已勾選指定視窗句柄，請先輸入句柄。",
+                        parent=self)
+                    return
+                hwnd = int(_hwnd_text, 0)  # 支援 0x 句柄，同顏色頁
                 w, h, data = self.backend.bkgnd_capture(hwnd)
                 origin = (0, 0)
                 rect = self.backend.window_client_rect(hwnd)
@@ -3754,6 +3872,11 @@ class PickerWindow(tk.Toplevel):
             self.status.configure(text="圖像歷史 %d/%d" % (idx + 1, len(self._img_history)))
 
     def _img_save_browse(self):
+        if not self._img_data:
+            # 舊版先跳另存對話框、改了路徑才警告沒圖
+            messagebox.showwarning(
+                "圖像截取", "請先截屏或載入圖片。", parent=self)
+            return
         path = filedialog.asksaveasfilename(
             title="點陣圖另存為", parent=self, defaultextension=".bmp",
             # picker STRING 62157 未命名
@@ -3933,8 +4056,15 @@ class PickerWindow(tk.Toplevel):
             self._img_points.pop()
             self._img_fill_points()
             self._img_draw()
+            self.status.configure(
+                text="已清除最後一點（剩 %d 點）。" % len(self._img_points))
+        else:
+            self.status.configure(text="目前沒有抓點可清除。")
 
     def _img_clear_points(self):
+        if not self._img_points and not self._img_region:
+            self.status.configure(text="目前沒有抓點可清除。")
+            return
         self._img_points = []
         self._img_region = None
         self._img_fill_points()
@@ -4008,6 +4138,9 @@ class PickerWindow(tk.Toplevel):
         code = self._img_code.get("1.0", "end").strip() or self._img_code_text()
         if code:
             self._copy(code, "代碼")
+        else:
+            self.status.configure(
+                text="尚無代碼可複製，請先在圖上抓點。")
 
 
     def _build_handle_tab(self):
@@ -4485,6 +4618,10 @@ class PickerWindow(tk.Toplevel):
 
     def _capture_shape(self, index):
         shape = ""
+        if self.backend is None:
+            self.status.configure(
+                text="目前後端不支援獲取滑鼠形狀（需 Windows）。")
+            return
         if self.backend is not None:
             try:
                 _mode = 1 if self.shape_mode.get() == "方式一" else 0
@@ -4495,6 +4632,10 @@ class PickerWindow(tk.Toplevel):
             except Exception as exc:
                 self.status.configure(text="獲取滑鼠形狀失敗：%s" % exc)
                 return
+        if not str(shape).strip():
+            self.status.configure(
+                text="未取得滑鼠形狀特徵碼（後端無回傳）。")
+            return
         self.shape_current.set(shape)
         if 0 <= index < len(self.shape_vars):
             self.shape_vars[index].set(shape)
@@ -4743,6 +4884,15 @@ class RecorderWindow(tk.Toplevel):
         self.destroy()
 
     def _clear(self):
+        if self.recording:
+            # 舊版錄製中清空把狀態打回「開始錄製」但 hook 還在錄，
+            # 後續事件又冒出來，狀態與實際不一致
+            self._events = []
+            self.text.delete("1.0", "end")
+            self.status.configure(
+                text="已清空已錄製動作，仍在錄製中，"
+                     "按 ScrollLock 或停止鈕結束。")
+            return
         if (self._events or self.text.get("1.0", "end").strip()) and \
                 not messagebox.askyesno(
                     "錄製鍵盤滑鼠動作", "刪除選定的動作，您確認嗎？",
@@ -4756,6 +4906,10 @@ class RecorderWindow(tk.Toplevel):
         self._set_toolbar_text("紅色按鈕開始錄製")  # DIALOG 167
 
     def _copy(self):
+        if self.recording:
+            self.status.configure(
+                text="錄製中，請先停止錄製再複製。")
+            return
         code = self.text.get("1.0", "end").strip()
         if not code:
             self.status.configure(text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製")
@@ -4765,14 +4919,24 @@ class RecorderWindow(tk.Toplevel):
         self.status.configure(text="已複製腳本到剪下板。")
 
     def _insert(self):
+        if self.recording:
+            self.status.configure(
+                text="錄製中，請先停止錄製再插入。")
+            return
         code = self.text.get("1.0", "end").strip()
         if not code:
             self.status.configure(text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製")
             return
-        if code and self.on_done:
+        if self.on_done:
             self.on_done(code + "\n")
             self._inserted = True
             self.status.configure(text="已插入腳本到編輯器。")
+        else:
+            # 無編輯器回呼時舊版按插入完全沒反應；比照保存改複製
+            self.clipboard_clear()
+            self.clipboard_append(code)
+            self._inserted = True
+            self.status.configure(text="已複製腳本到剪下板。")
 
     def _on_event(self, event):
         # hook 執行緒呼叫：只收集事件，停止時在主執行緒轉換
@@ -4906,6 +5070,22 @@ class RecorderWindow(tk.Toplevel):
                     else:
                         lines.append("KeyPress %s, 1" % _name)
         flush_move()
+        # 停止錄製時還按著的鍵/滑鼠：舊版 down 未等到 up 整個動作
+        # 消失；補輸出 Down（腳本自行配對 Up，推定）
+        for _btn in sorted(mouse_down):
+            _t, _x, _y = mouse_down[_btn]
+            if _btn in ("x1", "x2"):
+                lines.append("// 滑鼠側鍵 %s 按下未放開 (%d, %d)"
+                             % (_btn, _x, _y))
+                continue
+            _dc = {"left": "LeftDown", "right": "RightDown",
+                   "middle": "MiddleDown"}.get(_btn, "LeftDown")
+            lines.append("MoveTo %d, %d" % (_x, _y))
+            lines.append("%s 1" % _dc)
+        for _vk in sorted(key_down):
+            _name = ('"%s"' % vk_display(_vk)
+                     if vk_display(_vk) != "鍵%d" % _vk else str(_vk))
+            lines.append("KeyDown %s, 1" % _name)
         if not lines:
             return ""
         # STRING 61899/61900 錄製內容起訖標記
@@ -5506,8 +5686,14 @@ class NewScriptDialog(tk.Toplevel):
         ttk.Button(bottom, text="確定", width=12,
                    command=self._ok).pack(side="right", padx=4)
         self._select("blank")
+        # Esc 取消/Enter 確定/左右切換圖磚（舊版只能滑鼠）
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Return>", lambda _e: self._ok())
+        self.bind("<Left>", lambda _e: self._select("blank"))
+        self.bind("<Right>", lambda _e: self._select("ui"))
         center_window(self, parent)
         self.grab_set()
+        self.focus_set()
 
     def _select(self, kind):
         self._kind = kind
@@ -6711,6 +6897,12 @@ def show_command_help(parent):
         if shown:
             listbox.selection_set(0)
             show_selected()
+        else:
+            # 舊版搜不到時右側還留上一條說明，看起來像有結果
+            text.configure(state="normal")
+            text.delete("1.0", "end")
+            text.insert("end", "沒有符合「%s」的命令。" % keyword)
+            text.configure(state="disabled")
 
     def show_selected(_event=None):
         sel = listbox.curselection()

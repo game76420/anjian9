@@ -149,7 +149,7 @@ _OTHER = {
     "input": [("fg", "文字顏色", "color", "000000"),
               ("bg", "背景顏色", "color", "FFFFFF"),
               ("font", "字體", "font", _FONT),
-              ("align", "文本對齊", "combo:0-左對齊|1-右對齊|2-居中", "0-左對齊"),
+              ("align", "文本對齊", "combo:0-左對齊|1-居中|2-右對齊", "0-左對齊"),
               ("password", "密碼", "combo:是|否", "否"),
               ("multiline", "多行輸入", "combo:是|否", "否")],
     "button": [("font", "字體", "font", _FONT)],
@@ -188,7 +188,7 @@ _OTHER = {
     "browse": [("fg", "文字顏色", "color", "000000"),
                ("bg", "背景顏色", "color", "FFFFFF"),
                ("font", "字體", "font", _FONT),
-               ("browse_style", "瀏覽樣式", "combo:0-文件|1-框架", "0-文件"),
+               ("browse_style", "瀏覽樣式", "combo:0-文件|1-資料夾", "0-文件"),  # STRING 62364
                ("filter", "過濾條件", "text", "所有檔|*.*")],
 }
 # 基本區第三欄起（名稱/顯示/有效之後）：(key, 欄名)
@@ -252,6 +252,39 @@ def _to_float(value, fallback=0.0):
         return fallback
 
 
+def _safe_color(value, fallback="F0F0F0"):
+    """顏色正規化：非法值（手改 QUI）退回預設，不讓 tk 因
+    invalid color name 整個表單崩潰（Linux 實測異常）。"""
+    text = str(value or "").strip().lstrip("#").upper()
+    return text if re.fullmatch(r"[0-9A-F]{6}", text) else fallback
+
+
+def _parse_font(value, fallback=None):
+    """字體屬性「MS Sans Serif(8)」-> (family, size)；解析失敗退回預設。"""
+    match = re.match(r"^\s*(.+?)\s*\((\d+(?:\.\d+)?)\)\s*$",
+                     str(value or ""))
+    if not match:
+        return fallback or FONT
+    try:
+        size = max(6, min(48, int(float(match.group(2)))))
+    except ValueError:
+        return fallback or FONT
+    return (match.group(1), size)
+
+
+def _filter_types(raw):
+    """瀏覽框過濾條件「名稱|*.bmp;*.gif|所有檔|*.*」-> filetypes
+    （STRING 62279 影像檔篩選格式；分號多副檔名拆 tuple）。"""
+    parts = str(raw or "").split("|")
+    out = []
+    for i in range(0, len(parts) - 1, 2):
+        patterns = tuple(p.strip() for p in parts[i + 1].split(";")
+                         if p.strip())
+        if parts[i].strip() and patterns:
+            out.append((parts[i].strip(), patterns))
+    return out or [("所有檔", "*.*")]
+
+
 # ---------------------------------------------------------------- 設計資料
 def _setupui(qscript):
     setupui = getattr(qscript, "setupui", None)
@@ -291,15 +324,21 @@ def parse_design(qscript):
     for ctrl in data.get("controls") or []:
         if not isinstance(ctrl, dict) or ctrl.get("type") not in CONTROL_TYPES:
             continue
+        _opts = ctrl.get("options") or []
+        if isinstance(_opts, str):   # 手改 QUI：字串以 | 分隔，不逐字拆
+            _opts = [o for o in _opts.split("|") if o]
+        _val = ctrl.get("value", "")
+        if isinstance(_val, (dict, list)):
+            _val = ""
         item = {"type": ctrl["type"],
                 "name": str(ctrl.get("name") or ""),
                 "text": str(ctrl.get("text") or ""),
-                "value": ctrl.get("value", ""),
-                "options": [str(o) for o in (ctrl.get("options") or [])]}
+                "value": _val,
+                "options": [str(o) for o in _opts]}
         for key, default in (("x", 10), ("y", 10), ("w", 120), ("h", 26)):
             try:
-                item[key] = int(ctrl.get(key, default))
-            except (TypeError, ValueError):
+                item[key] = int(float(ctrl.get(key, default)))
+            except (TypeError, ValueError, OverflowError):
                 item[key] = default
         item["w"] = max(16, min(item["w"], design["width"]))
         item["h"] = max(16, min(item["h"], design["height"]))
@@ -321,11 +360,14 @@ def parse_design(qscript):
         if props.get("bg"):
             item["bg"] = props["bg"]
         # whatsnew 9.21 重名控件問題：讀回時同名自動改名，避免表單值互蓋
-        if not item["name"] or any(c["name"] == item["name"]
-                                   for c in design["controls"]):
+        # 名稱含非法字元/大小寫重名（VB 名稱不分大小寫，推定）同樣改名
+        if not item["name"] or any(
+                ch in item["name"] for ch in ' \t=<>+-*/\\&(),."') or any(
+                c["name"].lower() == item["name"].lower()
+                for c in design["controls"]):
             prefix = CONTROL_TYPES[item["type"]][3]
             index = 1
-            while any(c["name"] == "%s%d" % (prefix, index)
+            while any(c["name"].lower() == ("%s%d" % (prefix, index)).lower()
                       for c in design["controls"]):
                 index += 1
             item["name"] = "%s%d" % (prefix, index)
@@ -335,6 +377,13 @@ def parse_design(qscript):
 
 def has_design(qscript):
     return bool(parse_design(qscript)["controls"])
+
+
+def _safe_dim(value, fallback):
+    try:
+        return max(16, int(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return fallback
 
 
 def apply_design(qscript, design):
@@ -352,8 +401,9 @@ def apply_design(qscript, design):
             "visible": design.get("visible", "是"),
             "enabled": design.get("enabled", "是"),
             "bg": design.get("bg", "F0F0F0"),
-            "width": int(design.get("width") or DEFAULT_DESIGN["width"]),
-            "height": int(design.get("height") or DEFAULT_DESIGN["height"]),
+            "width": _safe_dim(design.get("width"), DEFAULT_DESIGN["width"]),
+            "height": _safe_dim(design.get("height"),
+                                DEFAULT_DESIGN["height"]),
             "controls": controls}
     setupui["Type"] = "1"
     setupui["QUI"] = json.dumps(data, ensure_ascii=False)
@@ -368,10 +418,25 @@ def _q_literal(value):
     if value is None:
         return '""' 
     if isinstance(value, (int, float)):
+        # NaN/Inf 不是 VBS 字面值，寫入會使整段腳本語法錯誤（推定退 0）
+        if isinstance(value, float) and value != value or \
+                isinstance(value, float) and value in (float("inf"),
+                                                       float("-inf")):
+            return "0"
         return repr(value)
-    # 換行以 & vbCrLf & 串接，舊版原樣嵌入使賦值句斷行失效
-    parts = str(value).replace('"', '""').split("\n")
-    return " & vbCrLf & ".join('"%s"' % part.rstrip("\r") for part in parts)
+    # 換行以 & vbCrLf & 串接，舊版原樣嵌入使賦值句斷行失效；
+    # 單獨 \r 同樣串接 vbCr，不遺失
+    text = str(value).replace('"', '""')
+    parts = re.split(r"(\r\n|\n|\r)", text)
+    out = []
+    for part in parts:
+        if part in ("\r\n", "\n"):
+            out.append("vbCrLf")
+        elif part == "\r":
+            out.append("vbCr")
+        else:
+            out.append('"%s"' % part)
+    return " & ".join(out) if out else '""'
 
 
 def form_values_to_code(values):
@@ -383,8 +448,10 @@ def form_values_to_code(values):
         if not re.fullmatch(r"[^\s=<>+\-*/\\&(),.\"]+", str(name)):
             continue
         if str(name)[0].isdigit() or str(name).lower() in (
-                "if", "then", "else", "end", "for", "next", "while",
-                "sub", "function", "event", "dim", "call", "goto"):
+                "if", "then", "else", "elseif", "end", "for", "next",
+                "while", "wend", "do", "loop", "sub", "function", "event",
+                "dim", "call", "goto", "rem", "select", "case", "exit",
+                "true", "false", "and", "or", "not", "mod", "set", "let"):
             continue  # 關鍵字/數字開頭不可作變數名
         lines.append("%s = %s" % (name, _q_literal(value)))
     return "\n".join(lines)
@@ -394,15 +461,21 @@ def prepare_run_code(qscript, values):
     """組出可直接交給引擎的腳本：表單賦值 + 原腳本 + 按鈕事件呼叫。"""
     code = getattr(qscript, "script", "") or ""
     prefix = form_values_to_code(values)
-    event = (values or {}).get("_event") or ""
+    # 多事件（Form.Load＋Button.Click 等，command.xml 界面事件）依序執行；
+    # _events 為清單，舊 _event 單值相容
+    events = list((values or {}).get("_events") or [])
+    if not events and (values or {}).get("_event"):
+        events = [values["_event"]]
     suffix = ""
-    if event and "." in event:
+    for event in events:
+      if event and "." in str(event):
+        event = str(event)
         # _event 為「控件名.事件」；腳本範本為 Event Form1.控件名.事件
         # （設計器 _event_menu），舊版只比對 Event 控件名.事件永不命中
         btn, _, evt = event.rpartition(".")
         btn = btn.rpartition(".")[2] or btn
         pattern = re.compile(
-            r"(?im)^(\s*)Event\s+(?:[A-Za-z_]\w*\.)?%s\.%s\b"
+            r"(?im)^(\s*)Event\s+(?:[^\s.]+\.)?%s\.%s(?=\s|$)"
             % (re.escape(btn), re.escape(evt)))
         match = pattern.search(code)
         if match:
@@ -411,7 +484,7 @@ def prepare_run_code(qscript, values):
             tail = re.sub(r"(?im)^(\s*)End\s+Event\b", r"\1End Sub",
                           code[match.start():], count=1)
             code = code[:match.start()] + tail
-            suffix = "\nCall %s_%s()" % (btn, evt)
+            suffix += "\nCall %s_%s()" % (btn, evt)
     parts = [p for p in (prefix, code) if p]
     return "\n".join(parts) + suffix
 
@@ -468,9 +541,15 @@ class _SetupForm(tk.Toplevel):
         self.design = parse_design(qscript)
         self.result = None
         self._vars = {}
-        self._pending_event = ""   # command.xml 界面事件（確定時帶出）
+        # command.xml Form.Load：窗體加載事件，確定時一併帶出執行
+        # （原版即時觸發，表單確定帶出為推定近似，與其他事件一致）
+        self._pending_event = "%s.Load" % self.design.get("form_name",
+                                                          "Form1")
+        self._pending_events = [self._pending_event]
+        self._text_widgets = {}    # 多行輸入框（確定時同步，未失焦不遺失）
+        self._initializing = True  # 建構期選取不觸發 SelectChange
         self.title(self.design["title"])
-        _bg = "#" + str(self.design.get("bg") or "F0F0F0").lstrip("#")
+        _bg = "#" + _safe_color(self.design.get("bg"))
         try:
             self.configure(bg=_bg)  # 屬性面板背景顏色（舊版忽略）
         except tk.TclError:
@@ -502,6 +581,7 @@ class _SetupForm(tk.Toplevel):
             else:
                 ttk.Button(bar, text=text, width=12, command=func).pack(
                     side="left", padx=6)
+        self._initializing = False
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         center_window(self, parent)
         self.grab_set()
@@ -509,25 +589,62 @@ class _SetupForm(tk.Toplevel):
     def _place(self, body, ctrl, values, radio_groups):
         ctype, name = ctrl["type"], ctrl["name"]
         if str(ctrl.get("visible", "是")) in ("否", "0", "False", "false"):
-            # 隱藏控件不顯示，但值仍回傳供腳本使用
-            if ctype not in ("radio",):
-                var = tk.StringVar(value=str(values.get(
-                    name, ctrl.get("value", ""))))
-                self._vars[name] = var
-            else:
+            # 隱藏控件不顯示，但值仍回傳供腳本使用（依控件型別推導預設：
+            # 多選 checked、下拉 initial、滑塊 pos、選項卡 page_name、
+            # 輸入框 text；舊版一律空字串使腳本判斷失效）
+            _props = dict(default_props(ctype))
+            if isinstance(ctrl.get("props"), dict):
+                _props.update(ctrl["props"])
+            if ctype == "radio":
                 self._radio_vars = getattr(self, "_radio_vars", {})
-                self._radio_vars[name] = tk.StringVar(value="")
+                _rv = radio_groups.setdefault(
+                    str(ctrl.get("value") or "default"),
+                    tk.StringVar(value=""))
+                if str(values.get(name, "")) in ("1", "True", "是") or (
+                        name not in values
+                        and str(_props.get("checked")) == "是"):
+                    _rv.set(name)
+                self._radio_vars[name] = _rv
+            elif ctype == "check":
+                _checked = (str(values[name]) not in
+                            ("", "0", "False", "false", "否", "No")
+                            if name in values
+                            else str(_props.get("checked")) == "是")
+                self._vars[name] = tk.BooleanVar(value=_checked)
+            else:
+                if name in values:
+                    _default = values[name]
+                elif ctype == "combo":
+                    try:
+                        _init = int(_props.get("initial", -1))
+                    except (TypeError, ValueError):
+                        _init = -1
+                    _default = (ctrl["options"][_init]
+                                if 0 <= _init < len(ctrl["options"]) else "")
+                elif ctype in ("slider", "progress"):
+                    _default = _props.get("pos", "0")
+                elif ctype == "tab":
+                    _default = _props.get("page_name") or (
+                        ctrl["options"][0] if ctrl["options"] else "")
+                elif ctype == "input":
+                    _default = ctrl.get("value") or ctrl.get("text", "")
+                elif ctype == "timer":
+                    _default = _props.get("interval", "0")
+                else:
+                    _default = ctrl.get("value", "")
+                self._vars[name] = tk.StringVar(value=str(_default))
             return
         x, y, w, h = ctrl["x"], ctrl["y"], ctrl["w"], ctrl["h"]
         default = values.get(name, ctrl.get("value", ""))
         props = dict(default_props(ctype))
         if isinstance(ctrl.get("props"), dict):
             props.update(ctrl["props"])
-        _fg = "#" + str(props.get("fg") or "000000").lstrip("#")
-        _cbg = "#" + str(props.get("bg") or "F0F0F0").lstrip("#")
+        _fg = "#" + _safe_color(props.get("fg"), "000000")
+        _cbg = "#" + _safe_color(props.get("bg"))
+        _font = _parse_font(props.get("font"))  # 字體屬性（STRING 62316）
         widget = None
         if ctype == "label":
-            widget = tk.Label(body, text=ctrl["text"], font=FONT, fg=_fg,
+            widget = tk.Label(body, text=ctrl["text"], font=_font, fg=_fg,
                               bg=self._form_bg if str(props.get(
                                   "bgstyle", "")).startswith("0") else _cbg,
                               anchor="w")
@@ -538,15 +655,16 @@ class _SetupForm(tk.Toplevel):
                 default = ctrl.get("text", "")   # 文本欄即預設內容（f010）
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
-            _justify = {"1": "right", "2": "center"}.get(
+            _justify = {"1": "center", "2": "right"}.get(  # STRING 62360
                 str(props.get("align", "0"))[:1], "left")
             if str(props.get("multiline")) == "是":
-                widget = tk.Text(body, font=FONT, fg=_fg, bg=_cbg)
+                widget = tk.Text(body, font=_font, fg=_fg, bg=_cbg)
                 widget.insert("1.0", str(default))
+                self._text_widgets[name] = widget
                 widget.bind("<FocusOut>", lambda _e, t=widget, v=var:
                             v.set(t.get("1.0", "end-1c")))
             else:
-                widget = tk.Entry(body, textvariable=var, font=FONT, fg=_fg,
+                widget = tk.Entry(body, textvariable=var, font=_font, fg=_fg,
                                   bg=_cbg, justify=_justify,
                                   show="*" if str(props.get(
                                       "password")) == "是" else "")
@@ -558,8 +676,10 @@ class _SetupForm(tk.Toplevel):
             widget = ttk.Button(body, text=ctrl["text"] or name,
                                 command=lambda n=name: self._button(n))
         elif ctype == "check":
-            var = tk.BooleanVar(value=str(default) not in ("", "0", "False", "false", "否", "No")
-                                or str(props.get("checked")) == "是")
+            # 已傳入值優先於 checked 預設（舊版 or 使傳入 0 仍被勾選）
+            var = tk.BooleanVar(value=(
+                str(default) not in ("", "0", "False", "false", "否", "No")
+                if name in values else str(props.get("checked")) == "是"))
             self._vars[name] = var
             widget = ttk.Checkbutton(
                 body, text=ctrl["text"], variable=var,
@@ -640,12 +760,30 @@ class _SetupForm(tk.Toplevel):
             for opt in ctrl["options"] or ["選項1"]:
                 page = ttk.Frame(widget)
                 widget.add(page, text=opt)
-            if str(default) in (ctrl["options"] or []):
-                widget.select((ctrl["options"] or []).index(str(default)))
-            widget.bind("<<NotebookTabChanged>>",
-                        lambda _e, nb=widget, v=var, n=name: (
-                            v.set(nb.tab(nb.select(), "text")),
-                            self._note_event(n, "SelectChange")))
+            _pages = ctrl["options"] or ["選項1"]
+            if str(default) in _pages:
+                widget.select(_pages.index(str(default)))
+                var.set(str(default))
+            else:
+                # 選項頁號屬性（STRING 62336 Tab 活動頁號）
+                try:
+                    _pi = int(props.get("page_index", 0))
+                except (TypeError, ValueError):
+                    _pi = 0
+                _pi = max(0, min(_pi, len(_pages) - 1))
+                widget.select(_pi)
+                var.set(_pages[_pi])
+            # 建構選取的 TabChanged 為佇列延遲事件，首次忽略，
+            # 否則未操作就帶出 SelectChange 偽事件（Linux 實測）
+            _tab_seen = [False]
+            def _tab_changed(_e, nb=widget, v=var, n=name,
+                             seen=_tab_seen):
+                v.set(nb.tab(nb.select(), "text"))
+                if seen[0]:
+                    self._note_event(n, "SelectChange")
+            widget.bind("<<NotebookTabChanged>>", _tab_changed)
+            widget.after(50, lambda seen=_tab_seen:
+                         seen.__setitem__(0, True))
         elif ctype == "container":
             widget = ttk.Frame(body, relief="groove", borderwidth=1)
         elif ctype == "timer":
@@ -656,19 +794,30 @@ class _SetupForm(tk.Toplevel):
         elif ctype == "slider":
             _min = _to_float(props.get("min"), 0)
             _max = _to_float(props.get("max"), 10)
-            var = tk.DoubleVar(value=_to_float(
-                default if str(default) != "" else props.get("pos"), 0))
+            if _max < _min:
+                _min, _max = _max, _min
+            _pos = _to_float(default if str(default) != ""
+                             else props.get("pos"), _min)
+            var = tk.DoubleVar(value=max(_min, min(_max, _pos)))
             self._vars[name] = var
-            widget = ttk.Scale(body, from_=_min, to=_max, variable=var,
+            # 滑動頻率 TickFrequency（STRING 62357）-> resolution
+            _freq = abs(_to_float(props.get("freq"), 1)) or 1
+            widget = tk.Scale(body, from_=_min, to=_max, variable=var, showvalue=False,
+                               resolution=_freq,
                                orient="vertical" if str(props.get(
                                    "direction")) == "垂直" else "horizontal")
             widget.bind("<ButtonRelease-1>",
                         lambda _e, n=name: self._note_event(n, "Slide"))
         elif ctype == "progress":
+            _lo = _to_float(props.get("min"), 0)
+            _hi = _to_float(props.get("max"), 100)
+            _pos = _to_float(default if str(default) != ""
+                             else props.get("pos"), _lo)
             widget = ttk.Progressbar(
-                body, maximum=_to_float(props.get("max"), 100),
-                value=_to_float(default if str(default) != ""
-                                else props.get("pos"), 0))
+                body, maximum=max(1.0, _hi - _lo),
+                value=max(0.0, min(max(1.0, _hi - _lo), _pos - _lo)))
+            self._vars[name] = tk.StringVar(value=str(
+                int(_pos) if float(_pos).is_integer() else _pos))
         elif ctype == "list":
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
@@ -701,13 +850,9 @@ class _SetupForm(tk.Toplevel):
                     picked = filedialog.askdirectory(
                         parent=self, title="瀏覽框")
                 else:
-                    _ft = []
-                    _parts = str(props.get("filter") or "").split("|")
-                    for _i in range(0, len(_parts) - 1, 2):
-                        _ft.append((_parts[_i], _parts[_i + 1]))
                     picked = filedialog.askopenfilename(
                         parent=self, title="瀏覽框",
-                        filetypes=_ft or [("所有檔", "*.*")])
+                        filetypes=_filter_types(props.get("filter")))
                 if picked:
                     v.set(picked)
             ttk.Button(widget, text="瀏覽...", width=8,
@@ -718,10 +863,17 @@ class _SetupForm(tk.Toplevel):
         if widget is not None:
             widget.place(x=x, y=y, width=w, height=h)
             if str(ctrl.get("enabled", "是")) in ("否", "0", "False", "false"):
-                try:
-                    widget.configure(state="disabled")  # 有效=否（舊版忽略）
-                except tk.TclError:
-                    pass
+                # 有效=否（STRING 62316 Enabled）：容器型控件（瀏覽框
+                # Frame）本身無 state，須遞迴停用子控件，否則瀏覽鈕
+                # 仍可按（Linux 實測異常）
+                _stack = [widget]
+                while _stack:
+                    _w = _stack.pop()
+                    try:
+                        _w.configure(state="disabled")
+                    except tk.TclError:
+                        pass
+                    _stack.extend(_w.winfo_children())
             # 無 var 的控件（標籤/按鈕/組合框/容器/定時器/進度條/圖像）
             # 也回傳預設值，腳本引用控件名不落空
             if name not in self._vars and ctype != "radio":
@@ -732,7 +884,11 @@ class _SetupForm(tk.Toplevel):
         """記錄界面事件（command.xml：Click/Change/SelectChange/Slide/
         DblClick/Hotkey）；表單確定時以 _event 帶出供 prepare_run_code
         執行對應 Event 子程序（原版即時觸發為推定近似）。"""
+        if getattr(self, "_initializing", False):
+            return  # 建構期程式選取不算使用者事件
         self._pending_event = "%s.%s" % (name, event)
+        if self._pending_event not in self._pending_events:
+            self._pending_events.append(self._pending_event)
 
     def _capture_hotkey(self, event, var, name):
         text = format_captured_hotkey(event.keysym, event.state)
@@ -741,28 +897,35 @@ class _SetupForm(tk.Toplevel):
             self._note_event(name, "Hotkey")
         return "break"
     def _collect(self):
+        # 多行輸入未失焦直接按確定：先同步 Text 內容（舊版遺失編輯）
+        for _name, _text in getattr(self, "_text_widgets", {}).items():
+            try:
+                self._vars[_name].set(_text.get("1.0", "end-1c"))
+            except Exception:
+                pass
         result = {}
         for name, var in self._vars.items():
             value = var.get()
-            if isinstance(value, bool):
-                value = 1 if value else 0
-            elif isinstance(value, float) and value.is_integer():
+            # 布林保持 True/False（_q_literal 寫 True，腳本 If x=True
+            # 才成立；舊版轉 1/0 與 VBS True=-1 不等）
+            if isinstance(value, float) and value.is_integer():
                 value = int(value)
             result[name] = value
         for name, var in getattr(self, "_radio_vars", {}).items():
-            result[name] = 1 if var.get() == name else 0
+            result[name] = var.get() == name
         return result
 
     def _ok(self):
         self.result = self._collect()
         if self._pending_event:
             self.result["_event"] = self._pending_event
+        if getattr(self, "_pending_events", None):
+            self.result["_events"] = list(self._pending_events)
         self.destroy()
 
     def _button(self, name):
-        self.result = self._collect()
-        self.result["_event"] = "%s.Click" % name
-        self.destroy()
+        self._note_event(name, "Click")
+        self._ok()
 
     def _cancel(self):
         self.result = None
@@ -808,7 +971,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     # ---------- 版面（Step13 照原版截圖 designer_original_chang.png）
     _OX, _OY = 30, 28          # 畫布內窗體左上偏移（標尺區）
     _EN = {"form": "Form", "label": "Label", "input": "InputBox",
-           "button": "Button", "radio": "OptionBox", "check": "Checkbox",
+           "button": "Button", "radio": "OptionBox", "check": "CheckBox",  # command.xml 界面事件
            "group": "GroupBox", "picture": "PictureBox",
            "combo": "ComboBox", "tab": "TabControl",
            "container": "Container", "timer": "Timer", "slider": "Slider",
@@ -1282,7 +1445,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                     "選項列表以 | 分隔，例：選項1|選項2（目前：%s）"
                     % ("|".join(self.design["controls"][self._selected]
                                 .get("options") or [])
-                       if self._selected is not None else "")))
+                       if self._selected is not None and
+                       self._selected < len(self.design["controls"])
+                       else "")))
         widget.pack(side="left", fill="x", expand=True, ipady=0)
         self._prop_row += 1
 
@@ -1294,7 +1459,11 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     def _setup_toggled(self):
         if not self._setup_var.get():
             self._setup_var.set(True)
-            self._exit_designer()
+            if self.on_exit:
+                self._exit_designer()
+            else:
+                self.status.configure(
+                    text="設置界面：將當前界面設為腳本的設置界面。")
 
     def _toggle_help(self):
         if self._help_body.winfo_ismapped():
@@ -1315,9 +1484,10 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         events = self._EVENTS.get(ctype, [])
         if events:
             name = "Form1" if ctype == "form" else en + "1"
+            _form = self.design.get("form_name", "Form1")
             ev_text = "\n".join(
-                "Event Form1.%s.%s" % (name, e) if ctype != "form"
-                else "Event Form1.%s" % e for e in events)
+                "Event %s.%s.%s" % (_form, name, e) if ctype != "form"
+                else "Event %s.%s" % (_form, e) for e in events)
         else:
             ev_text = "（command.xml 未提供回應事件）"
         _n = [0]
@@ -1422,8 +1592,10 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 and not self.design["controls"][self._selected].get("locked"):
             idxs = [self._selected]
         if not idxs:
-            if self._selected is not None:
-                self.status.configure(text="控件已鎖定，請先解鎖。")
+            # 無選取按對齊鈕須有反應（舊版靜默，實測像死鈕）
+            self.status.configure(
+                text="控件已鎖定，請先解鎖。" if self._selected is not None
+                else "請先選取控件再對齊。")
             return
         if kind in ("eqw", "eqh", "eqboth", "hspace", "vspace") \
                 and len(idxs) < 2:
@@ -1543,9 +1715,11 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
 
     def _choose_color(self, key):
         from tkinter import colorchooser
-        current = self._prop_vars[key].get().strip() or "F0F0F0"
+        if key not in self._prop_vars:
+            return
+        current = _safe_color(self._prop_vars[key].get())
         _rgb, hex_color = colorchooser.askcolor(
-            color="#" + current.lstrip("#"), parent=self,
+            color="#" + current, parent=self,
             title="文字顏色" if key == "fg" else "背景顏色")
         if hex_color:
             self._prop_vars[key].set(hex_color.lstrip("#").upper())
@@ -1564,11 +1738,12 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         menu = tk.Menu(self, tearoff=0, font=FONT_SMALL)
         if not events:
             menu.add_command(label="（此控件無回應事件）", state="disabled")
+        _form = self.design.get("form_name", "Form1")
         for event in events:
-            template = ("Event Form1.%s\n    //回應事件\nEnd Event" % event
-                        if ctype == "form" else
-                        "Event Form1.%s.%s\n    //回應事件\nEnd Event"
-                        % (name, event))
+            template = ("Event %s.%s\n    //回應事件\nEnd Event"
+                        % (_form, event) if ctype == "form" else
+                        "Event %s.%s.%s\n    //回應事件\nEnd Event"
+                        % (_form, name, event))
             menu.add_command(
                 label=template.split("\n")[0],
                 command=lambda t=template: self._pick_event(t))
@@ -1583,7 +1758,18 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                  % template.split("\n")[0])
 
 
+    def _flush_props(self):
+        """屬性欄未失焦直接按保存/預覽/退出：先寫回編輯中欄位。"""
+        if getattr(self, "_flushing", False) or not self._prop_vars:
+            return
+        self._flushing = True
+        try:
+            self._props_changed()
+        finally:
+            self._flushing = False
+
     def _save_design(self):
+        self._flush_props()
         self._changed()
         self.status.configure(text="自定義界面已保存到腳本設置界面。")
 
@@ -1601,6 +1787,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.status.configure(text="已恢復默認界面。")
 
     def _exit_designer(self):
+        self._flush_props()
         self._changed()
         if self.on_exit:
             self.on_exit()
@@ -1630,6 +1817,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.set_design(parse_design(self.qscript))
 
     def preview(self):
+        self._flush_props()
         apply_design(self.qscript, self.get_design())
         if not has_design(self.qscript):
             messagebox.showinfo("界面設計", "尚未放置任何控件。", parent=self)
@@ -1674,8 +1862,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     def _add_control(self, ctype, x, y, w=None, h=None):
         self._push_history()
         label, def_w, def_h, prefix = CONTROL_TYPES[ctype]
-        w = max(8, int(w)) if w else def_w
-        h = max(8, int(h)) if h else def_h
+        w = min(max(8, int(w)) if w else def_w, self.design["width"])
+        h = min(max(8, int(h)) if h else def_h, self.design["height"])
         name = self._unique_name(prefix)
         num = name[len(prefix):]
         # video5：標題/文本隨編號遞增（標籤1/輸入框1/按鈕1…f005-f063）
@@ -1915,6 +2103,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             self.design["controls"][self._selected])
         self.status.configure(text="已複製控件「%s」。"
                               % self._clipboard["name"])
+        self._refresh_toolbar()  # 貼上鈕立即啟用（舊版仍灰階像死鈕）
         return True
 
     def cut_selected(self):
@@ -2011,7 +2200,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                     "order": str(self._selected + 1),
                     "text": c.get("text", ""), "value": str(c.get("value", "")),
                     # 原版選項列表欄顯示「（下拉顯示列表項）」（f032/f055）
-                    "options": "（下拉顯示列表項）"}
+                    "options": "(下拉顯示列表項)"}  # STRING 62272
             vals.update({k: str(v) for k, v in props.items()})
             if "bg" in vals:
                 vals["bg"] = vals["bg"].lstrip("#").upper()
@@ -2041,7 +2230,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 self._prop_vars[key].set(value)
         for key, swatch in getattr(self, "_swatches", {}).items():
             try:
-                swatch.configure(bg="#" + vals.get(key, "F0F0F0"))
+                swatch.configure(bg="#" + _safe_color(vals.get(key)))
             except Exception:
                 pass
         # 右下事件列：無事件控件顯示「這個控件沒有可回應的事件」灰字
@@ -2062,14 +2251,17 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                                if k in self._prop_vars else d)
         if self._selected is None:
             d = self.design
-            name = var("name").strip()
+            name = var("name").strip() if "name" in self._prop_vars else ""
             if name and not any(ch in name for ch in ' \t=<>+-*/\\&(),."'):
                 d["form_name"] = name
-            d["visible"] = var("visible", "是") or "是"
-            d["enabled"] = var("enabled", "是") or "是"
-            bg = var("bg").strip().lstrip("#").upper()
-            d["bg"] = bg if re.fullmatch(r"[0-9A-F]{6}", bg) \
-                else "F0F0F0"
+            # 分組收合時欄位不存在：不可用預設值覆寫（舊版 visible=否
+            # 收合基本區後改其他欄即被重置為是，Linux 實測異常）
+            if "visible" in self._prop_vars:
+                d["visible"] = var("visible") or "是"
+            if "enabled" in self._prop_vars:
+                d["enabled"] = var("enabled") or "是"
+            if "bg" in self._prop_vars:
+                d["bg"] = _safe_color(var("bg"))
             for key, cap in (("w", DEFAULT_DESIGN["width"]),
                              ("h", DEFAULT_DESIGN["height"])):
                 try:
@@ -2090,7 +2282,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 self._props_sig = None
                 self._sync_props()
                 return
-            name = var("name").strip()
+            name = var("name", c["name"]).strip() \
+                if "name" in self._prop_vars else c["name"]
             _keywords = {"if", "then", "else", "elseif", "end", "for",
                          "next", "while", "wend", "do", "loop", "sub",
                          "function", "event", "call", "dim", "goto", "rem",
@@ -2110,15 +2303,17 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                         text="控件命名不合法或者存在重名，請重新命名。")
                 else:
                     c["name"] = name
-            c["visible"] = var("visible", "是") or "是"
-            c["enabled"] = var("enabled", "是") or "是"
+            if "visible" in self._prop_vars:
+                c["visible"] = var("visible") or "是"
+            if "enabled" in self._prop_vars:
+                c["enabled"] = var("enabled") or "是"
             if "text" in self._prop_vars:
                 c["text"] = var("text")
             if "value" in self._prop_vars:
                 c["value"] = var("value")
             if "options" in self._prop_vars:
                 raw = var("options").strip()
-                if raw and not raw.startswith("（"):
+                if raw and not raw.startswith("(") and not raw.startswith("（"):
                     c["options"] = [o.strip() for o in raw.split("|")
                                     if o.strip()]
             # 其他區 props 全欄寫回（顏色正規化）
@@ -2260,8 +2455,10 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
 
         def add_page():
             if len(pages) >= 100:  # STRING 62340 範圍 1~100
-                self.status.configure(
-                    text="Tabs\n設置選項頁數量，範圍：1~100個。")
+                # 訊息顯示在對話框內（面板狀態列被模態窗遮住看不到）
+                messagebox.showwarning(
+                    "索引標籤控制項設置頁面",
+                    "Tabs\n設置選項頁數量，範圍：1~100個。", parent=win)
                 return
             pages.append("選項頁%d" % (len(pages) + 1))
             refresh(len(pages) - 1)
@@ -2269,6 +2466,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         def delete_page():
             i = current()
             if i is None or len(pages) <= 1:
+                messagebox.showwarning(
+                    "索引標籤控制項設置頁面",
+                    "設置選項頁數量，範圍：1~100個。", parent=win)
                 return
             inside = [o for o in self.design["controls"]
                       if o is not ctrl
@@ -2340,8 +2540,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         props = dict(default_props(ctype))
         if isinstance(c.get("props"), dict):
             props.update(c["props"])
-        fg = "#" + str(props.get("fg") or "000000").lstrip("#")
-        cbg = "#" + str(props.get("bg") or "F0F0F0").lstrip("#")
+        fg = "#" + _safe_color(props.get("fg"), "000000")
+        cbg = "#" + _safe_color(props.get("bg"))
         font = FONT_SMALL
         text = c.get("text") or ""
         if ctype == "label":
@@ -2354,7 +2554,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                                 outline="#a0a0a0")
             shown = "*" * len(text) if str(props.get("password")) == "是" \
                 else text
-            anchor_x = {"1": (x + w - 4, "ne"), "2": (x + w // 2, "n")}.get(
+            anchor_x = {"1": (x + w // 2, "n"), "2": (x + w - 4, "ne")}.get(  # STRING 62360
                 str(props.get("align", "0"))[:1], (x + 4, "nw"))
             cv.create_text(anchor_x[0], y + 3, text=shown,
                            anchor=anchor_x[1], font=font, fill=fg,
@@ -2518,7 +2718,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         cv.delete("all")
         W, H = self.design["width"], self.design["height"]
         ox, oy = self._OX, self._OY
-        bg = "#" + str(self.design.get("bg", "F0F0F0")).lstrip("#")
+        bg = "#" + _safe_color(self.design.get("bg"))
         # 上標尺：←── 605 像素 ──→
         cv.create_line(ox, 14, ox + W, 14, fill="#333333",
                        arrow="both", arrowshape=(8, 10, 4))
@@ -2625,16 +2825,24 @@ def show_new_script_dialog(parent, default_name="我的腳本1"):
                 "命名不能包含下列任何字元之一：\r\n\\ / : * ? \" < > |",
                 parent=win)
             return
+        if not begin_var.get().strip() or not stop_var.get().strip():
+            # STRING 62032「#1028：沒有指定中止熱鍵！」
+            messagebox.showwarning("新建", "#1028：沒有指定中止熱鍵！",
+                                   parent=win)
+            return
         try:
-            number = int(number_var.get())
-        except ValueError:
+            number = int(float(number_var.get()))
+        except (ValueError, OverflowError):
             number = 0
         if repeat_var.get() == 2:
             # DIALOG 136 小時/分鐘/秒換算總秒數（repeat_number 相容）
             try:
-                number = (int(hour_var.get() or 0) * 3600
-                          + int(minute_var.get() or 0) * 60
-                          + int(second_var.get() or 0))
+                _h, _m, _sec = (int(hour_var.get() or 0),
+                                int(minute_var.get() or 0),
+                                int(second_var.get() or 0))
+                if min(_h, _m, _sec) < 0:
+                    raise ValueError
+                number = _h * 3600 + _m * 60 + _sec
             except ValueError:
                 number = 0
         if repeat_var.get() in (0, 2) and number <= 0:

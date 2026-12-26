@@ -66,12 +66,15 @@ def _str(v):
     return str(v)
 
 
-def _sim(v, default=0.9):
+def _sim(v, default=0.9, lo=0.0):
     """相似度參數（plugin/*.ini「相似度」）：範例值 0.9/1（顏色Color插件.Q、
     全面測試.Q CountColor(...,1)）；省略時預設值無 ini 證據，模糊找色類
-    採 0.9（推定，比照基本命令 FindColorEx/FindPic 模板），並夾 0~1，
-    避免傳入 90（百分比）被當成容差 0 的精確比對。"""
-    return max(0.0, min(1.0, _num(v, default)))
+    採 0.9（推定，比照基本命令 FindColorEx/FindPic 模板），並夾 lo~1，
+    避免傳入 90（百分比）被當成容差 0 的精確比對。
+    清單14C：找色類 lo=0.3、找圖類 lo=0.5，比照 STRING 61933
+    FindColorEx「0.3到1之間」/FindPic「0.5到1之間」（插件 ini 未載
+    值域，套用為推定）；原相似度 0 容差 255 使任何像素/圖片必中。"""
+    return max(lo, min(1.0, _num(v, default)))
 
 
 def _region(v, start=0):
@@ -85,6 +88,19 @@ def _region(v, start=0):
     if y2 < y1:
         y1, y2 = y2, y1
     return x1, y1, x2, y2
+
+
+def _direction(v, allowed, plugin, method):
+    """清單14C：查找方式/方向值域驗證。ColorEx.ini/Bkgnd.ini 僅列
+    查找方式參數未載數值，0 左上往右下/1 右下往左上/2 中心向外
+    為既有推定對映；原傳入 9 等默默當方式 0，腳本寫錯無從察覺，
+    改明確報錯（錯誤形式推定）。"""
+    direction = _int(v) if v is not None else 0
+    if direction not in allowed:
+        raise PluginError("%s.%s 查找方式應為 %s，收到 %s"
+                          % (plugin, method,
+                             "/".join(str(a) for a in allowed), direction))
+    return direction
 
 
 def _trace(engine, text):
@@ -700,7 +716,7 @@ def _color_plugin(engine, method, refs):
         return backend.get_pixel_color(_int(v[0]), _int(v[1]))
     if m == "countcolor":  # CountColor(x1,y1,x2,y2,顏色,相似度)
         x1, y1, x2, y2 = _region(v)
-        sim = _sim(v[5]) if len(v) > 5 else 0.9
+        sim = _sim(v[5], lo=0.3) if len(v) > 5 else 0.9
         w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         target = _parse_bgr(v[4])
         count = 0
@@ -712,8 +728,9 @@ def _color_plugin(engine, method, refs):
         x1, y1, x2, y2 = _region(v)
         sim, direction = 1.0, 0
         if m == "findcolorex":
-            direction = _int(v[5]) if len(v) > 5 else 0
-            sim = _sim(v[6]) if len(v) > 6 else 0.9
+            direction = _direction(v[5] if len(v) > 5 else None,
+                                   (0, 1, 2), "Color", method)
+            sim = _sim(v[6], lo=0.3) if len(v) > 6 else 0.9
         if m == "findcentercolor":
             direction = 2
         w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
@@ -727,13 +744,18 @@ def _color_plugin(engine, method, refs):
         # FindMutiColorEx 同參數帶查找方式（證據：Color.ini 區域多點找色
         # 查找方向版、Color.dll 字串 FindMutiColorEx）
         x1, y1, x2, y2 = _region(v)
-        sim = _sim(v[6]) if len(v) > 6 else 0.9
-        direction = _int(v[7]) if len(v) > 7 else 0
+        sim = _sim(v[6], lo=0.3) if len(v) > 6 else 0.9
+        direction = _direction(v[7] if len(v) > 7 else None,
+                               (0, 1), "Color", method)
         offsets = []
         for part in _str(v[5]).split(","):
             bits = part.strip().split("|")
             if len(bits) == 3:
                 offsets.append((_int(bits[0]), _int(bits[1]), _parse_bgr(bits[2])))
+        if not offsets:
+            # 清單14C：Color.ini 偏移點顏色組為必填特徵串；原空串/
+            # 無效格式退化成單點找色假找到起點色，回未找到（推定）
+            return "-1|-1"
         w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         first = _parse_bgr(v[4])
         points = [(x, y) for y in range(h) for x in range(w)]
@@ -760,13 +782,18 @@ def _color_plugin(engine, method, refs):
         # FindShape(x1,y1,x2,y2,"dx|dy|1或0,...",相似度[,查找方式])：
         # 1=與起點同色、0=不同色；查找方式 1=右下往左上（ColorEx.ini）
         x1, y1, x2, y2 = _region(v)
-        sim = _sim(v[5]) if len(v) > 5 else 0.9
-        direction = _int(v[6]) if len(v) > 6 else 0
+        sim = _sim(v[5], lo=0.3) if len(v) > 5 else 0.9
+        direction = _direction(v[6] if len(v) > 6 else None,
+                               (0, 1), "Color", method)
         offsets = []
         for part in _str(v[4]).split(","):
             bits = part.strip().split("|")
             if len(bits) == 3:
                 offsets.append((_int(bits[0]), _int(bits[1]), _int(bits[2])))
+        if not offsets:
+            # 清單14C：Color.ini 偏移形狀組為必填特徵串；原空串
+            # 無條件符合回區域左上角假找到，回未找到（推定）
+            return "-1|-1"
         w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         points = [(x, y) for y in range(h) for x in range(w)]
         if direction == 1:
@@ -792,8 +819,9 @@ def _color_plugin(engine, method, refs):
         # ColorEx.FindPic(x1,y1,x2,y2,圖片,相似度,查找方式)：回傳 "x|y"
         # （查找方式見 ColorEx.ini：0 左上往右下、1 右下往左上，推定）
         x1, y1, x2, y2 = _region(v)
-        sim = _sim(v[5]) if len(v) > 5 else 0.9
-        direction = _int(v[6]) if len(v) > 6 else 0
+        sim = _sim(v[5], lo=0.5) if len(v) > 5 else 0.9
+        direction = _direction(v[6] if len(v) > 6 else None,
+                               (0, 1), "Color", method)
         pic = _load_pic(engine, v[4])
         w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         fx, fy = _find_pic_in(data, w, h, 0, 0, w - 1, h - 1, pic, sim,
@@ -924,6 +952,11 @@ def _file_plugin(engine, method, refs):
             f.write(data)
             f.flush()
             return 1
+        if not _str(v[0]).strip():
+            # 清單14C：File.ini WriteFileEx(目標文件路徑,寫入內容)；
+            # 空路徑原洩漏 Python Errno 2 英文訊息，改繁中報錯
+            raise PluginError("File.WriteFileEx（寫文本內容）需要"
+                              "目標文件路徑（File.ini）")
         _write_text_file(_resolve(engine, v[0]), text, append=True)
         return 1
     if m in ("isfileexit", "isfileexist", "existfile"):
@@ -950,6 +983,17 @@ def _file_plugin(engine, method, refs):
         return 1
     if m in ("movefile", "renamefile"):
         src, dst = _resolve(engine, v[0]), _resolve(engine, v[1])
+        if not os.path.exists(src):
+            # 清單14C：File.ini MoveFile 移動文件/ReNameFile 重命名
+            # 文件；來源不存在原洩漏 Python Errno 與暫存絕對路徑，
+            # 比照 CopyFile 改繁中報錯（錯誤形式推定）
+            raise PluginError("File.%s（%s）找不到源文件：「%s」"
+                              "（File.ini）"
+                              % (method,
+                                 "移動文件" if m == "movefile"
+                                 else "重命名文件", _str(v[0])))
+        if os.path.isdir(dst) or _str(v[1]).endswith(("\\", "/")):
+            dst = os.path.join(dst, os.path.basename(src))
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
         shutil.move(src, dst)
         return 1
@@ -1145,6 +1189,13 @@ def _sys_plugin(engine, method, refs):
     if m == "getclb":
         return backend.clipboard_get()
     if m == "setclb":
+        if isinstance(refs[0], _DummyRef):
+            # 清單14C：Sys.ini SetCLB 設置剪切板內容需文字參數；
+            # 原缺參數默默清空剪切板（破壞性），與顯式 SetCLB("")
+            # 清空區分，缺參數明確報錯（推定；插件缺參數寬容原則
+            # 見清單2，此為破壞性例外）
+            raise PluginError("Sys.SetCLB（設置剪切板內容）需要"
+                              "文字參數（Sys.ini）")
         return backend.clipboard_set(_str(v[0]))
     if m in ("getdir", "getpath"):
         # Step16C：Sys.ini「得到路徑」英文名 GetDir（範例證據）；
@@ -1258,6 +1309,13 @@ def _window_plugin(engine, method, refs):
     v = _vals(refs)
     m = method.lower()
     # 值域驗證先於 backend（Window.ini 寬/高、GetTextEx 類型0/1）
+    # 清單14C：句柄 0（窗口未找到）時 Size/SetClientSize 回 0
+    # 不驗寬高——Linux mock 實跑窗口Window插件.Q，Find 未找到
+    # 句柄 0、GetWindowRect 回 0|0|0|0，腳本算出寬高 0 後
+    # Size(0,0,0) 原報錯整支停掉；比照清單8 Window 句柄 0 回 0
+    # 慣例（原版行為推定）。真句柄寬高非正仍報錯。
+    if m in ("size", "setclientsize") and _int(v[0]) == 0:
+        return 0
     if m in ("size", "setclientsize") and (_int(v[1]) <= 0 or _int(v[2]) <= 0):
         raise PluginError("Window.%s（%s）寬、高應為正數，收到 (%s,%s)"
                           "（Window.ini）"
@@ -1388,6 +1446,11 @@ def _bkgnd_plugin(engine, method, refs):
     b = _backend(engine)
     m = method.lower()
     hwnd = _int(v[0]) if v else 0
+    if hwnd == 0 and m == "getpixelcolor":
+        # 清單14C：Bkgnd.ini GetPixelColor 回 [16進制顏色值]；
+        # 句柄 0 原回數值 0 與回傳型別不符，改回 "000000"
+        # （比照找色類句柄 0 回 "-1|-1" 字串慣例，推定）
+        return "000000"
     if hwnd == 0 and m not in ("findcolor", "findcolorex",
                                "findcentercolor", "findpic", "findpicex"):
         # Step16C：Bkgnd.ini 皆以窗口句柄為首參；句柄 0 原 Mock 假裝
@@ -1436,8 +1499,9 @@ def _bkgnd_plugin(engine, method, refs):
         x1, y1, x2, y2 = _region(v, 1)
         sim, direction = 1.0, 0
         if m == "findcolorex":
-            direction = _int(v[6]) if len(v) > 6 else 0
-            sim = _sim(v[7]) if len(v) > 7 else 0.9
+            direction = _direction(v[6] if len(v) > 6 else None,
+                                   (0, 1, 2), "Bkgnd", method)
+            sim = _sim(v[7], lo=0.3) if len(v) > 7 else 0.9
         if m == "findcentercolor":
             direction = 2
         w, h, data = b.bkgnd_capture(hwnd)
@@ -1453,11 +1517,11 @@ def _bkgnd_plugin(engine, method, refs):
         # 找不到寫 -1,-1。原版 Bkgnd.ini 未列找圖，此為 Step2 補齊功能，
         # 參數順序比照 Bkgnd.FindColorEx 與基本命令 FindPic。
         x1, y1, x2, y2 = _region(v, 1)
-        sim = _sim(v[6]) if len(v) > 6 else 0.9
+        sim = _sim(v[6], lo=0.5) if len(v) > 6 else 0.9
         direction = 0
         xy_index = 7
         if m == "findpicex" and len(v) > 7:
-            direction = _int(v[7])
+            direction = _direction(v[7], (0, 1), "Bkgnd", method)
             xy_index = 8
         pic = _load_pic(engine, v[5])
         w, h, data = b.bkgnd_capture(hwnd)
@@ -1959,7 +2023,7 @@ def _pic_plugin(engine, method, refs):
         # Pic.ini 僅列 PrintScreen；FindPic 為別名擴充（推定簽名同
         # ColorEx.FindPic 前 6 參數），不列入 PLUGIN_UI
         x1, y1, x2, y2 = _region(v)
-        sim = _sim(v[5]) if len(v) > 5 else 0.9
+        sim = _sim(v[5], lo=0.5) if len(v) > 5 else 0.9
         pic = _load_pic(engine, v[4])
         b = _backend(engine)
         w, h, data = b.capture_region(x1, y1, x2, y2)
@@ -2997,8 +3061,9 @@ def _colorex_plugin(engine, method, refs):
     if m == "findcolor":
         backend = _backend(engine)
         x1, y1, x2, y2 = _region(v)
-        sim = _sim(v[5]) if len(v) > 5 else 0.9
-        direction = _int(v[6]) if len(v) > 6 else 0
+        sim = _sim(v[5], lo=0.3) if len(v) > 5 else 0.9
+        direction = _direction(v[6] if len(v) > 6 else None,
+                               (0, 1, 2), "ColorEx", method)
         engine._colorex_use_snapshot = True
         try:
             w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)

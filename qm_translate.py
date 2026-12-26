@@ -1180,6 +1180,16 @@ def parse_editable(line):
     if len(_split_statements(s)) > 1:
         return None
     extra = {"note": note}
+    # 清單14D：Call 子程序(參數) 參數表單（左欄插入形式）；
+    # 須在通用剝 Call 前辨識，否則只剩 子程序() 無法辨識
+    cm0 = re.match(r"call\s+([^\s(]+)\s*\((.*)\)\s*$", s, re.I)
+    if cm0 and cm0.group(1).lower() not in (
+            "findcolor", "findcolorex", "findcentercolor", "findpic",
+            "findpicex", "messagebox", "msgbox", "delay"):
+        return _spec("callsub", "調用副程式",
+                     [("name", "副程式名稱", cm0.group(1)),
+                      ("args", "參數（可空白）", cm0.group(2).strip())],
+                     extra)
     # Call MessageBox("x") 等：剝 Call 辨識，回寫時保留（extra["call"]）
     cm = re.match(r"call\s+(.+)$", s, re.I)
     if cm:
@@ -1193,7 +1203,9 @@ def parse_editable(line):
                   r"rightdoubleclick[hs]?|middledoubleclick[hs]?|"
                   r"leftdown[hs]?|leftup[hs]?|rightdown[hs]?|rightup[hs]?|"
                   r"middledown[hs]?|middleup[hs]?|mousewheel|messagebox|"
-                  r"msgbox|traceprint|saystring)\s*\((.*)\)\s*$",
+                  r"msgbox|traceprint|saystring|getcursorpos|setsimmode|"
+                  r"runapp|findcolorex|findcentercolor|findcolor|"
+                  r"findpicex|findpic)\s*\((.*)\)\s*$",
                   s, re.I | re.S)
     if pm:
         extra["paren"] = True
@@ -1288,6 +1300,113 @@ def parse_editable(line):
     if mm:
         return _spec("say", "輸入文字",
                      [("text", "內容（運算式）", mm.group(1).strip())], extra)
+    # ---- 清單14D：左欄插入鈕產生的語句原多數無參數表單，
+    # 普通檢視雙擊只能跳原始檔案；依 STRING 61933 簽名補齊
+    mm = m(r"getcursorpos\s+(.+)$")
+    if mm:
+        args = _split_args(mm.group(1))
+        if len(args) >= 2:
+            return _spec("getcursorpos", "得到滑鼠位置",
+                         [("xvar", "X 坐標變數", args[0]),
+                          ("yvar", "Y 坐標變數", args[1])], extra)
+    mm = m(r"([^=\s]+)\s*=\s*getcursorshape\s*\(\s*([^)]*)\)$")
+    if mm:
+        return _spec("getcursorshape", "得到滑鼠形狀",
+                     [("var", "保存變數", mm.group(1)),
+                      ("mode", "方式（預設 0）",
+                       mm.group(2).strip() or "0")], extra)
+    mm = m(r"([^=\s]+)\s*=\s*getpixelcolor\s*\(\s*([^,]+),\s*([^)]+)\)$")
+    if mm:
+        return _spec("getpixelcolor", "得到指定點顏色",
+                     [("var", "返回值變數", mm.group(1)),
+                      ("x", "X 坐標", mm.group(2).strip()),
+                      ("y", "Y 坐標", mm.group(3).strip())], extra)
+    mm = m(r"setsimmode\s+(.+)$")
+    if mm:
+        return _spec("setsimmode", "設置模擬方式",
+                     [("mode", "方式（0普通/1硬體/2超級）",
+                       mm.group(1).strip())], extra)
+    mm = m(r"runapp\s+(.+)$")
+    if mm:
+        return _spec("runapp", "運行程式",
+                     [("path", "程式路徑（運算式）",
+                       mm.group(1).strip())], extra)
+    mm = m(r"(goto|rem)\s+(\S+)$")
+    if mm:
+        cmd = "Goto" if mm.group(1).lower() == "goto" else "Rem"
+        return _spec("label", "跳轉到標記" if cmd == "Goto" else "標記",
+                     [("name", "標記名稱", mm.group(2))],
+                     dict(extra, cmd=cmd))
+    mm = m(r"ifcolor\s+(.+?)\s+then$")
+    if mm:
+        args = _split_args(mm.group(1))
+        if len(args) >= 4:
+            return _spec("ifcolor", "如果點顏色",
+                         [("x", "X 坐標", args[0]),
+                          ("y", "Y 坐標", args[1]),
+                          ("color", "顏色（BGR）", _unquote(args[2])),
+                          ("mode", "判斷方式（0等於/1不等於）", args[3])],
+                         dict(extra, quoted=args[2].startswith('"')))
+    mm = m(r"(findcolorex|findcentercolor|findcolor)\s+(.+)$")
+    if mm:
+        cmd = {"findcolor": "FindColor", "findcolorex": "FindColorEx",
+               "findcentercolor": "FindCenterColor"}[mm.group(1).lower()]
+        args = _split_args(mm.group(2))
+        need = 9 if cmd == "FindColorEx" else 7
+        if len(args) >= need:
+            fields = [("left", "區域左邊", args[0]),
+                      ("top", "區域上邊", args[1]),
+                      ("right", "區域右邊", args[2]),
+                      ("bottom", "區域下邊", args[3]),
+                      ("color", "顏色（BGR）", _unquote(args[4]))]
+            if cmd == "FindColorEx":
+                fields += [("mode", "查找方式（0/1/2）", args[5]),
+                           ("sim", "相似度（0.3-1）", args[6]),
+                           ("outx", "輸出 X 變數", args[7]),
+                           ("outy", "輸出 Y 變數", args[8])]
+            else:
+                fields += [("outx", "輸出 X 變數", args[5]),
+                           ("outy", "輸出 Y 變數", args[6])]
+            return _spec("findcolor", "找色（%s）" % cmd, fields,
+                         dict(extra, cmd=cmd,
+                              quoted=args[4].startswith('"')))
+    mm = m(r"(findpicex|findpic)\s+(.+)$")
+    if mm:
+        cmd = "FindPicEx" if mm.group(1).lower() == "findpicex" \
+            else "FindPic"
+        args = _split_args(mm.group(2))
+        need = 9 if cmd == "FindPicEx" else 8
+        if len(args) >= need:
+            fields = [("left", "區域左邊", args[0]),
+                      ("top", "區域上邊", args[1]),
+                      ("right", "區域右邊", args[2]),
+                      ("bottom", "區域下邊", args[3]),
+                      ("file", "圖片路徑", _unquote(args[4])),
+                      ("sim", "相似度（0.5-1）", args[5])]
+            if cmd == "FindPicEx":
+                fields += [("transparent", "透明色（可空白）",
+                            _unquote(args[6])),
+                           ("outx", "輸出 X 變數", args[7]),
+                           ("outy", "輸出 Y 變數", args[8])]
+            else:
+                fields += [("outx", "輸出 X 變數", args[6]),
+                           ("outy", "輸出 Y 變數", args[7])]
+            return _spec("findpic", "找圖（%s）" % cmd, fields,
+                         dict(extra, cmd=cmd))
+    mm = m(r"uservar\s+([^=\s]+)\s*=\s*(\S+)\s+\"([^\"]*)\"$")
+    if mm and "droplist" not in s.lower():
+        return _spec("uservar", "使用者定義變數",
+                     [("var", "變數名稱", mm.group(1)),
+                      ("default", "預設值", mm.group(2)),
+                      ("desc", "說明", mm.group(3))], extra)
+    mm = m(r"(?:([^=\s]+)\s*=\s*)?(waitkey|waitclick)\s*(\(\s*\))?$")
+    if mm:
+        cmd = "WaitKey" if mm.group(2).lower() == "waitkey" else "WaitClick"
+        return _spec("waitkey", "等待按鍵" if cmd == "WaitKey"
+                     else "等待滑鼠鍵",
+                     [("var", "保存代碼變數（可空白）",
+                       mm.group(1) or "")],
+                     dict(extra, cmd=cmd))
     return None
 
 
@@ -1340,6 +1459,56 @@ def build_editable(spec, values):
         code = "TracePrint %s" % v("text", '"訊息"')
     elif kind == "say":
         code = "SayString %s" % v("text", '"文字"')
+    # ---- 清單14D 新增表單回寫
+    elif kind == "callsub":
+        code = "Call %s(%s)" % (v("name", "子程序"), v("args"))
+    elif kind == "getcursorpos":
+        code = "GetCursorPos %s,%s" % (v("xvar", "x"), v("yvar", "y"))
+    elif kind == "getcursorshape":
+        code = "%s = GetCursorShape(%s)" % (v("var", "var"),
+                                            v("mode", "0"))
+    elif kind == "getpixelcolor":
+        code = "%s = GetPixelColor(%s, %s)" % (v("var", "GetColor"),
+                                               v("x", "0"), v("y", "0"))
+    elif kind == "setsimmode":
+        code = "SetSimMode %s" % v("mode", "0")
+    elif kind == "runapp":
+        code = "RunApp %s" % v("path", '"notepad.exe"')
+    elif kind == "label":
+        code = "%s %s" % (extra.get("cmd", "Goto"), v("name", "標記1"))
+    elif kind == "ifcolor":
+        color = v("color", "0000FF")
+        if extra.get("quoted", True):
+            color = '"%s"' % color.strip('"')
+        code = "IfColor %s,%s,%s,%s Then" % (
+            v("x", "0"), v("y", "0"), color, v("mode", "0"))
+    elif kind == "findcolor":
+        color = v("color", "0000FF")
+        if extra.get("quoted", True):
+            color = '"%s"' % color.strip('"')
+        parts = [v("left", "0"), v("top", "0"), v("right", "1024"),
+                 v("bottom", "768"), color]
+        if extra.get("cmd") == "FindColorEx":
+            parts += [v("mode", "0"), v("sim", "0.9")]
+        parts += [v("outx", "intX"), v("outy", "intY")]
+        code = "%s %s" % (extra.get("cmd", "FindColor"),
+                          ",".join(parts))
+    elif kind == "findpic":
+        parts = [v("left", "0"), v("top", "0"), v("right", "1024"),
+                 v("bottom", "768"),
+                 '"%s"' % v("file", "圖片.bmp").strip('"'),
+                 v("sim", "0.9")]
+        if extra.get("cmd") == "FindPicEx":
+            parts.append('"%s"' % v("transparent").strip('"'))
+        parts += [v("outx", "intX"), v("outy", "intY")]
+        code = "%s %s" % (extra.get("cmd", "FindPic"), ",".join(parts))
+    elif kind == "uservar":
+        code = 'UserVar %s=%s "%s"' % (
+            v("var", "Var1"), v("default", "0"),
+            v("desc").replace('"', '""'))
+    elif kind == "waitkey":
+        cmd = extra.get("cmd", "WaitKey")
+        code = ("%s = %s()" % (v("var"), cmd)) if v("var") else cmd
     else:
         raise ValueError("不支援的編輯種類：%s" % kind)
     if extra.get("paren") and " " in code:

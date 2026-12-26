@@ -235,8 +235,8 @@ def load_elf_config(script_path=None, base_dir=None):
         except (TypeError, ValueError, OverflowError):
             return fallback
 
-    config["name"] = _get("name")
-    config["elf_title"] = _get("elf_title") or config["name"]
+    config["name"] = _get("name").strip()
+    config["elf_title"] = _get("elf_title").strip() or config["name"]
     config["description"] = _get("description")
     config["include_ui"] = _int("include_ui", 1)
     config["auto_run_seconds"] = max(0, _int("auto_run_seconds", 0))
@@ -248,19 +248,21 @@ def load_elf_config(script_path=None, base_dir=None):
     config["stop_hotkey"], config["stop_hotkey_mod"] = normalize_hotkey(
         _int("stop_hotkey", 0), _int("stop_hotkey_mod", 0))
     config["history_version"] = _get("history_version", "1") or "1"
-    config["history_versions"] = [
-        v for v in _get("history_versions", "").split(",") if v] or \
-        [config["history_version"]]
+    config["history_versions"] = list(dict.fromkeys(
+        v.strip() for v in _get("history_versions", "").split(",")
+        if v.strip())) or [config["history_version"]]
     config["icon_file"] = _get("icon_file")
     config["tray_icon_file"] = _get("tray_icon_file")
     config["elf_type"] = _get("elf_type")
     config["build_mode"] = _get("build_mode", "zip") or "zip"
     try:
-        config["extra"] = json.loads(_get("extra_json", "{}") or "{}")
+        _extra = json.loads(_get("extra_json", "{}") or "{}")
+        config["extra"] = _extra if isinstance(_extra, dict) else {}
     except Exception:
         config["extra"] = {}
     scripts = []
-    for i in range(max(0, _int("scripts_count", 0))):
+    # STRING 62326 小精靈腳本不超過100個；上限防損壞 ini 巨量迴圈
+    for i in range(min(100, max(0, _int("scripts_count", 0)))):
         rel = _get("script%d_path" % i)
         if not rel:
             continue
@@ -324,9 +326,12 @@ def auto_run_plan(config):
 
 def countdown_next(remaining):
     """倒數一秒（純邏輯）：回傳 (新剩餘, 是否到時該執行)。"""
+    if isinstance(remaining, bool):
+        remaining = -1
+        return 0, True
     try:
-        remaining = int(remaining) - 1
-    except (TypeError, ValueError):
+        remaining = int(float(remaining)) - 1
+    except (TypeError, ValueError, OverflowError):
         remaining = -1
     return max(remaining, 0), remaining <= 0
 
@@ -354,9 +359,11 @@ def hotkey_action(hotkey_id):
     清單9：字串數字 id 可辨識，bool 不冒充 id=1。"""
     if isinstance(hotkey_id, bool):
         return None
+    if isinstance(hotkey_id, float) and not hotkey_id.is_integer():
+        return None
     try:
         hotkey_id = int(hotkey_id)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return {1: "run", 2: "pause", 3: "stop"}.get(hotkey_id)
 
@@ -368,7 +375,11 @@ def dedupe_hotkey_specs(specs):
     回傳 (保留清單, 捨棄 id 清單)。"""
     best = {}
     dropped = []
-    for hid, vk, mod in specs:
+    for spec in specs or []:
+        try:
+            hid, vk, mod = spec
+        except (TypeError, ValueError):
+            continue
         vk, mod = normalize_hotkey(vk, mod)
         if not vk:
             dropped.append(hid)
@@ -389,6 +400,9 @@ def move_script_entry(entries, index, delta):
     """腳本清單上移/下移（純邏輯，DIALOG 352）：回傳 (新清單, 新序號)，
     越界不動。delta=0 移除、delta=9 移除所有（製作對話框慣例）。"""
     entries = list(entries or [])
+    if isinstance(index, bool) or delta not in (-1, 0, 1, 9):
+        return entries, (min(max(int(index), 0), len(entries) - 1)
+                         if entries and isinstance(index, int) else 0)
     if delta == 9:
         return [], 0
     if not (0 <= index < len(entries)):
@@ -573,13 +587,16 @@ class RunnerWindow:
         if not os.path.isfile(self.script_path):
             self._append_output("找不到腳本檔案：%s" % self.script_path)
             self.status.configure(text="找不到腳本檔案。")
+            self.run_btn.configure(state="disabled")
             return
         try:
             self.qscript = load_q(self.script_path)
         except Exception as exc:
             self._append_output("載入腳本失敗：%s" % exc)
             self.status.configure(text="載入腳本失敗。")
+            self.run_btn.configure(state="disabled")
             return
+        self.run_btn.configure(state="normal")
         desc = self.elf_config.get("elf_title") or \
             self.elf_config.get("name") or \
             getattr(self.qscript, "description", "") or \
@@ -721,8 +738,8 @@ class RunnerWindow:
         self._paused = False
         self._stop_flag.clear()
         self._load(schedule_auto=False)
-        self.run_btn.configure(state="normal")
-        self.pause_btn.configure(state="disabled")
+        self.pause_btn.configure(state="disabled", text="暫停",
+                                 image=self._icon("pause"))
         self.stop_btn.configure(state="disabled")
 
 
@@ -794,10 +811,17 @@ class RunnerWindow:
 
     # ------------------------------------------------------------ 運行控制
     def _append_output(self, text):
-        self.output.configure(state="normal")
-        self.output.insert("end", str(text) + "\n")
-        self.output.see("end")
-        self.output.configure(state="disabled")
+        # 日誌上限（推定 2000 行）防長跑記憶體膨脹；視窗已毀靜默
+        try:
+            self.output.configure(state="normal")
+            self.output.insert("end", str(text) + "\n")
+            lines = int(self.output.index("end-1c").split(".")[0])
+            if lines > 2000:
+                self.output.delete("1.0", "%d.0" % (lines - 2000))
+            self.output.see("end")
+            self.output.configure(state="disabled")
+        except Exception:
+            pass
 
     def run(self):
         if self._closed:   # 整個關閉後不可再啟動（自動運行/熱鍵競態）
@@ -881,10 +905,15 @@ class RunnerWindow:
         self._thread.start()
 
     def _run_finished(self):
+        if self._closed:
+            return
+        self._paused = False
         self.run_btn.configure(state="normal")
-        self.pause_btn.configure(state="disabled")
+        self.pause_btn.configure(state="disabled", text="暫停",
+                                 image=self._icon("pause"))
         self.stop_btn.configure(state="disabled")
-        self.status.configure(text="就緒")
+        # STRING 61909「腳本已經停止執行」
+        self.status.configure(text="腳本已經停止執行")
 
     def toggle_pause(self):
         if self.engine is None or not (self._thread and self._thread.is_alive()):
@@ -904,16 +933,25 @@ class RunnerWindow:
             self._append_output("暫停/繼續失敗：%s" % exc)
 
     def stop(self):
+        had_auto = self._auto_run_after_id is not None
+        running = bool(self._thread and self._thread.is_alive())
         self._cancel_auto()
         self._stop_flag.set()
-        if self.engine is not None:
+        if self.engine is not None and running:
             try:
                 if self._paused:
                     self.engine.resume()
                 self.engine.stop()
             except Exception:
                 pass
-        self._append_output("已送出停止指令。")
+        if running:
+            self._append_output("已送出停止指令。")
+            self.status.configure(text="正在停止…")
+        elif had_auto:
+            self.status.configure(text="已取消自動執行。")
+        elif not self._closed:
+            # 閒置按中止/中止熱鍵：給狀態反應，不誤報已送出停止
+            self.status.configure(text="腳本已經停止執行")
 
     def _show_work_manager(self):
         show_work_manager(self.root, self)
@@ -987,23 +1025,64 @@ def show_work_manager(parent, runner=None):
 
     bar = ttk.Frame(win)
     bar.pack(fill="x", padx=4, pady=(0, 6))
-    def _run_selected():
+    wm_status = ttk.Label(win, text="", font=FONT_SMALL,
+                          foreground="#444444")
+    wm_status.pack(fill="x", padx=4, pady=(0, 6))
+
+    def _selected_index():
         sel = tree.selection()
-        if sel and int(sel[0]) != runner.selected_index:
-            runner._switch_script(int(sel[0]))
-            win.after(300, lambda: (runner.run(), _refresh()))
+        return int(sel[0]) if sel else getattr(runner, "selected_index", 0)
+
+    def _run_selected():
+        if runner is None:
+            return
+        index = _selected_index()
+        if index != runner.selected_index:
+            runner._switch_script(index)
+            # 等舊腳本真正停止/切換完成才運行（舊版固定 300ms，
+            # 停止較久時 run() 因執行緒存活直接返回、永不運行）
+            def _wait(tries=0):
+                if not win.winfo_exists():
+                    return
+                if runner._pending_switch is not None or (
+                        runner._thread and runner._thread.is_alive()):
+                    if tries < 100:
+                        win.after(100, lambda: _wait(tries + 1))
+                    else:
+                        wm_status.configure(text="等待目前腳本停止逾時。")
+                    return
+                runner.run()
+                _refresh()
+            win.after(100, _wait)
         else:
             runner.run()
             win.after(200, _refresh)
 
+    def _pause_selected():
+        if runner is None:
+            return
+        if _selected_index() != runner.selected_index:
+            wm_status.configure(text="選中的腳本未在運行，無法暫停。")
+            return
+        runner.toggle_pause()
+        win.after(200, _refresh)
+
+    def _stop_selected():
+        if runner is None:
+            return
+        if _selected_index() != runner.selected_index:
+            wm_status.configure(text="選中的腳本未在運行，無法停止。")
+            return
+        runner.stop()
+        win.after(200, _refresh)
+
     if runner is not None:
         ttk.Button(bar, text="運行選中的腳本",
                    command=_run_selected).pack(side="left", padx=2)
-        ttk.Button(bar, text="暫停選中的腳本", command=lambda: (
-            runner.toggle_pause(), win.after(200, _refresh))).pack(
-            side="left", padx=2)
-        ttk.Button(bar, text="停止選中的腳本", command=lambda: (
-            runner.stop(), win.after(200, _refresh))).pack(side="left", padx=2)
+        ttk.Button(bar, text="暫停選中的腳本",
+                   command=_pause_selected).pack(side="left", padx=2)
+        ttk.Button(bar, text="停止選中的腳本",
+                   command=_stop_selected).pack(side="left", padx=2)
     ttk.Button(bar, text="刷新", command=_refresh).pack(side="right", padx=2)
     _refresh()
     return win
@@ -1037,6 +1116,12 @@ def show_elf_maker(parent, script_names=None, config=None):
     版面完整版另見 qm_tools.PackageDialog（工人H）。"""
     from tkinter import filedialog, messagebox
     config = dict(config or {})
+
+    def _cfg_int(key, fallback=0):
+        try:
+            return int(float(config.get(key, fallback) or fallback))
+        except (TypeError, ValueError, OverflowError):
+            return fallback
     win = tk.Toplevel(parent)
     win.title("製作按鍵小精靈")
     win.configure(bg=COLOR_BG)
@@ -1056,7 +1141,7 @@ def show_elf_maker(parent, script_names=None, config=None):
     name_var = tk.StringVar(value=config.get("name", ""))
     icon_var = tk.StringVar(value=config.get("icon_file", ""))
     build_var = tk.StringVar(value=config.get("build_mode", "zip"))
-    include_ui = tk.IntVar(value=int(config.get("include_ui", 1)))
+    include_ui = tk.IntVar(value=1 if _cfg_int("include_ui", 1) else 0)
     for row, (label, widget) in enumerate((
             ("小精靈名稱：", ttk.Entry(more, textvariable=name_var,
                                       width=32, font=FONT)),
@@ -1094,7 +1179,7 @@ def show_elf_maker(parent, script_names=None, config=None):
     for name in (script_names or config.get("scripts") or []):
         lst.insert("end", _resolve_script_name(str(name)))
     if lst.size():
-        lst.selection_set(min(int(config.get("selected_index", 0) or 0),
+        lst.selection_set(min(max(_cfg_int("selected_index", 0), 0),
                               lst.size() - 1))
     count_var = tk.StringVar()
 
@@ -1115,6 +1200,8 @@ def show_elf_maker(parent, script_names=None, config=None):
 
     def _move(delta):
         sel = lst.curselection()
+        if not sel and delta != 9:
+            return  # 無選取按移除/上移/下移不可誤刪第一個（實測異常）
         entries, index = move_script_entry(
             _entries(), sel[0] if sel else 0, delta)
         _apply(entries, index)
@@ -1123,7 +1210,12 @@ def show_elf_maker(parent, script_names=None, config=None):
         paths = filedialog.askopenfilenames(
             parent=win, title="增加腳本",
             filetypes=[("腳本檔案(*.Q)", "*.Q"), ("所有檔", "*.*")])
-        entries = _entries() + list(paths or ())
+        if not paths:
+            return  # 取消選檔不改變選中腳本
+        entries = _entries()
+        for path in paths:  # 同腳本重複加入跳過（清單 F36 先例）
+            if path not in entries:
+                entries.append(path)
         _apply(entries, len(entries) - 1 if entries else 0)
 
     side = ttk.Frame(body)
@@ -1140,10 +1232,10 @@ def show_elf_maker(parent, script_names=None, config=None):
     auto_row.pack(fill="x", padx=12, pady=4)
     auto_enabled = tk.BooleanVar(
         value=bool(config.get("auto_run_enabled",
-                              int(config.get("auto_run_seconds", 0) or 0) > 0)))
+                              _cfg_int("auto_run_seconds", 0) > 0)))
     ttk.Checkbutton(auto_row, text="啟動小精靈後過",
                     variable=auto_enabled).pack(side="left")
-    auto_var = tk.StringVar(value=str(config.get("auto_run_seconds", 0)))
+    auto_var = tk.StringVar(value=str(max(0, _cfg_int("auto_run_seconds", 0))))
     ttk.Spinbox(auto_row, from_=0, to=3600, width=6,
                 textvariable=auto_var, font=FONT).pack(side="left", padx=4)
     ttk.Label(auto_row, text="秒自動執行上面選中的腳本",
@@ -1188,7 +1280,7 @@ def show_elf_maker(parent, script_names=None, config=None):
 
     tpl = ttk.LabelFrame(win, text="請在這裡選擇按鍵小精靈模版")
     tpl.pack(fill="x", padx=8, pady=(0, 4))
-    tpl_var = tk.IntVar(value=int(config.get("template", 0) or 0))
+    tpl_var = tk.IntVar(value=min(2, max(0, _cfg_int("template", 0))))
     for i, text in enumerate((
             "免費型（免費使用；帶兄弟軟體廣告條）",
             "會員型（會員使用；可自己定制廣告條和界面）",
@@ -1203,10 +1295,19 @@ def show_elf_maker(parent, script_names=None, config=None):
     def _generate():
         scripts = _entries()
         if not scripts:
+            # STRING 62030「#1001：沒有選擇腳本檔案！」
             messagebox.showwarning("製作按鍵小精靈",
-                                   "請先增加至少一個腳本檔案。",
+                                   "#1001：沒有選擇腳本檔案！",
                                    parent=win)
             return
+        if len(scripts) > 100:
+            # STRING 62326 超過100個詢問是否只製作前100個
+            if not messagebox.askyesno(
+                    "製作按鍵小精靈",
+                    "製作小精靈的腳本不能超過100個，點擊“是”則製作"
+                    "包含前100個腳本的小精靈，是否繼續？", parent=win):
+                return
+            scripts = scripts[:100]
         missing = [p for p in scripts if not os.path.isfile(p)]
         if missing:
             messagebox.showwarning(
@@ -1215,14 +1316,36 @@ def show_elf_maker(parent, script_names=None, config=None):
             return
         if icon_var.get().strip() and \
                 not os.path.isfile(icon_var.get().strip()):
-            messagebox.showwarning("製作按鍵小精靈", "圖示檔不存在。",
+            # STRING 62225「圖示檔不存在，是否繼續製作小精靈？」
+            if not messagebox.askyesno(
+                    "製作按鍵小精靈", "圖示檔不存在，是否繼續製作小精靈？",
+                    parent=win):
+                return
+            icon_var.set("")
+        elif icon_var.get().strip() and not icon_var.get().strip(
+                ).lower().endswith(".ico"):
+            # STRING 62260「檔不是圖示檔，是否製作小精靈？」
+            if not messagebox.askyesno(
+                    "製作按鍵小精靈", "檔不是圖示檔，是否製作小精靈？",
+                    parent=win):
+                return
+        try:
+            auto = int(float(auto_var.get() or 0))
+        except (ValueError, OverflowError):
+            auto = -1
+        if auto_enabled.get() and not (0 <= auto <= 3600):
+            messagebox.showwarning(
+                "製作按鍵小精靈", "自動執行秒數須為 0~3600 的整數。",
+                parent=win)
+            return
+        auto = max(0, min(3600, auto))
+        stop_text = stop_var.get().strip()
+        if not stop_text:
+            # STRING 62032「#1028：沒有指定中止熱鍵！」
+            messagebox.showwarning("製作按鍵小精靈",
+                                   "#1028：沒有指定中止熱鍵！",
                                    parent=win)
             return
-        try:
-            auto = max(0, int(auto_var.get() or 0))
-        except ValueError:
-            auto = 0
-        stop_text = stop_var.get().strip() or "F12"
         stop_vk, stop_mod = 123, 0
         if parse_key is not None:
             try:
@@ -1232,7 +1355,16 @@ def show_elf_maker(parent, script_names=None, config=None):
                         "win": 8}
                 stop_mod = sum(mods.get(p.lower(), 0) for p in parts[:-1])
             except Exception:
-                stop_vk, stop_mod = 123, 0
+                messagebox.showwarning(
+                    "製作按鍵小精靈",
+                    "#1028：沒有指定中止熱鍵！（無法辨識：%s）" % stop_text,
+                    parent=win)
+                return
+        if not stop_vk:
+            messagebox.showwarning("製作按鍵小精靈",
+                                   "#1028：沒有指定中止熱鍵！",
+                                   parent=win)
+            return
         sel = lst.curselection()
         result.update(
             name=name_var.get().strip(),
@@ -1244,7 +1376,7 @@ def show_elf_maker(parent, script_names=None, config=None):
             stop_hotkey=stop_vk, stop_hotkey_mod=stop_mod,
             stop_hotkey_text=stop_text,
             template=tpl_var.get(),
-            scripts=scripts[:100],
+            scripts=scripts,
             selected_index=sel[0] if sel else 0,
             history_version=history_var.get(),
             history_versions=list(history_combo.cget("values")),

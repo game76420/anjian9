@@ -4413,6 +4413,12 @@ class QMEngine:
                     self._call_proc(key, [], line)
                     return
                 if not defined and key in _BUILTINS:
+                    # 清單14C：無括號陳述式 Abs/Len 等必填參數函數
+                    # 原以預設值默默執行，同 _eval_call 參數不足報錯
+                    if _BUILTIN_MIN_ARGS.get(key, 0) > 0:
+                        raise QMError(
+                            "呼叫 %s 時參數不足：至少需要 %d 個，傳入 0 個"
+                            % (node[2], _BUILTIN_MIN_ARGS[key]), line)
                     _BUILTINS[key](self, [], line)
                     return
             if node[0] in ("member", "withmember"):
@@ -4981,6 +4987,18 @@ class QMEngine:
             builtin = _BUILTINS.get(key)
             if builtin is not None:
                 refs = self._arg_refs(arg_nodes)
+                # 清單14C：必填參數不足原以 0/空字串默默代入
+                # （Abs()=0、Left("abc")=""、RGB(1,2) 缺藍色分量），
+                # 腳本寫錯看似正常。依 command.xml VBS 簽名與
+                # command.ini 格式列必填數，缺失/省略必填位置明確
+                # 報錯；可選參數（Round 小數位、MsgBox 樣式/標題、
+                # KeyPress 次數等）不在表內，不受影響。錯誤形式推定。
+                min_args = _BUILTIN_MIN_ARGS.get(key)
+                if min_args is not None and (len(refs) < min_args or
+                        any(r is None for r in refs[:min_args])):
+                    raise QMError("呼叫 %s 時參數不足：至少需要 %d 個，"
+                                  "傳入 %d 個" % (name, min_args, len(refs)),
+                                  line)
                 max_args = _BUILTIN_MAX_ARGS.get(key)
                 if max_args is not None and len(refs) > max_args:
                     raise QMError("呼叫 %s 時參數過多：最多 %d 個，"
@@ -5775,6 +5793,11 @@ def _b_instr(eng, refs, line):
         hay = _str(refs, 0, line)
         needle = _str(refs, 1, line)
         compare = _int(refs, 2, line, -1)
+    if compare not in (-1, 0, 1):
+        # 清單14C：InStr compare 只收 -1/0/1（vbUseCompareOption/
+        # vbBinaryCompare/vbTextCompare），原其他值默默當二進位
+        # （比照清單8 StrComp，推定 Err 5 形式）
+        raise QMError("InStr 比較模式須為 -1、0 或 1", line)
     if compare == -1:
         compare = 1 if getattr(eng, "_compare_text", False) else 0
     if compare == 1:
@@ -5794,6 +5817,9 @@ def _b_instrrev(eng, refs, line):
     hay, needle = _str(refs, 0, line), _str(refs, 1, line)
     start = _int(refs, 2, line, -1)
     compare = _int(refs, 3, line, -1)
+    if compare not in (-1, 0, 1):
+        # 清單14C：同 InStr，compare 越界原默默當二進位
+        raise QMError("InStrRev 比較模式須為 -1、0 或 1", line)
     if compare == -1:
         compare = 1 if getattr(eng, "_compare_text", False) else 0
     if compare == 1:
@@ -5863,6 +5889,17 @@ def _b_replace(eng, refs, line):
     start = _int(refs, 3, line, 1)
     count = _int(refs, 4, line, -1)
     compare = _int(refs, 5, line, 0)
+    # 清單14C：Replace start 須 >=1（0/負原默默當 1；start 越界
+    # 回空字串為既有行為不變）、count 須 -1 或 >=0（其他負值原
+    # 默默當全部取代）、compare 只收 -1/0/1（原越界默默二進位）
+    if start < 1:
+        raise QMError("Replace 起始位置須大於等於 1", line)
+    if count < -1:
+        raise QMError("Replace 取代次數須為 -1 或大於等於 0", line)
+    if compare not in (-1, 0, 1):
+        raise QMError("Replace 比較模式須為 -1、0 或 1", line)
+    if compare == -1:
+        compare = 1 if getattr(eng, "_compare_text", False) else 0
     if start > 1:
         s = s[start - 1:]
     if find == "":
@@ -5912,6 +5949,14 @@ def _b_split(eng, refs, line):
     delim = _str(refs, 1, line, " ")
     limit = _int(refs, 2, line, -1)
     compare = _int(refs, 3, line, 0)
+    # 清單14C：Split count 須 -1 或 >=0（<-1 原默默當全切；
+    # count=0 回空陣列為既有行為）、compare 只收 -1/0/1
+    if limit < -1:
+        raise QMError("Split 切割數量須為 -1 或大於等於 0", line)
+    if compare not in (-1, 0, 1):
+        raise QMError("Split 比較模式須為 -1、0 或 1", line)
+    if compare == -1:
+        compare = 1 if getattr(eng, "_compare_text", False) else 0
     if limit == 0:
         # Step15D：VBScript Split count=0 回空陣列（原忽略當全切）
         return []
@@ -5942,6 +5987,11 @@ def _b_filter(eng, refs, line):
     match = _str(refs, 1, line)
     include = truthy(_arg(refs, 2, True), line)
     compare = _int(refs, 3, line, 0)
+    # 清單14C：Filter compare 只收 -1/0/1，原越界默默當二進位
+    if compare not in (-1, 0, 1):
+        raise QMError("Filter 比較模式須為 -1、0 或 1", line)
+    if compare == -1:
+        compare = 1 if getattr(eng, "_compare_text", False) else 0
     out = []
     for v in arr:
         text = to_string(v, line)
@@ -5959,6 +6009,9 @@ def _b_ubound(eng, refs, line):
     if not isinstance(arr, list):
         raise QMError("UBound 參數必須是陣列", line)
     dim = _int(refs, 1, line, 1)
+    if dim < 1:
+        # 清單14C：維度須 >=1，原 0/負維度默默回第一維上界
+        raise QMError("UBound 維度須大於等於 1", line)
     cur = arr
     for _ in range(dim - 1):
         if not cur or not isinstance(cur[0], list):
@@ -5977,6 +6030,9 @@ def _b_lbound(eng, refs, line):
     if not isinstance(arr, list):
         raise QMError("LBound 參數必須是陣列", line)
     dim = _int(refs, 1, line, 1)
+    if dim < 1:
+        # 清單14C：同 UBound，維度 0/負原默默回 0
+        raise QMError("LBound 維度須大於等於 1", line)
     cur = arr
     for _ in range(dim - 1):
         if not cur or not isinstance(cur[0], list):
@@ -6045,7 +6101,11 @@ def _b_cdbl(eng, refs, line):
 def _b_ccur(eng, refs, line):
     # 清單8：CCur 與 CDbl 分開，保留 Currency 子型別（VarType 6）；
     # 原共用回 Double，VarType(CCur(1)) 誤回 5。
-    return _TypedFloat(float(_num(refs, 0, line)), 6, "Currency")
+    # 清單14C：Currency 為定點型，小數固定 4 位（VBScript 語意，
+    # command.xml 僅列 CCur 名，推定）；原 CCur(1.23456) 保留
+    # 5 位小數，與 Currency 子型別不符
+    return _TypedFloat(round(float(_num(refs, 0, line)), 4), 6,
+                       "Currency")
 
 
 @_builtin("CStr")
@@ -6244,6 +6304,10 @@ def _b_second(eng, refs, line):
 def _b_weekday(eng, refs, line):
     dt = _parse_date(_arg(refs, 0), line)
     first = _int(refs, 1, line, 1) or 1
+    if not 1 <= first <= 7:
+        # 清單14C：Weekday firstdayofweek 只收 0~7（0=系統預設
+        # 星期日），原 8 以上默默以 %7 繞回（比照 DatePart 驗證）
+        raise QMError("Weekday firstdayofweek 須為 0~7", line)
     # Python weekday: Mon=0..Sun=6；VB: Sun=1..Sat=7
     vb = (dt.weekday() + 1) % 7 + 1
     return (vb - first) % 7 + 1
@@ -6363,6 +6427,11 @@ def _b_datediff(eng, refs, line):
         first = _int(refs, 3, line, 1) or 1
         if not 1 <= first <= 7:
             raise QMError("DateDiff firstdayofweek 須為 0~7", line)
+        firstweek = _int(refs, 4, line, 1)
+        if not 0 <= firstweek <= 3:
+            # 清單14C：DateDiff firstweekofyear 只收 0~3，原任意
+            # 值默默忽略（比照 DatePart 驗證）
+            raise QMError("DateDiff firstweekofyear 須為 0~3", line)
         return _week_index(end, first) - _week_index(start, first)
     if interval == "h":
         return int(delta.total_seconds() // 3600)
@@ -6454,6 +6523,10 @@ def _format_number(value, refs, line, percent=False, currency=False):
     """FormatNumber/Percent/Currency 共用：小數位/前導零/括號負數/分組。
     參數值 -1=True、0=False、-2=系統預設（推定：前導零開、括號關、分組開）。"""
     decimals = _int(refs, 1, line, -2)
+    if decimals < -1 and decimals != -2:
+        # 清單14C：FormatNumber/Percent/Currency 小數位只收
+        # -1（系統預設）或 >=0，原 -5 等默默當預設 2 位
+        raise QMError("小數位數須為 -1 或大於等於 0", line)
     if decimals < 0:
         decimals = 2
     leading = _int(refs, 2, line, -2)
@@ -7215,7 +7288,11 @@ def _b_readmemory(eng, refs, line):
 
 @_builtin("GetCursorShape")
 def _b_getcursorshape(eng, refs, line):
-    return _backend(eng, line).get_cursor_shape()
+    # 清單14C：STRING 61933「保留參數，目前請用0」＋command.ini
+    # {形狀特徵碼方式}；原忽略參數一律以方式 0 取形狀，backend
+    # 已支援方式 1（抓抓 DIALOG 290，作法推定），現傳入方式值
+    mode = _int(refs, 0, line, 0)
+    return _backend(eng, line).get_cursor_shape(mode)
 
 
 @_builtin("Delay")
@@ -7251,7 +7328,9 @@ def _b_setsimmode(eng, refs, line):
     # 記錄模式，後續無後綴鍵鼠命令以掃描碼＋隨機延遲擬人化執行
     # （qm_win32 Backend H/S 說明），H/S 後綴命令不受此設定影響。
     _require(refs, 1, "SetSimMode", line)
-    mode = int(to_number(_arg(refs, 0), line))
+    # 清單14C：模式浮點原 int() 截斷（1.5→1），與命令整數參數
+    # 銀行家捨入不一致，改 _int（1.5→2、0.5→0，推定對齊）
+    mode = _int(refs, 0, line)
     if mode not in (0, 1, 2):
         raise QMError("SetSimMode 模擬方式只能是 0普通/1硬件/2超級", line)
     eng._sim_mode = mode
@@ -7283,11 +7362,21 @@ def _b_logstart(eng, refs, line):
     # Step14E：Windows 路徑正規化（日誌演示.Q:2 LogStart "C:\\a.log"）
     # ＋立即建檔開控制代碼；原實作 Linux 產生字面 "C:\\a.log" 檔名，
     # 且父目錄不存在時每句 TracePrint 靜默失敗、日誌全遺失。
+    if not _str(refs, 0, line).strip():
+        # 清單14C：command.ini [LogStart] LogStart {日誌文件名}；
+        # 空檔名原洩漏 Python FileNotFoundError 英文例外
+        raise QMError("LogStart 需要日誌文件名", line)
     path = _resolve_win_path(_str(refs, 0, line), eng.base_dir)
     eng._close_log()
     folder = os.path.dirname(os.path.abspath(path))
-    os.makedirs(folder, exist_ok=True)
-    eng._log_fh = open(path, "a", encoding="utf-8")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        eng._log_fh = open(path, "a", encoding="utf-8")
+    except OSError as exc:
+        # 清單14C：路徑為資料夾/無權限等原洩漏 Python OSError，
+        # 改繁中 QMError（錯誤形式推定）
+        raise QMError("LogStart 無法開啟日誌文件「%s」：%s"
+                      % (_str(refs, 0, line), exc.strerror or exc), line)
     eng._log_file = path
     return EMPTY
 
@@ -7556,7 +7645,16 @@ def _b_findcentercolor(eng, refs, line):
 def _b_findcolorex(eng, refs, line):
     _require(refs, 9, "FindColorEx", line)
     mode = _int(refs, 5, line, 0)
+    if mode not in (0, 1, 2):
+        # 清單14C：STRING 61933 查找方式僅 0-從左上往右下/
+        # 1-從中心找/2-從右下往左上，原其他值默默當方式 0
+        raise QMError("FindColorEx 查找方式只能是 0從左上往右下/"
+                      "1從中心找/2從右下往左上：%d" % mode, line)
     similarity = _num(refs, 6, line, 1.0)
+    # 清單14C：STRING 61933 相似度 0.3到1之間；原相似度 0 容差
+    # 255 使第一個像素必中（假找到），現夾入文件值域下限 0.3
+    # （>1 夾值為既有行為；夾值而非報錯為推定）
+    similarity = max(0.3, min(1.0, similarity))
     return _write_xy(refs, 7, _find_color(eng, refs, line, mode, similarity))
 
 
@@ -7596,7 +7694,9 @@ def _find_pic(eng, refs, line, xy_index, transparent=None):
     # 相似度演算法（Step13N 對齊 qm_plugins._find_pic_in）：證據僅
     # STRING 61933「0.5到1之間，1為最相似」＋範例 0.9，公式推定為
     # 每通道容差 tol=int((1-sim)*255)，非透明像素三通道差皆 <=tol。
-    tolerance = int((1.0 - max(0.0, min(1.0, similarity))) * 255)
+    # 清單14C：相似度夾入 STRING 值域 0.5~1（原 0 容差 255 任何
+    # 圖都算找到；夾值而非報錯為推定，FindPic/FindPicEx 共用）
+    tolerance = int((1.0 - max(0.5, min(1.0, similarity))) * 255)
     ox, oy, w, h, data = _capture(eng, x1, y1, x2, y2, line)
     for path in paths.split("|"):
         path = path.strip()
@@ -7697,6 +7797,31 @@ def _b_findpicex(eng, refs, line):
     return _find_pic(eng, refs, line, 6, transparent=())
 
 
+
+# 清單14C：內建函數必填參數下限（command.xml VBS 簽名＋
+# command.ini 格式）。只列必填數；可選參數不計（Round 小數位、
+# Weekday firstdayofweek、Format* 格式參數、Split 分隔符等）。
+# 已用 _require 的 QM 命令（Delay/MsgBox/FindColor 等）不重列。
+# 未列入者為無參/可變參數（Now/Date/Rnd/Array/TracePrint 等）。
+_BUILTIN_MIN_ARGS = {}
+for _n in ("abs atn cos sin tan exp log sqr sgn int fix round "
+           "asc ascw ascb chr chrw chrb hex oct len lenb "
+           "lcase ucase trim ltrim rtrim space strreverse "
+           "isarray cbool cbyte cint clng csng cdbl ccur cstr cdate "
+           "isempty isnull isnumeric isdate isobject ismissing "
+           "typename vartype year month day hour minute second "
+           "weekday datevalue timevalue monthname weekdayname "
+           "formatnumber formatpercent formatcurrency formatdatetime "
+           "inputbox createobject getobject eval execute "
+           "executeglobal getref loadpicture split join ubound "
+           "lbound").split():
+    _BUILTIN_MIN_ARGS[_n] = 1
+for _n in ("left right leftb rightb mid midb instr instrrev string "
+           "strcomp filter datepart").split():
+    _BUILTIN_MIN_ARGS[_n] = 2
+for _n in ("replace dateserial timeserial rgb dateadd "
+           "datediff").split():
+    _BUILTIN_MIN_ARGS[_n] = 3
 
 # 內建函數/命令參數上限（VBScript 簽名＋command.ini 格式）；
 # 未列入者為可變參數（Array/TracePrint 等）不限制。

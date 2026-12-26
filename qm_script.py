@@ -871,6 +871,12 @@ def parse_uservars(code):
         if not m:
             continue
         name, rest = m.group(1), m.group(2).strip()
+        if not re.match(r"[^\W\d]\w*$", name, re.UNICODE):
+            # 清單14C：UserVar 變量名須為合法識別字（command.ini
+            # [UserVar] 變量形式）；原 1a/a-b 等無效名照收，引擎
+            # 播種成永遠讀不到的全域鍵。無效宣告比照無 = 寫法
+            # 忽略（推定）；中文變量名仍合法。
+            continue
         # 清單8：尾端 ' 註釋（VBS 註釋寫法）原被吞進預設值/說明，
         # 如 UserVar x=5 "說明" ' 註釋 預設變字串；引號外 ' 起切除。
         _in_q, _cut = False, -1
@@ -941,11 +947,18 @@ def parse_uservars(code):
                     label, value = part, part
                 options.append((_literal_value(label.strip()),
                                 _literal_value(value.strip())))
-            im = re.match(r"=\s*(\d+)\s*(.*)$", tail)
+            # 清單14C：預設索引負值原不匹配，說明文字被吞且索引
+            # 默默歸 0；現收負值夾回 0（command.ini 索引由 0 起，
+            # 越界夾值為既有行為）並保留說明
+            im = re.match(r"=\s*(-?\d+)\s*(.*)$", tail)
             idx = int(im.group(1)) if im else 0
-            if options:
-                idx = max(0, min(idx, len(options) - 1))
-                default = options[idx][1]
+            if not options:
+                # 清單14C：DropList{} 空選項原產出無選項下拉變量
+                # （預設空字串）；command.ini 下拉型須列選項，
+                # 無效宣告忽略（推定）
+                continue
+            idx = max(0, min(idx, len(options) - 1))
+            default = options[idx][1]
             desc = _desc_from_tail(im.group(2) if im else tail)
         else:
             # 值/運算式 + 可選的 "說明"：說明為尾端最後一個字串字面值，
