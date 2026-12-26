@@ -152,7 +152,11 @@ _VK_NAMES = {0: "無", 8: "Backspace", 9: "Tab", 13: "Enter", 16: "Shift",
              17: "Ctrl", 18: "Alt", 19: "Pause", 20: "CapsLock", 27: "Esc",
              32: "Space", 33: "PageUp", 34: "PageDown", 35: "End", 36: "Home",
              37: "Left", 38: "Up", 39: "Right", 40: "Down", 45: "Insert",
-             46: "Delete", 91: "Win", 106: "Num*", 107: "Num+", 109: "Num-",
+             46: "Delete", 91: "Win", 92: "RWin",
+             # 清單7：vk_display 原缺 Apps/左右修飾鍵顯示（回「鍵93」等）
+             93: "Apps", 160: "LShift", 161: "RShift", 162: "LCtrl",
+             163: "RCtrl", 164: "LAlt", 165: "RAlt",
+             106: "Num*", 107: "Num+", 109: "Num-",
              110: "Num.", 111: "Num/", 144: "NumLock", 145: "ScrollLock",
              186: ";", 187: "=", 188: ",", 189: "-", 190: ".", 191: "/",
              192: "`", 219: "[", 220: "\\", 221: "]", 222: "'"}
@@ -4904,7 +4908,13 @@ def _elf_safe_name(name, fallback="小精靈"):
     """檔名安全化：去掉路徑分隔/引號/%（bat 變數）等危險字元。"""
     text = str(name or "").strip()
     text = re.sub(r'[\\/:*?"<>|%\r\n]+', "_", text).strip(" .")
-    return text or fallback
+    # 清單7：Windows 保留裝置名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）
+    # 原原樣回傳，作小精靈檔名在 Windows 無法建立；加底線後綴。
+    # 另限制長度避免超過 Windows 路徑檔名上限（推定 100 字）。
+    if text.upper() in ("CON", "PRN", "AUX", "NUL") or \
+            re.fullmatch(r"(?i)(COM|LPT)[1-9]", text):
+        text += "_"
+    return text[:100].strip(" .") or fallback
 
 
 def package_history_add(values):

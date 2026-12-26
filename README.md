@@ -5470,3 +5470,132 @@ C37 Window.Top 布林、C38 Bkgnd 句柄 0 回 0、C39 SetSc 色深值域、
 C40 插件座標捨入、C46 擷取上限。其餘皆有 command.xml/command.ini/
 plugin ini/lib qml/範例證據或 VBScript 標準語意。
 
+
+## 反編譯修正清單7（Step16，共155項）
+
+證據根目錄：`evidence/`（decompile/main_dialogs.txt 的 STRING、
+original/QuickMacroPortable 的 doc/command.xml、doc/command.ini、
+doc/syntax.xml、plugin/*.ini、QMScript 範例、qmacro.ini）。
+不重複清單1–6；每項皆實際改程式碼（無「查證確認」灌水項），
+推定明標。未改 qm_editor.py（左欄佈局由另一執行者處理）。
+測試：`evidence/test_list7.py` 160 PASS / 0 FAIL；
+迴歸 step14 test_engine 對本版程式碼 401 PASS / 3 FAIL / 1 SKIP，
+3 FAIL 與修改前備份跑同一測試結果相同（既有：Step13J多腳本入包、
+Step12C普通視圖翻譯矩陣（清單6已知衝突）、Step14清單4存在路徑）。
+
+### A 引擎 qm_engine.py（41項）
+1. 無括號呼叫使用者 Function 三種上下文原回 Empty，現正確呼叫：
+   `TracePrint F`、`x=F`、`If F Then`（含參數傳值路徑
+   _is_bare_value_name）。證據：command.xml VBS Function 語句、
+   VBScript 標準語意；同名變數仍優先（守衛測試）。
+2. 常數表補 27 個原缺常數（引用時靜默變 Empty，如
+   `Err.Raise vbObjectError+1` 變 1）：vbObjectError(-2147221504)、
+   vbFirstJan1/vbFirstFourDays/vbFirstFullWeek(1/2/3)、
+   vbMsgBoxHelpButton/vbMsgBoxSetForeground/vbMsgBoxRight/
+   vbMsgBoxRtlReading(16384/65536/524288/1048576)、
+   vbDatabaseCompare(2)、TristateTrue/False/UseDefault(-1/0/-2)、
+   DriveType 六常數 UnknownType/Removable/Fixed/Remote/CDRom/
+   RamDisk(0–5)、FileAttributes 九常數 Normal/ReadOnly/Hidden/
+   System/Volume/Directory/Archive/Alias/Compressed
+   (0/1/2/4/8/16/32/64/2048)。
+   證據：command.xml 常數分類（其他/MsgBox/日期和時間/比較/
+   Tristate/DriveType/FileAttributes 常數節點），值依 VBScript
+   標準常數表。
+3. VBScript Byte 版字串函數 7 個原報「未定義的函數」，現實作
+   （UTF-16LE 位元組計）：LenB/LeftB/RightB/MidB/InStrB/AscB/ChrB。
+   證據：command.xml 字符串函數章節同族；Byte 版為 VBScript
+   標準函數（推定原版 VBS 引擎支援）。
+4. IfColor 判斷條件非法值（如 5）原靜默當等於，現報錯。
+   證據：command.ini [IfColor] 判斷條件僅 0等於/1不等於/2近似等於
+   （3=不近似為既有擴充保留）。
+5. CreateObject 失敗 Err.Number 原回 1，現 429。
+   證據：VBScript 執行期錯誤 429（ActiveX 元件無法建立物件）；
+   command.xml CreateObject 函數節點。
+6. CDate 英文月名格式 2 種原報無法辨識，現可解析：
+   "29-Feb-2020"、"Feb 29, 2020"（含 %d %b %Y/%B %d, %Y）。
+   證據：command.xml CDate 函數節點；格式支援為推定。
+
+### B 腳本格式/鍵名 qm_script.py（41項）
+7. vk_name 顯示表補 16 鍵（原回「鍵碼NN」）：Clear(12)、
+   Select(41)、Execute(43)、Help(47)、Apps(93)、Num*(106)、
+   Num+(107)、Num-(109)、Num.(110)、Num/(111)、LShift(160)、
+   RShift(161)、LCtrl(162)、RCtrl(163)、LAlt(164)、RAlt(165)。
+   證據：KEY_NAMES 已有對應鍵名、Win32 虛擬鍵碼表。
+8. parse_key 補 19 鍵名（原報「不認識的鍵名」）：Win(91)、
+   Menu(93)、NumPadMultiply/Add/Subtract/Decimal/Divide/Enter
+   (106/107/109/110/111/13)、Oem1/OemPlus/OemComma/OemMinus/
+   OemPeriod/Oem2–Oem7(186–192、219–222)。
+   證據：command.ini [KeyPress] 鍵名/鍵碼形式、Win32 VK 表。
+9. UserVar 預設值 VBS 字面值 5 種原變字串，現正確求值：
+   &HFF→255、&O17→15、1e3→1000.0、.5→0.5、5.→5.0。
+   證據：command.ini [UserVar] 默認值為 VBS 表達式。
+10. save_q 拒絕可執行程式附件（原可存入 .Q）。
+    證據：STRING 61984「#1025：為了腳本的安全性，可執行程式
+    不能作為腳本附件！」；副檔名清單 exe/com/bat/cmd/scr/msi 為推定。
+
+### C 普通檢視翻譯 qm_translate.py（13項）
+11. 插件別名普通檢視 4 個原回「調用插件命令 …」，現用正名
+    plugin ini 模板：Color.RGBToColor/GetColor→GetRGB
+    （Color.ini「合併RGB為（$1，$2，$3）的顏色」）、
+    File.IsFileExist/ExistFile→IsFileExit
+    （File.ini「判斷文件$1是否存在」）。別名為 qm_plugins
+    dispatch 實際接受寫法。
+12. Case 形式 3 種補中文關係：Case Is>3→「情況：值大於 3」、
+    Case 1 To 3→「值在 1 到 3 之間」、Case 1,2,3→「值為 … 之一」。
+    證據：VBS Select Case 語法（command.xml Select Case 節點）。
+13. BeginThread Foo(1) 原譯截斷「啟動線程執行 Foo(1」，
+    現「啟動線程執行 Foo（參數 1）」。
+    證據：command.ini [BeginThread] 格式。
+14. Beep 1000,500 原丟棄參數，現「響一聲（1000,500）」。
+    證據：STRING 108「響一聲」、Media.ini 蜂鳴器頻率/時間。
+15. PutAttachment 原譯「展開附件 "路徑","檔案"」未分路徑/檔案，
+    現「展開附件 "*.bmp" 到路徑 "."」。
+    證據：STRING 108「展開附件」、command.ini [PutAttachment]。
+16. LogStart 無參數原回原文未譯，現「開始記錄日誌」。
+    證據：command.ini [LogStart]。
+17. GetPixelColor(1,2) 裸呼叫原誤譯「調用副程式 GetPixelColor」，
+    現「取得指定點（1,2）顏色」。
+    證據：command.ini [GetPixelColor] 得到指定位置的點的顏色。
+18. VBS Stop 語句原回原文，現「停止執行（Stop 除錯中斷）」。
+
+### D 幫助/STRING qm_help.py（15項）
+19. get_help 裸插件方法名原回空字串，現唯一方法名可查
+    （如 GetScRX→Sys 說明；FindColor 等多插件同名不猜）。
+    證據：plugin/*.ini 方法名全表。
+20. get_help("DropList") 原回空字串，現回 UserVar 說明。
+    證據：command.ini [UserVar] 下拉型 DropList{...} 形式。
+21. STRING_MESSAGES 補 12 條 main_dialogs.txt 原文：
+    61926 #1015沒有找到腳本檔案、61963/61964 等待按鍵、
+    61965/61966 等待滑鼠鍵、61984 #1025可執行附件、
+    62032 #1028沒有指定中止熱鍵、62053 檔案已改變是否保存、
+    62248 檔案名命名不合法、62253 沒有找到%s、
+    62254 %s不存在或無效目錄、62307 是否保存錄製的腳本資訊
+    （61984 接線 save_q、62248 接線設計器新建腳本，見下）。
+22. tk_filetypes 未知 STRING 篩選 id 原 KeyError 崩潰，現回空清單。
+
+### E 設計器/工具/後端（45項）
+23. qm_designer _q_literal 布林原轉 1/0、None 轉字串 "None"
+    寫入腳本，現 True/False/""（勾選框值回寫後 If x=True 成立）。
+    證據：command.ini [True]/[False]。
+24. qm_designer 新建腳本名稱非法字元（\ / : * ? " < > |）
+    原不驗證，現以 STRING 62248 原文警告。
+25. qm_tools vk_display 補 8 鍵顯示：RWin(92)、Apps(93)、
+    LShift/RShift/LCtrl/RCtrl/LAlt/RAlt(160–165)，原回「鍵NN」。
+26. qm_tools _elf_safe_name Windows 保留裝置名 CON/COM1 等
+    原原樣回傳（Windows 無法建立），現加底線後綴；
+    另限制 100 字長度（推定）。
+27. qm_win32 掃描碼表補 31 鍵（原 scan_code 回 0，硬體模擬
+    KeyPressH 等這些鍵失效）：Pause/CapsLock/PrintScreen/
+    ScrollLock、標點 11 鍵（; = , - . / ` [ \ ] '）、
+    小鍵盤 Num0–Num9 與 Num*/Num+/Num-/Num./Num/。
+    值依 PS/2 set1 掃描碼表。
+
+### 未驗證/推定
+- Windows 真機未驗證（Linux Mock/Xvfb 環境）。
+- 推定項：Byte 版字串函數原版支援、CDate 英文月名格式、
+  可執行附件副檔名清單、_elf_safe_name 長度上限、
+  FileAttributes/DriveType 等常數值依 VBScript 標準表
+  （command.xml 僅有分類節點，無逐值表）。
+- qm_editor.py 未改（左欄佈局另一執行者施工中）；本清單改動
+  檔案：qm_engine.py、qm_script.py、qm_translate.py、qm_help.py、
+  qm_designer.py、qm_tools.py、qm_win32.py、README.md。

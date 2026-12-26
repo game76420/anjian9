@@ -207,6 +207,15 @@ for _row, _scans in (("QWERTYUIOP", range(16, 26)),
     _VK_SCAN.update({ord(c): sc for c, sc in zip(_row, _scans)})
 _VK_SCAN.update({112 + i: (59 + i if i < 10 else 87 + i - 10)
                  for i in range(12)})   # F1..F12
+# 清單7：掃描碼表原缺標點/小鍵盤/CapsLock 等鍵，scan_code 回 0
+# 使硬體模擬（KeyPressH 等）這些鍵失效；值依 PS/2 set1 掃描碼表。
+_VK_SCAN.update({
+    19: 69, 20: 58, 44: 55, 145: 70,          # Pause/CapsLock/PrtSc/ScrollLock
+    186: 39, 187: 13, 188: 51, 189: 12, 190: 52, 191: 53, 192: 41,
+    219: 26, 220: 43, 221: 27, 222: 40,       # ; = , - . / ` [ \ ] '
+    96: 82, 97: 79, 98: 80, 99: 81, 100: 75, 101: 76, 102: 77,
+    103: 71, 104: 72, 105: 73,                # Num0..Num9
+    106: 55, 107: 78, 109: 74, 110: 83, 111: 53})  # Num* Num+ Num- Num. Num/
 
 
 class Backend:

@@ -1815,7 +1815,7 @@ class EditorWindow(tk.Toplevel):
         self._body = body
 
         rail = tk.Frame(body, bg="#d8d8d8", width=92)  # video6 rail寬92底#d8d8d8
-        rail.grid(row=0, column=0, sticky="ns")
+        rail.grid(row=0, column=0, rowspan=2, sticky="ns")
         rail.pack_propagate(False)
         self._rail_buttons = {}
         # Step10：左欄照原版截圖只有 腳本/界面/附件（屬性在右側）
@@ -1829,7 +1829,7 @@ class EditorWindow(tk.Toplevel):
 
         # 左側面板（堆疊切換）
         self._left_holder = ttk.Frame(body)
-        self._left_holder.grid(row=0, column=1, sticky="nsew", padx=(0, 2))
+        self._left_holder.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=(0, 2))  # 原版左欄通高
         self._left_holder.grid_propagate(False)  # Step14I 左欄固定355,表單req417不撐大
         self._left_holder.rowconfigure(0, weight=1)
         self._left_holder.columnconfigure(0, weight=1)
@@ -1947,9 +1947,11 @@ class EditorWindow(tk.Toplevel):
     # ------------------------------------------------------------ 左：命令面板
     def _thin_scrollbar(self, parent, orient="vertical", command=None):
         """細捲軸（影片幀 f001-f019：約11px、淺灰軌、灰色滑塊、上下小箭頭）。"""
+        # 取色：軌 #f0f0f0、thumb 細線 #858585（editor 截圖 430,700）；
+        # tk 捲軸 thumb 為整寬，無法呈現原版約 3px 細線，寬度維持 12
         return tk.Scrollbar(parent, orient=orient, command=command, width=12,
-                            troughcolor="#e6e6e6", bg="#c4c4c4",
-                            activebackground="#9a9a9a", relief="flat",
+                            troughcolor="#f0f0f0", bg="#858585",
+                            activebackground="#6e6e6e", relief="flat",
                             borderwidth=0, elementborderwidth=0,
                             highlightthickness=0)
 
@@ -1984,13 +1986,13 @@ class EditorWindow(tk.Toplevel):
         panel = ttk.Frame(self._left_holder)
         self._left_panels["commands"] = panel
         # video6 左欄標題列：高約26、淺灰漸層（平色 #e7e7e7）、右端圖釘
-        head = tk.Frame(panel, bg="#e7e7e7", height=26)
+        head = tk.Frame(panel, bg="#e9e9e9", height=26)
         head.pack(fill="x")
         head.pack_propagate(False)
         self._left_title_label = tk.Label(head, text="基本命令", font=FONT,
-                                          bg="#e7e7e7", fg="#222222")
+                                          bg="#e9e9e9", fg="#191919")
         self._left_title_label.pack(side="left", padx=8)
-        tk.Label(head, text="📌", font=FONT_SMALL, bg="#e7e7e7").pack(
+        tk.Label(head, text="📌", font=FONT_SMALL, bg="#e9e9e9").pack(
             side="right", padx=8)
         notebook = ttk.Notebook(panel)
         self._cmd_notebook = notebook
@@ -2077,6 +2079,24 @@ class EditorWindow(tk.Toplevel):
         self._cmd_selected = None
         self._build_command_tree()
 
+    # 左欄取色（PIL 眾數，editor_original_chang.png 無損截圖優先；
+    # video7 影格經壓縮，同一底色量到 #b5bcd3，差異見回報）：
+    # 面板底 #f3f3f3 (110,700)-(390,900)；分類標題/插入鈕底
+    # #b5bed6 (110,170)-(220,188)/(350,230)-(400,248)；標題邊框
+    # #363940 (343,239)；標籤字 #191919；標題/插入字 #121316；
+    # 連結字核心像素 #1919ef；分隔線 #a8a8a8 (y325/465)；輸入框
+    # 底 #ffffff、邊近無（邊緣 #f4f4f4）；捲軸軌 #f0f0f0、thumb
+    # 細線 #858585 (430,700)；radio 選取 #0961b3 (f_003)；圖示框
+    # 底 #dfdfdf、框 #9098b8 (f_006)；綠字 #398336；黃底例子
+    # #fafacd、其標題 #d8dbc7、選取列 #2960bd (f_008)。
+    _LEFT_BG = "#f3f3f3"
+    _LEFT_BLUE = "#b5bed6"
+    _LEFT_BORDER = "#363940"
+    _LEFT_FG = "#191919"
+    _LEFT_FG_DARK = "#121316"
+    _LEFT_LINK = "#1919ef"
+    _LEFT_SEP = "#a8a8a8"
+
     _ACCORDION_ICONS = {"鍵盤命令": ("main_new", 2),
                         "滑鼠命令": ("hand", 1),
                         "控制命令": ("run", 1),
@@ -2085,60 +2105,61 @@ class EditorWindow(tk.Toplevel):
                         "插件命令": ("box", 3)}
 
     def _accordion(self, parent, title, expanded=False):
-        """區段標題：video6 0s 六區預設全收合（舊版全展開為主差異），
-        灰藍圓角鈕高30底#b5bed3、標題置中、右雙圈下拉箭頭（收合
-        雙圈⌄/展開雙圈⌃，Canvas 自繪圓角+雙圈）；點標題只開合該區。
-        內容區白底內縮，展開後表單在鈕下方。回傳內容 frame。"""
-        holder = tk.Frame(parent, bg="white")
-        holder.pack(fill="x", padx=16, pady=3)
-        body = tk.Frame(holder, bg="white")  # video7 展開區白底無框
-        state = {"open": expanded}
+        """區段標題：原版量測（video7 f_001/f_002、editor 截圖）
+        標題列 x122-421 w300 h24-25、列距 32（間隙 8）、底
+        #b5bed6、標題置中、右雙圈箭頭；hover 時標題轉白、箭頭
+        圈轉藍（f_001）。內容區底 #f3f3f3 與面板同色（不透明），
+        展開後表單在標題下方。回傳內容 frame。"""
+        holder = tk.Frame(parent, bg=self._LEFT_BG)
+        holder.pack(fill="x", padx=20, pady=4)
+        body = tk.Frame(holder, bg=self._LEFT_BG)
+        state = {"open": expanded, "hover": False}
         if not hasattr(self, "_accordions"):
             self._accordions = []
         entry = {"title": title, "state": state, "body": body,
                  "header": None, "arrow": None, "holder": holder}
         self._accordions.append(entry)
-        header = tk.Canvas(holder, height=30, bg="white",
+        header = tk.Canvas(holder, width=306, height=25, bg=self._LEFT_BG,
                            highlightthickness=0, cursor="hand2")
         header.pack(fill="x")
 
         def draw(_event=None):
             w = max(header.winfo_width(), 120)
             header.delete("all")
-            # 圓角矩形（arc+rect 拼）
-            r, h = 7, 30
+            r, h = 6, 25
             for x0, y0 in ((0, 0), (w - 2 * r, 0), (0, h - 2 * r),
                            (w - 2 * r, h - 2 * r)):
                 header.create_oval(x0, y0, x0 + 2 * r, y0 + 2 * r,
-                                   fill="#b5bed3", outline="#8a93ad")
-            header.create_rectangle(r, 0, w - r, h, fill="#b5bed3",
+                                   fill=self._LEFT_BLUE,
+                                   outline=self._LEFT_BORDER)
+            header.create_rectangle(r, 0, w - r, h, fill=self._LEFT_BLUE,
                                     outline="")
-            header.create_rectangle(0, r, w, h - r, fill="#b5bed3",
+            header.create_rectangle(0, r, w, h - r, fill=self._LEFT_BLUE,
                                     outline="")
-            header.create_line(r, 0, w - r, 0, fill="#8a93ad")
-            header.create_line(r, h - 1, w - r, h - 1, fill="#8a93ad")
-            header.create_text(w / 2, h / 2, text=title, font=FONT_BOLD,
-                               fill="#222222")
-            # 右雙圈箭頭：外圈+內圈+⌄/⌃
-            cx, cy = w - 26, h / 2
+            header.create_line(r, 0, w - r, 0, fill=self._LEFT_BORDER)
+            header.create_line(r, h - 1, w - r, h - 1,
+                               fill=self._LEFT_BORDER)
+            header.create_text(
+                w / 2, h / 2 + 1, text=title, font=FONT_BOLD,
+                fill="#ffffff" if state["hover"] else self._LEFT_FG_DARK)
+            cx, cy = w - 24, h / 2
+            ring = "#4241a8" if state["hover"] else "#838794"
             header.create_oval(cx - 9, cy - 9, cx + 9, cy + 9,
-                               outline="#6d7690")
+                               outline=ring)
             header.create_oval(cx - 6, cy - 6, cx + 6, cy + 6,
-                               outline="#6d7690")
+                               outline=ring)
             header.create_text(cx, cy, text="⌃" if state["open"] else "⌄",
                                font=(FONT_SMALL[0], 10, "bold"),
-                               fill="#444444")
+                               fill="#4241a8" if state["hover"]
+                               else "#3c3f51")
 
         def toggle():
-            state["open"] = not state["open"]  # 只開合本區，不影響其他區
+            state["open"] = not state["open"]
             draw()
             if state["open"]:
-                body.pack(fill="x", pady=(2, 0))
+                body.pack(fill="x", pady=(4, 2))
             else:
                 body.pack_forget()
-            # Step16：開合後更新 scrollregion（收合時 inner 高度不會
-            # 自動縮回，舊 scrollregion 殘留）；展開自動捲到該分類頂部，
-            # 分類按鈕（holder）隨內容一起捲動。
             refresh = getattr(self, "_refresh_basic_scroll", None)
             if refresh is not None:
                 self.after_idle(
@@ -2149,16 +2170,111 @@ class EditorWindow(tk.Toplevel):
         entry["arrow"] = header
         header.bind("<Configure>", draw)
         header.bind("<Button-1>", lambda _e: toggle())
+        header.bind("<Enter>", lambda _e: (state.update(hover=True),
+                                           draw()))
+        header.bind("<Leave>", lambda _e: (state.update(hover=False),
+                                           draw()))
         if expanded:
-            body.pack(fill="x", pady=(2, 0))
+            body.pack(fill="x", pady=(4, 2))
         return body
 
+    # ---- 左欄表單小工具：固定像素欄寬（原版內容寬 306：
+    # x122-428，插入鈕 x366 w63 h25，欄位右緣約 x354）----
+    def _left_row(self, parent, widths, pady=0, row_h=25):
+        row = tk.Frame(parent, bg=self._LEFT_BG)
+        row.pack(fill="x", pady=pady)
+        for i, w in enumerate(widths):
+            row.columnconfigure(i, minsize=w)
+        row.rowconfigure(0, minsize=row_h)
+        return row
+
+    def _left_label(self, parent, text, **kw):
+        return tk.Label(parent, text=text, font=FONT_SMALL,
+                        bg=self._LEFT_BG, fg=self._LEFT_FG,
+                        anchor="w", **kw)
+
+    def _left_note(self, parent, text, pady=(4, 0)):
+        self._left_label(parent, text, wraplength=306,
+                         justify="left").pack(anchor="w", pady=pady)
+
+    def _left_sep(self, parent):
+        tk.Frame(parent, bg=self._LEFT_SEP, height=1).pack(
+            fill="x", pady=(7, 7))
+
+    def _left_entry(self, parent, width, default="", justify="left"):
+        """固定像素寬輸入框（白底、近無邊框，照原版）；回傳 StringVar。"""
+        var = tk.StringVar(value=default)
+        holder = tk.Frame(parent, bg=self._LEFT_BG, width=width, height=25)
+        holder.pack_propagate(False)
+        tk.Entry(holder, textvariable=var, font=FONT, bg="#ffffff",
+                 fg=self._LEFT_FG, relief="flat", borderwidth=0,
+                 highlightthickness=1, highlightbackground="#f0f0f0",
+                 highlightcolor=self._LEFT_SEP, justify=justify,
+                 insertbackground=self._LEFT_FG).pack(fill="both",
+                                                      expand=True)
+        return var, holder
+
+    def _left_combo(self, parent, values, width, readonly=True):
+        holder = tk.Frame(parent, bg=self._LEFT_BG, width=width, height=25)
+        holder.pack_propagate(False)
+        combo = ttk.Combobox(holder, values=values, font=FONT,
+                             style="Left.TCombobox",
+                             state="readonly" if readonly else "normal")
+        combo.pack(fill="both", expand=True)
+        return combo, holder
+
+    def _insert_button(self, parent, func):
+        """插入→鈕：原版 63x25、底 #b5bed6、邊 #363940、字 #121316。"""
+        holder = tk.Frame(parent, bg=self._LEFT_BG, width=63, height=25)
+        holder.pack_propagate(False)
+        tk.Button(holder, text="插入→", font=FONT_SMALL,
+                  bg=self._LEFT_BLUE, fg=self._LEFT_FG_DARK,
+                  activebackground=self._LEFT_BLUE,
+                  activeforeground=self._LEFT_FG_DARK,
+                  relief="solid", borderwidth=1, highlightthickness=0,
+                  command=func).pack(fill="both", expand=True)
+        return holder
+
+    def _left_links(self, parent, texts, align="left"):
+        row = tk.Frame(parent, bg=self._LEFT_BG)
+        row.pack(fill="x", pady=(6, 8))
+        labels = []
+        for txt in texts:
+            lb = tk.Label(row, text=txt, font=FONT_SMALL,
+                          bg=self._LEFT_BG, fg=self._LEFT_LINK,
+                          cursor="hand2", underline=True)
+            lb.bind("<Button-1>", lambda _e: self.open_learning())
+            labels.append(lb)
+        if align == "right":
+            for lb in reversed(labels):
+                lb.pack(side="right", padx=(14, 0))
+        elif align == "spread":
+            labels[0].pack(side="left")
+            if len(labels) > 2:
+                labels[1].pack(side="left", padx=(18, 0))
+            labels[-1].pack(side="right")
+        else:
+            for lb in labels:
+                lb.pack(side="left", padx=(0, 14))
+        return row
+
+    def _left_radios(self, parent, variable, options):
+        col = tk.Frame(parent, bg=self._LEFT_BG)
+        for text, value in options:
+            # ttk radio：Windows 原生藍點（原版選取 #0961b3）；
+            # tk.Radiobutton 在 Linux 兩選項都畫藍點、無法分辨
+            ttk.Radiobutton(
+                col, text=text, variable=variable, value=value,
+                style="Left.TRadiobutton").pack(anchor="w", pady=1)
+        return col
+
     def _form_row(self, parent, label=None):
+        # 相容舊呼叫（全部命令等）：左欄基本命令已改用 _left_row
         row = ttk.Frame(parent)
         row.pack(fill="x", padx=6, pady=3)
         if label:
             ttk.Label(row, text=label, font=FONT_SMALL,
-                      width=max(9, len(label) * 2 + 1)).pack(side="left")  # 中文不截斷
+                      width=max(9, len(label) * 2 + 1)).pack(side="left")
         return row
 
     def _entry(self, parent, width=10, default=""):
@@ -2167,18 +2283,47 @@ class EditorWindow(tk.Toplevel):
             side="left", padx=2)
         return var
 
-    def _insert_button(self, parent, func):
-        # video7 每組右側小灰藍鈕「插入→」約52x22
-        tk.Button(parent, text="插入→", font=FONT_SMALL, bg="#c9cfe0",
-                  activebackground="#dde3f2", relief="ridge", borderwidth=1,
-                  command=func).pack(side="right", padx=2, ipadx=4, ipady=1)
+    def _basic_redraw(self):
+        """捲動後強制整欄重繪，清除殘影。
+
+        根因：canvas 以 BitBlt 捲動內嵌子視窗，只失效新露出條帶；
+        子控件背景若與 canvas/inner 不一致（舊版 canvas/inner 白底、
+        ttk 列 #f3f3f3、tk 連結標籤預設 #d9d9d9），未被失效的舊
+        文字像素留在原地與新內容重疊。修法：全欄不透明同底
+        #f3f3f3（見 _build_basic_commands）＋每次捲動後對 inner
+        與所有子控件送 Expose 強制重畫，不靠遮掩。"""
+        inner = getattr(self, "_basic_inner", None)
+        if inner is None or not inner.winfo_exists():
+            return
+        self.update_idletasks()
+        stack = [inner]
+        while stack:
+            w = stack.pop()
+            try:
+                w.event_generate("<Expose>")
+            except tk.TclError:
+                pass
+            stack.extend(w.winfo_children())
+        self.update_idletasks()
+
+    def _basic_scroll_units(self, units):
+        canvas = getattr(self, "_basic_canvas", None)
+        if canvas is not None:
+            canvas.yview_scroll(units, "units")
+            self.after_idle(self._basic_redraw)
+
+    def _basic_yview(self, *args):
+        canvas = getattr(self, "_basic_canvas", None)
+        if canvas is not None:
+            canvas.yview(*args)
+            self.after_idle(self._basic_redraw)
 
     def _refresh_basic_scroll(self, scroll_to=None):
-        """Step16：同步基本命令 scrollregion 並夾住 yview。
+        """同步基本命令 scrollregion 並夾住 yview。
 
-        inner 實際高度在收合後不會自動縮回（canvas window 尺寸殘留），
-        故以 reqheight 明確設定 window 高度再算 scrollregion；
-        scroll_to 給分類 holder 時捲到該分類頂部。"""
+        inner 高度以 reqheight 明確設定；寬度固定為 canvas 寬
+        （舊版 scrollregion 寬用 reqwidth 447 > canvas 346，欄位
+        被擠壓/裁切）；開合/捲動後強制重繪防殘影。"""
         canvas = getattr(self, "_basic_canvas", None)
         inner = getattr(self, "_basic_inner", None)
         if canvas is None or inner is None or not canvas.winfo_exists():
@@ -2189,10 +2334,9 @@ class EditorWindow(tk.Toplevel):
         try:
             inner.update_idletasks()
             total = max(inner.winfo_reqheight(), 1)
-            width = max(canvas.winfo_width(), inner.winfo_reqwidth(), 1)
+            width = max(canvas.winfo_width(), 1)
             canvas.itemconfigure(self._basic_window_id,
-                                 width=canvas.winfo_width() or width,
-                                 height=total)
+                                 width=width, height=total)
             canvas.configure(scrollregion=(0, 0, width, total))
             view_h = max(canvas.winfo_height(), 1)
             max_first = max(0.0, (total - view_h) / float(total))
@@ -2204,13 +2348,28 @@ class EditorWindow(tk.Toplevel):
                 canvas.yview_moveto(max_first)
         finally:
             self._basic_refreshing = False
+        self.after_idle(self._basic_redraw)
 
     def _build_basic_commands(self, parent):
-        canvas = tk.Canvas(parent, bg="white", highlightthickness=0,
-                           yscrollincrement=24)  # video6 左內容白底內縮
-        scrollbar = self._thin_scrollbar(parent, command=canvas.yview)
+        # 下拉框樣式：原版白底欄位、箭頭區近白 #fcfcfc
+        style = ttk.Style(self)
+        style.configure("Left.TCombobox", fieldbackground="#ffffff",
+                        background="#fcfcfc", foreground=self._LEFT_FG,
+                        arrowcolor="#666666", bordercolor="#f0f0f0",
+                        lightcolor="#ffffff", darkcolor="#ffffff",
+                        padding=(4, 2))
+        style.configure("Left.TRadiobutton", background=self._LEFT_BG,
+                        foreground=self._LEFT_FG, font=FONT_SMALL)
+        style.map("Left.TRadiobutton",
+                  background=[("active", self._LEFT_BG)])
+        style.map("Left.TCombobox",
+                  fieldbackground=[("readonly", "#ffffff")],
+                  foreground=[("readonly", self._LEFT_FG)])
+        canvas = tk.Canvas(parent, bg=self._LEFT_BG,
+                           highlightthickness=0, yscrollincrement=24)
+        scrollbar = self._thin_scrollbar(parent, command=self._basic_yview)
         self._basic_canvas = canvas
-        inner = tk.Frame(canvas, bg="white")
+        inner = tk.Frame(canvas, bg=self._LEFT_BG)
         self._basic_inner = inner
         window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
         self._basic_window_id = window_id
@@ -2219,511 +2378,631 @@ class EditorWindow(tk.Toplevel):
         canvas.bind("<Configure>",
                     lambda e: canvas.itemconfigure(window_id, width=e.width))
         canvas.configure(yscrollcommand=scrollbar.set)
-        # Step16 根因修正：捲軸必須先 pack 保留 12px。舊順序 canvas
-        # (expand, req 寬>欄寬) 先佔滿整欄，捲軸 parcel=0 未 mapped；
-        # 自動隱藏邏輯又以 winfo_ismapped 判斷、re-pack 不改順序，
-        # 展開後永遠叫不回來。改恆顯示細捲軸（width=12 照原版），
-        # 展開溢出必可見可拖、版面不跳動。
+        # 捲軸先 pack 保留寬度，否則 expand 的 canvas 先佔滿整欄
         scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
         self._basic_scrollbar = scrollbar
 
-        # ---- 鍵盤命令（Step10 表單欄位照原版截圖）
-        sec = self._accordion(inner, "鍵盤命令")  # video6 預設收合
-        head = ttk.Frame(sec)
-        head.pack(fill="x", padx=8, pady=(4, 0))
-        for text, w in (("按鍵", 10), ("類型", 8), ("執行次數", 8)):
-            ttk.Label(head, text=text, font=FONT_SMALL, width=w).pack(side="left")
-        row = self._form_row(sec)
-        self._kb_key = self._entry(row, 9, "")
-        self._kb_type = ttk.Combobox(row, values=["按鍵", "按下", "彈起"],
-                                     state="readonly", width=6, font=FONT)
+        # ---- 鍵盤命令（f_002 量測：key x126 w89、類型 x224 w61、
+        # 次數 x295 w60、插入 x366 w63；內容左緣 x122 為原點）
+        sec = self._accordion(inner, "鍵盤命令")
+        row = self._left_row(sec, [93, 71, 74, 5, 63], row_h=18)
+        for i, text in enumerate(("按 鍵", "類 型", "執行次數")):
+            self._left_label(row, text).grid(row=0, column=i, sticky="w")
+        row = self._left_row(sec, [93, 71, 74, 5, 63])
+        self._kb_key, _h = self._left_entry(row, 89)
+        _h.grid(row=0, column=0, sticky="w")
+        self._kb_type, _h = self._left_combo(row, ["按鍵", "按下", "彈起"], 61)
         self._kb_type.current(0)
-        self._kb_type.pack(side="left", padx=2)
-        self._kb_count = self._entry(row, 4, "1")
-        self._insert_button(row, self._insert_keyboard)
-        # DIALOG 148 無擷取按鈕；按鍵欄雙擊擷取（不佔表單列高）
-        ttk.Label(sec, text="在[其他命令]中可以設定模擬方式", font=FONT_SMALL,
-                  foreground="#333333").pack(anchor="w", padx=8, pady=2)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "按鍵組合")
-        self._kb_combo = self._entry(row, 12, "無")
-        self._insert_button(row, self._insert_combo)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec)
-        self._kb_wait_mode = ttk.Combobox(
-            row, values=["腳本暫停，按任意鍵繼續", "腳本暫停，把按鍵碼存入變數"],
-            state="readonly", width=24, font=FONT)
+        _h.grid(row=0, column=1, sticky="w")
+        self._kb_count, _h = self._left_entry(row, 60, "1")
+        _h.grid(row=0, column=2, sticky="w")
+        self._insert_button(row, self._insert_keyboard).grid(
+            row=0, column=4, sticky="e")
+        self._left_note(sec, "在[其他命令]中可以設定模擬方式")
+        self._left_sep(sec)
+        row = self._left_row(sec, [84, 149, 10, 63])
+        self._left_label(row, "按鍵組合").grid(row=0, column=0, sticky="w")
+        self._kb_combo, _h = self._left_entry(row, 149, "無")
+        _h.grid(row=0, column=1, sticky="w")
+        self._insert_button(row, self._insert_combo).grid(
+            row=0, column=3, sticky="e")
+        self._left_sep(sec)
+        # 等待按鍵：下拉+變數兩列，插入鈕跨兩列置中（f_002）
+        block = tk.Frame(sec, bg=self._LEFT_BG)
+        block.pack(fill="x")
+        for i, w in enumerate([133, 97, 13, 63]):
+            block.columnconfigure(i, minsize=w)
+        block.rowconfigure(0, minsize=25)
+        block.rowconfigure(1, minsize=25)
+        self._kb_wait_mode, _h = self._left_combo(
+            block, ["腳本暫停，按任意鍵繼續", "腳本暫停，把按鍵碼存入變數"],
+            222)
         self._kb_wait_mode.current(0)
-        self._kb_wait_mode.pack(side="left", padx=2)
-        self._insert_button(row, self._insert_waitkey)
-        row = self._form_row(sec, "把按鍵碼存入變數")
-        self._kb_wait_var = self._entry(row, 12, "")
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        ttk.Label(sec, text="查詢按鍵碼", font=FONT_SMALL).pack(pady=(4, 0))
-        row = self._form_row(sec, "按鍵")
-        self._kb_query = self._entry(row, 6, "")
-        ttk.Label(row, text="= 按鍵碼", font=FONT_SMALL).pack(side="left", padx=2)
-        self._kb_query_result = ttk.Label(row, text="", font=FONT, width=5)
-        self._kb_query_result.pack(side="left", padx=2)
-        # 原圖查詢按鍵碼無「查詢」鈕：輸入即時顯示（同查詢滑鼠代碼）
+        _h.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self._left_label(block, "把按鍵碼存入變數").grid(
+            row=1, column=0, sticky="w")
+        self._kb_wait_var, _h = self._left_entry(block, 97)
+        _h.grid(row=1, column=1, sticky="w")
+        self._insert_button(block, self._insert_waitkey).grid(
+            row=0, column=3, rowspan=2, sticky="e")
+        self._left_sep(sec)
+        self._left_label(sec, "查詢按鍵碼").pack(pady=(0, 4))
+        row = self._left_row(sec, [46, 106, 79, 75])
+        self._left_label(row, "按鍵").grid(row=0, column=0, sticky="w")
+        self._kb_query, _h = self._left_entry(row, 106)
+        _h.grid(row=0, column=1, sticky="w")
+        self._left_label(row, "= 按鍵碼").grid(row=0, column=2, sticky="w",
+                                             padx=(8, 0))
+        self._kb_query_result = self._left_label(row, "")
+        self._kb_query_result.configure(bg="#ffffff", anchor="w")
+        self._kb_query_result.grid(row=0, column=3, sticky="nsew")
         self._kb_query.trace_add(
             "write", lambda *_a: self._query_keycode())
-        links = ttk.Frame(sec)
-        links.pack(anchor="w", padx=8, pady=(4, 4))
-        for _txt in ("如何選擇模擬方式", "如何使用鍵盤命令？", "例子"):  # video7
-            _lb = tk.Label(links, text=_txt, font=FONT_SMALL,
-                           foreground="#0000cc", cursor="hand2", underline=True)
-            _lb.pack(side="left", padx=(0, 10))
-            _lb.bind("<Button-1>", lambda _e: self.open_learning())
+        self._left_sep(sec)
+        self._left_links(sec, ("如何選擇模擬方式", "如何使用鍵盤命令",
+                               "例子"), align="spread")
 
-        # ---- 滑鼠命令（Step10 表單欄位照原版截圖）
+        # ---- 滑鼠命令（f_003/f_004 量測）
         sec = self._accordion(inner, "滑鼠命令")
-        head = ttk.Frame(sec)
-        head.pack(fill="x", padx=8, pady=(4, 0))
-        for text, w in (("滑鼠動作", 14), ("執行次數", 8)):
-            ttk.Label(head, text=text, font=FONT_SMALL, width=w).pack(side="left")
-        row = self._form_row(sec)
-        self._ms_action = ttk.Combobox(
-            row, values=["左鍵單擊", "右鍵單擊", "中鍵單擊", "左鍵雙擊",
-                         "左鍵按下", "左鍵彈起", "右鍵按下", "右鍵彈起",
-                         "中鍵按下", "中鍵彈起"],  # STRING 108 順序
-            state="readonly", width=12, font=FONT)
+        row = self._left_row(sec, [15, 131, 82, 15, 63], row_h=18)
+        self._left_label(row, "滑鼠動作").grid(row=0, column=1, sticky="w")
+        self._left_label(row, "執行次數").grid(row=0, column=2, sticky="w")
+        row = self._left_row(sec, [15, 131, 82, 15, 63])
+        self._ms_action, _h = self._left_combo(
+            row, ["左鍵單擊", "右鍵單擊", "中鍵單擊", "左鍵雙擊",
+                  "左鍵按下", "左鍵彈起", "右鍵按下", "右鍵彈起",
+                  "中鍵按下", "中鍵彈起"], 122)
         self._ms_action.current(0)
-        self._ms_action.pack(side="left", padx=2)
-        self._ms_count = self._entry(row, 5, "1")
-        self._insert_button(row, self._insert_mouse_action)
-        ttk.Label(sec, text="在[其他命令]中可以設定模擬方式", font=FONT_SMALL,
-                  foreground="#333333").pack(anchor="w", padx=8, pady=2)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        ttk.Label(sec, text="滑鼠移到  坐標（在上方工具列中抓點）",
-                  font=FONT_SMALL).pack(anchor="w", padx=8)
-        row = self._form_row(sec)
-        self._ms_point = ttk.Combobox(row, values=[], width=20, font=FONT)
-        # video7 顯示抓取預設 P1：X=358 Y=230；但未實際抓取/編輯前
-        # 不可插入（保留工人C 原則，防插入假座標），抓取或改值後更新
+        _h.grid(row=0, column=1, sticky="w")
+        self._ms_count, _h = self._left_entry(row, 72, "1")
+        _h.grid(row=0, column=2, sticky="w")
+        self._insert_button(row, self._insert_mouse_action).grid(
+            row=0, column=4, sticky="e")
+        self._left_note(sec, "在[其他命令]中可以設定模擬方式")
+        self._left_sep(sec)
+        self._left_label(sec, "滑鼠移到  坐 標（在上方工具列中抓點）").pack(
+            anchor="w", padx=(15, 0), pady=(0, 4))
+        row = self._left_row(sec, [22, 206, 15, 63])
+        self._ms_point, _h = self._left_combo(row, [], 206, readonly=False)
+        # video7 顯示抓取預設 P1：X=358 Y=230；未實際抓取/編輯前
+        # 不可插入（防插入假座標），抓取或改值後更新
         self._ms_point.set("P1：X=358 Y=230")
         self._ms_point_preset = True
-        self._ms_point.pack(side="left", padx=2)
+        _h.grid(row=0, column=1, sticky="w")
         self._ms_point.bind("<KeyRelease>", lambda _e:
                             setattr(self, "_ms_point_preset", False))
         self._ms_point.bind("<<ComboboxSelected>>", lambda _e:
                             setattr(self, "_ms_point_preset", False))
-        self._insert_button(row, self._insert_moveto)
-        ttk.Label(sec, text="在[其他命令]中可以設定模擬方式", font=FONT_SMALL,
-                  foreground="#333333").pack(anchor="w", padx=8, pady=2)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        ttk.Label(sec, text="滑鼠相對移動  坐標", font=FONT_SMALL).pack(
-            anchor="w", padx=8)
-        row = self._form_row(sec)
-        ttk.Label(row, text="DX=", font=FONT_SMALL).pack(side="left")
-        self._ms_dx = self._entry(row, 5, "0")
-        ttk.Label(row, text="DY=", font=FONT_SMALL).pack(side="left", padx=(6, 0))
-        self._ms_dy = self._entry(row, 5, "0")
+        self._insert_button(row, self._insert_moveto).grid(
+            row=0, column=3, sticky="e")
+        self._left_note(sec, "在[其他命令]中可以設定模擬方式")
+        self._left_sep(sec)
+        self._left_label(sec, "滑鼠相對移動  坐 標").pack(
+            anchor="w", padx=(15, 0), pady=(0, 4))
+        row = self._left_row(sec, [45, 59, 37, 59, 43, 63])
+        self._left_label(row, "DX=").grid(row=0, column=0, sticky="w",
+                                         padx=(8, 0))
+        self._ms_dx, _h = self._left_entry(row, 59, "0")
+        _h.grid(row=0, column=1, sticky="w")
+        self._left_label(row, "DY=").grid(row=0, column=2, sticky="w",
+                                         padx=(8, 0))
+        self._ms_dy, _h = self._left_entry(row, 59, "0")
+        _h.grid(row=0, column=3, sticky="w")
         self._insert_button(row, lambda: self.insert_code(
             "MoveR %s,%s\n" % (self._ms_dx.get().strip() or "0",
-                                self._ms_dy.get().strip() or "0")))
-        ttk.Label(sec, text="在[其他命令]中可以設定模擬方式", font=FONT_SMALL,
-                  foreground="#333333").pack(anchor="w", padx=8, pady=2)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "滑鼠滾輪")
-        self._ms_wheel_dir = ttk.Combobox(row, values=["向上", "向下"],
-                                          state="readonly", width=6, font=FONT)
+                                self._ms_dy.get().strip() or "0"))).grid(
+            row=0, column=5, sticky="e")
+        self._left_note(sec, "在[其他命令]中可以設定模擬方式")
+        self._left_sep(sec)
+        row = self._left_row(sec, [82, 53, 43, 51, 14, 63])
+        self._left_label(row, "滑鼠滾輪").grid(row=0, column=0, sticky="w",
+                                             padx=(8, 0))
+        self._ms_wheel_dir, _h = self._left_combo(row, ["向上", "向下"], 53)
         self._ms_wheel_dir.current(0)
-        self._ms_wheel_dir.pack(side="left", padx=2)
-        ttk.Label(row, text="滾動", font=FONT_SMALL).pack(side="left", padx=2)
-        self._ms_wheel = self._entry(row, 4, "1")
-        self._insert_button(row, self._insert_wheel)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
+        _h.grid(row=0, column=1, sticky="w")
+        self._left_label(row, "滾動").grid(row=0, column=2, sticky="w",
+                                         padx=(8, 0))
+        self._ms_wheel, _h = self._left_entry(row, 51, "1")
+        _h.grid(row=0, column=3, sticky="w")
+        self._insert_button(row, self._insert_wheel).grid(
+            row=0, column=5, sticky="e")
+        self._left_sep(sec)
         self._ms_save_mode = tk.StringVar(value="SaveMousePos")
-        row = ttk.Frame(sec)
-        row.pack(fill="x", padx=8, pady=2)
-        radio_col = ttk.Frame(row)
-        radio_col.pack(side="left")
-        ttk.Radiobutton(radio_col, text="保存當前滑鼠所在的位置",
-                        variable=self._ms_save_mode, value="SaveMousePos",
-                        ).pack(anchor="w")
-        ttk.Radiobutton(radio_col, text="恢復上次保存的滑鼠位置",
-                        variable=self._ms_save_mode, value="RestoreMousePos",
-                        ).pack(anchor="w")
+        row = self._left_row(sec, [221, 22, 63], row_h=44)
+        self._left_radios(row, self._ms_save_mode,
+                          [("保存當前滑鼠所在的位置", "SaveMousePos"),
+                           ("恢復上次保存的滑鼠位置", "RestoreMousePos")]
+                          ).grid(row=0, column=0, sticky="w", padx=(8, 0))
         self._insert_button(row, lambda: self.insert_code(
-            self._ms_save_mode.get() + "\n"))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
+            self._ms_save_mode.get() + "\n")).grid(
+            row=0, column=2, sticky="e")
+        self._left_sep(sec)
         self._ms_lock_mode = tk.StringVar(value="LockMouse")
-        row = ttk.Frame(sec)
-        row.pack(fill="x", padx=8, pady=2)
-        radio_col = ttk.Frame(row)
-        radio_col.pack(side="left")
-        ttk.Radiobutton(radio_col, text="鎖定滑鼠位置",
-                        variable=self._ms_lock_mode, value="LockMouse",
-                        ).pack(anchor="w")
-        ttk.Radiobutton(radio_col, text="解除滑鼠鎖定",
-                        variable=self._ms_lock_mode, value="UnlockMouse",
-                        ).pack(anchor="w")
+        row = self._left_row(sec, [221, 22, 63], row_h=44)
+        self._left_radios(row, self._ms_lock_mode,
+                          [("鎖定滑鼠位置", "LockMouse"),
+                           ("解除滑鼠鎖定", "UnlockMouse")]
+                          ).grid(row=0, column=0, sticky="w", padx=(8, 0))
         self._insert_button(row, lambda: self.insert_code(
-            self._ms_lock_mode.get() + "\n"))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec)
-        self._ms_wait_mode = ttk.Combobox(
-            row, values=["腳本暫停，按任意滑鼠鍵繼續",
-                         "腳本暫停，把滑鼠代碼存入變數"],
-            state="readonly", width=24, font=FONT)
+            self._ms_lock_mode.get() + "\n")).grid(
+            row=0, column=2, sticky="e")
+        self._left_sep(sec)
+        block = tk.Frame(sec, bg=self._LEFT_BG)
+        block.pack(fill="x")
+        for i, w in enumerate([149, 72, 22, 63]):
+            block.columnconfigure(i, minsize=w)
+        block.rowconfigure(0, minsize=25)
+        block.rowconfigure(1, minsize=25)
+        self._ms_wait_mode, _h = self._left_combo(
+            block, ["腳本暫停，按任意滑鼠鍵繼續",
+                    "腳本暫停，把滑鼠代碼存入變數"], 221)
         self._ms_wait_mode.current(0)
-        self._ms_wait_mode.pack(side="left", padx=2)
-        self._insert_button(row, self._insert_waitclick)
-        row = self._form_row(sec, "把滑鼠代碼存入變數")
-        self._ms_wait_var = self._entry(row, 12, "")
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        ttk.Label(sec, text="查詢滑鼠代碼", font=FONT_SMALL).pack(pady=(4, 0))
-        row = self._form_row(sec, "滑鼠")
-        self._ms_query = ttk.Combobox(
-            row, values=["選擇滑鼠動作", "左鍵按下", "左鍵彈起", "左鍵雙擊",
-                         "右鍵按下", "右鍵彈起", "右鍵雙擊", "中鍵按下",
-                         "中鍵彈起", "中鍵雙擊", "滾輪向下滾動",
-                         "滾輪向上滾動"],  # STRING 62060
-            state="readonly", width=15, font=FONT)
+        _h.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self._left_label(block, "把滑鼠代碼存入變數").grid(
+            row=1, column=0, sticky="w")
+        self._ms_wait_var, _h = self._left_entry(block, 72)
+        _h.grid(row=1, column=1, sticky="w")
+        self._insert_button(block, self._insert_waitclick).grid(
+            row=0, column=3, rowspan=2, sticky="e")
+        self._left_sep(sec)
+        self._left_label(sec, "查詢滑鼠代碼").pack(pady=(0, 4))
+        row = self._left_row(sec, [44, 124, 63, 75])
+        self._left_label(row, "滑鼠").grid(row=0, column=0, sticky="w",
+                                         padx=(8, 0))
+        self._ms_query, _h = self._left_combo(
+            row, ["選擇滑鼠動作", "左鍵按下", "左鍵彈起", "左鍵雙擊",
+                  "右鍵按下", "右鍵彈起", "右鍵雙擊", "中鍵按下",
+                  "中鍵彈起", "中鍵雙擊", "滾輪向下滾動",
+                  "滾輪向上滾動"], 124)
         self._ms_query.current(0)
-        self._ms_query.pack(side="left", padx=2)
+        _h.grid(row=0, column=1, sticky="w")
         self._ms_query.bind("<<ComboboxSelected>>", self._query_mousecode)
-        ttk.Label(row, text="= 代碼", font=FONT_SMALL).pack(side="left", padx=2)
-        self._ms_query_result = ttk.Label(row, text="", font=FONT, width=5)
-        self._ms_query_result.pack(side="left", padx=2)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "把當前滑鼠坐標存放到變數中")
-        self._insert_button(row, lambda: self.insert_code(
+        self._left_label(row, "= 代碼").grid(row=0, column=2, sticky="w",
+                                           padx=(8, 0))
+        self._ms_query_result = self._left_label(row, "")
+        self._ms_query_result.configure(bg="#ffffff")
+        self._ms_query_result.grid(row=0, column=3, sticky="nsew")
+        self._left_sep(sec)
+        block = tk.Frame(sec, bg=self._LEFT_BG)
+        block.pack(fill="x")
+        for i, w in enumerate([54, 56, 58, 55, 20, 63]):
+            block.columnconfigure(i, minsize=w)
+        block.rowconfigure(0, minsize=20)
+        block.rowconfigure(1, minsize=25)
+        self._left_label(block, "把當前滑鼠坐標存放到變數中").grid(
+            row=0, column=0, columnspan=4, sticky="w")
+        self._left_label(block, "X坐標").grid(row=1, column=0, sticky="w")
+        self._ms_pos_x, _h = self._left_entry(block, 56, "x")
+        _h.grid(row=1, column=1, sticky="w")
+        self._left_label(block, "Y坐標").grid(row=1, column=2, sticky="w",
+                                            padx=(8, 0))
+        self._ms_pos_y, _h = self._left_entry(block, 55, "y")
+        _h.grid(row=1, column=3, sticky="w")
+        self._insert_button(block, lambda: self.insert_code(
             "GetCursorPos %s,%s\n" % (self._ms_pos_x.get().strip() or "x",
-                                       self._ms_pos_y.get().strip() or "y")))
-        row = self._form_row(sec)
-        ttk.Label(row, text="X坐標", font=FONT_SMALL).pack(side="left")
-        self._ms_pos_x = self._entry(row, 6, "x")
-        ttk.Label(row, text="Y坐標", font=FONT_SMALL).pack(side="left", padx=(6, 0))
-        self._ms_pos_y = self._entry(row, 6, "y")
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec)
-        ttk.Label(row, text="將滑鼠形狀特徵碼以", font=FONT_SMALL).pack(side="left")
-        self._ms_shape_mode = ttk.Combobox(row, values=["預設方式", "方式1"],  # STRING 62095
-                                           state="readonly", width=9, font=FONT)
+                                       self._ms_pos_y.get().strip() or "y"))
+                            ).grid(row=0, column=5, rowspan=2, sticky="e")
+        self._left_sep(sec)
+        block = tk.Frame(sec, bg=self._LEFT_BG)
+        block.pack(fill="x")
+        for i, w in enumerate([89, 57, 82, 15, 63]):
+            block.columnconfigure(i, minsize=w)
+        block.rowconfigure(0, minsize=25)
+        block.rowconfigure(1, minsize=25)
+        self._left_label(block, "將滑鼠形狀特徵碼以").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        self._ms_shape_mode, _h = self._left_combo(
+            block, ["預設方式", "方式1"], 82)
         self._ms_shape_mode.current(0)
-        self._ms_shape_mode.pack(side="left", padx=2)
-        self._insert_button(row, lambda: self.insert_code(
+        _h.grid(row=0, column=2, sticky="w", pady=(0, 4))
+        self._left_label(block, "保存到變數").grid(row=1, column=0,
+                                                 sticky="w")
+        self._ms_shape_var, _h = self._left_entry(block, 138, "var")
+        _h.grid(row=1, column=1, columnspan=2, sticky="w")
+        self._insert_button(block, lambda: self.insert_code(
             "%s = GetCursorShape(0)\n"
-            % (self._ms_shape_var.get().strip() or "var")))
-        row = self._form_row(sec, "保存到變數")
-        self._ms_shape_var = self._entry(row, 12, "var")
-        links = ttk.Frame(sec)
-        links.pack(anchor="w", padx=8, pady=(4, 4))
-        for _txt in ("如何選擇模擬方式", "如何使用滑鼠命令", "例子"):
-            _lb = tk.Label(links, text=_txt, font=FONT_SMALL,
-                           foreground="#0000cc", cursor="hand2", underline=True)
-            _lb.pack(side="left", padx=(0, 10))
-            _lb.bind("<Button-1>", lambda _e: self.open_learning())
+            % (self._ms_shape_var.get().strip() or "var"))).grid(
+            row=0, column=4, rowspan=2, sticky="e")
+        self._left_sep(sec)
+        self._left_links(sec, ("如何選擇模擬方式", "如何使用滑鼠命令",
+                               "例子"), align="spread")
 
-        # ---- 控制命令（影片 f004/f005、DIALOG 151 原文欄位）
+        # ---- 控制命令（f_005 量測）
         sec = self._accordion(inner, "控制命令")
-        row = self._form_row(sec, "如果點")
-        self._ctl_point = ttk.Combobox(row, values=[],
-                                       width=16, font=FONT)
-        self._ctl_point.set("P1：X=358 Y=230")  # video7 預設顯示（同上原則）
+        row = self._left_row(sec, [55, 140, 48, 63], pady=(0, 4))
+        self._left_label(row, "如果點").grid(row=0, column=0, sticky="w")
+        self._ctl_point, _h = self._left_combo(row, [], 140, readonly=False)
+        self._ctl_point.set("P1：X=358 Y=230")
         self._ctl_preset = True
-        self._ctl_point.pack(side="left", padx=2)
+        _h.grid(row=0, column=1, sticky="w")
         self._ctl_point.bind("<KeyRelease>", lambda _e:
                              setattr(self, "_ctl_preset", False))
-        ttk.Label(row, text="的顏色", font=FONT_SMALL).pack(side="left", padx=2)
-        row = self._form_row(sec)
-        self._ctl_color_mode = ttk.Combobox(
-            row, values=["=", "<>", "≈"],  # STRING 160：0等於/1不等於/2大約等於
-            state="readonly", width=4, font=FONT)
+        self._left_label(row, "的顏色").grid(row=0, column=2, sticky="w",
+                                           padx=(8, 0))
+        row = self._left_row(sec, [46, 32, 100, 43, 18, 63])
+        self._ctl_color_mode, _h = self._left_combo(
+            row, ["=", "<>", "≈"], 46)
         self._ctl_color_mode.current(0)
-        self._ctl_color_mode.pack(side="left", padx=2)
-        self._ctl_swatch = tk.Label(row, text="  ", bg="#000000",  # video7 黑色塊
+        _h.grid(row=0, column=0, sticky="w")
+        self._ctl_swatch = tk.Label(row, text="", bg="#000000",
                                     relief="solid", borderwidth=1)
-        self._ctl_swatch.pack(side="left", padx=2)
-        self._ctl_color_var = tk.StringVar(value="P1：F2F2F2")  # video7 預設顯示
-        self._ctl_color = ttk.Combobox(
-            row, textvariable=self._ctl_color_var,
-            values=[], width=12, font=FONT)
-        self._ctl_color.pack(side="left", padx=2)
-        self._ctl_color_var.trace_add("write", lambda *a: self._ctl_swatch_bg())
-        ttk.Label(row, text="則執行", font=FONT_SMALL).pack(side="left")
-        self._insert_button(row, self._insert_ifcolor)
-        ttk.Label(sec, text="注意：上方工具列中可以抓點的坐標和顏色",
-                  font=FONT_SMALL).pack(anchor="w", padx=8, pady=2)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "準備循環執行")
-        self._ctl_loop = self._entry(row, 8, "1")
-        ttk.Label(row, text="遍", font=FONT_SMALL).pack(side="left")
+        self._ctl_swatch.grid(row=0, column=1, sticky="nsew",
+                              padx=(2, 2), pady=2)
+        self._ctl_color_var = tk.StringVar(value="P1：F2F2F2")
+        self._ctl_color, _h = self._left_combo(row, [], 100,
+                                               readonly=False)
+        self._ctl_color.configure(textvariable=self._ctl_color_var)
+        _h.grid(row=0, column=2, sticky="w")
+        self._ctl_color_var.trace_add("write",
+                                      lambda *a: self._ctl_swatch_bg())
+        self._left_label(row, "則執行").grid(row=0, column=3, sticky="w",
+                                           padx=(4, 0))
+        self._insert_button(row, self._insert_ifcolor).grid(
+            row=0, column=5, sticky="e")
+        self._left_note(sec, "注意：上方工具列中可以抓點的坐標和顏色")
+        self._left_sep(sec)
+        row = self._left_row(sec, [99, 71, 73, 63])
+        self._left_label(row, "準備循環執行").grid(row=0, column=0,
+                                                 sticky="w")
+        self._ctl_loop, _h = self._left_entry(row, 71, "1")
+        _h.grid(row=0, column=1, sticky="w")
+        self._left_label(row, "遍").grid(row=0, column=2, sticky="w",
+                                       padx=(8, 0))
         self._insert_button(row, lambda: self.insert_code(
-            "For %s\n    \nNext\n" % (self._ctl_loop.get().strip() or "1")))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "如果運算式")
-        self._ctl_if = self._entry(row, 18, "")
-        row2 = self._form_row(sec, "取值為真，則")
-        self._ctl_if_action = ttk.Combobox(
-            row2, values=["執行後面的語句"], state="readonly",
-            width=15, font=FONT)
+            "For %s\n    \nNext\n" % (self._ctl_loop.get().strip() or "1"))
+                            ).grid(row=0, column=3, sticky="e")
+        self._left_sep(sec)
+        block = tk.Frame(sec, bg=self._LEFT_BG)
+        block.pack(fill="x")
+        for i, w in enumerate([101, 135, 7, 63]):
+            block.columnconfigure(i, minsize=w)
+        block.rowconfigure(0, minsize=25)
+        block.rowconfigure(1, minsize=25)
+        self._left_label(block, "如果運算式").grid(row=0, column=0,
+                                                 sticky="w")
+        self._ctl_if, _h = self._left_entry(block, 135)
+        _h.grid(row=0, column=1, sticky="w", pady=(0, 4))
+        self._left_label(block, "取值為真，則").grid(row=1, column=0,
+                                                   sticky="w")
+        self._ctl_if_action, _h = self._left_combo(
+            block, ["執行後面的語句"], 128)
         self._ctl_if_action.current(0)
-        self._ctl_if_action.pack(side="left", padx=2)
-        self._insert_button(row2, lambda: self.insert_code(
+        _h.grid(row=1, column=1, sticky="w")
+        self._insert_button(block, lambda: self.insert_code(
             "If %s Then\n    \nEnd If\n"
-            % (self._ctl_if.get().strip() or "x > 0")))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
+            % (self._ctl_if.get().strip() or "x > 0"))).grid(
+            row=0, column=3, rowspan=2, sticky="e")
+        self._left_sep(sec)
         self._ctl_jump_mode = tk.StringVar(value="Goto")
-        row = ttk.Frame(sec)
-        row.pack(fill="x", padx=8, pady=2)
-        col = ttk.Frame(row)
-        col.pack(side="left")
-        ttk.Radiobutton(col, text="跳轉到標記", variable=self._ctl_jump_mode,
-                        value="Goto").pack(anchor="w")
-        ttk.Radiobutton(col, text="調用副程式", variable=self._ctl_jump_mode,
-                        value="Call").pack(anchor="w")
-        self._ctl_label = ttk.Combobox(row, values=[], width=13, font=FONT)  # video7 下拉
-        self._ctl_label.pack(side="left", padx=2)
-        self._insert_button(row, lambda: self._insert_control_jump("jump"))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
+        row = self._left_row(sec, [108, 124, 11, 63], row_h=44)
+        self._left_radios(row, self._ctl_jump_mode,
+                          [("跳轉到標記", "Goto"),
+                           ("調用副程式", "Call")]
+                          ).grid(row=0, column=0, sticky="w", padx=(8, 0))
+        self._ctl_label, _h = self._left_combo(row, [], 124,
+                                               readonly=False)
+        _h.grid(row=0, column=1, sticky="w")
+        self._insert_button(row, lambda: self._insert_control_jump("jump")
+                            ).grid(row=0, column=3, sticky="e")
+        self._left_sep(sec)
         self._ctl_def_mode = tk.StringVar(value="Rem")
-        row = ttk.Frame(sec)
-        row.pack(fill="x", padx=8, pady=2)
-        col = ttk.Frame(row)
-        col.pack(side="left")
-        ttk.Radiobutton(col, text="標 記", variable=self._ctl_def_mode,
-                        value="Rem").pack(anchor="w")
-        ttk.Radiobutton(col, text="副程式", variable=self._ctl_def_mode,
-                        value="Sub").pack(anchor="w")
-        self._ctl_def_label = ttk.Combobox(row, values=[], width=13, font=FONT)
-        self._ctl_def_label.pack(side="left", padx=2)
-        self._insert_button(row, lambda: self._insert_control_jump("def"))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "腳本停止運行")
-        self._insert_button(row, lambda: self.insert_code("EndScript\n"))
-        links = ttk.Frame(sec)
-        links.pack(anchor="w", padx=8, pady=(4, 4))
-        for _txt in ("如何使用控制命令？", "例子"):
-            _lb = tk.Label(links, text=_txt, font=FONT_SMALL,
-                           foreground="#0000cc", cursor="hand2", underline=True)
-            _lb.pack(side="left", padx=(0, 10))
-            _lb.bind("<Button-1>", lambda _e: self.open_learning())
+        row = self._left_row(sec, [108, 120, 15, 63], row_h=44)
+        self._left_radios(row, self._ctl_def_mode,
+                          [("標 記", "Rem"), ("副程式", "Sub")]
+                          ).grid(row=0, column=0, sticky="w", padx=(8, 0))
+        # f_005 標記列為純輸入框（無下拉箭頭）
+        self._ctl_def_label, _h = self._left_entry(row, 120)
+        _h.grid(row=0, column=1, sticky="w")
+        self._insert_button(row, lambda: self._insert_control_jump("def")
+                            ).grid(row=0, column=3, sticky="e")
+        self._left_sep(sec)
+        row = self._left_row(sec, [243, 63])
+        self._left_label(row, "腳本停止運行").grid(row=0, column=0,
+                                                 sticky="w")
+        self._insert_button(row, lambda: self.insert_code("EndScript\n")
+                            ).grid(row=0, column=1, sticky="e")
+        self._left_sep(sec)
+        self._left_links(sec, ("如何使用控制命令？", "例子"),
+                         align="right")
 
-        # ---- 顏色/圖形命令（影片 f005、DIALOG 1004、command.xml 顏色節點）
+        # ---- 顏色/圖形命令（f_006 量測：下拉 x132 w217、圖示框
+        # x145-405 底 #dfdfdf、返回值框 x191 w228 置中）
         sec = self._accordion(inner, "顏色/圖形命令")
-        row = self._form_row(sec)
-        self._color_action = ttk.Combobox(
-            row, values=["得到指定點顏色", "找色", "模糊找色", "中心找色",
-                         "找圖", "查找含透明色的圖形"],
-            state="readonly", width=22, font=FONT)
+        row = self._left_row(sec, [10, 217, 16, 63])
+        self._color_action, _h = self._left_combo(
+            row, ["得到指定點顏色", "找色", "模糊找色", "中心找色",
+                  "找圖", "查找含透明色的圖形"], 217)
         self._color_action.current(0)
-        self._color_action.pack(side="left", padx=2)
+        _h.grid(row=0, column=1, sticky="w")
         self._color_action.bind("<<ComboboxSelected>>",
                                 lambda _e: self._show_color_form())
-        self._insert_button(row, self._insert_color_action)
+        self._insert_button(row, self._insert_color_action).grid(
+            row=0, column=3, sticky="e")
         self._color_forms = {}
-        # -- 得到指定點顏色：座標圖示（0,0 原點、X/Y 輸入、十字綠點）
-        form = ttk.Frame(sec)
+        form = tk.Frame(sec, bg=self._LEFT_BG)
         self._color_forms["得到指定點顏色"] = form
-        ttk.Label(form, text="得到屏幕指定點的顏色：", font=FONT_SMALL).pack(
-            anchor="w", padx=8, pady=2)
-        diagram = tk.Canvas(form, height=132, bg="white",  # video7 白底十字圖
-                            highlightbackground="#8a94b8", highlightthickness=1)
-        diagram.pack(fill="x", padx=10, pady=2)
-        self._gp_x = tk.StringVar(value="10")   # 影片 f005 X=10
-        self._gp_y = tk.StringVar(value="5")    # 影片 f005 Y=5
+        self._left_label(form, "得到屏幕指定點的顏色：").pack(
+            anchor="w", padx=(15, 0), pady=(6, 4))
+        diagram = tk.Canvas(form, width=260, height=140, bg="#dfdfdf",
+                            highlightbackground="#9098b8",
+                            highlightthickness=1)
+        diagram.pack(fill="x", padx=21, pady=2)
+        self._gp_x = tk.StringVar(value="10")
+        self._gp_y = tk.StringVar(value="5")
         self._color_return = tk.StringVar(value="GetColor")
+        # 輸入框只建一次、重繪只移位（舊版每次 Configure 新建
+        # Entry 疊在 canvas 上，是殘影/疊影來源之一）
+        _y_entry = tk.Entry(diagram, textvariable=self._gp_y, font=FONT,
+                            bg="#ffffff", fg=self._LEFT_FG, relief="flat",
+                            borderwidth=0, highlightthickness=1,
+                            highlightbackground="#f0f0f0",
+                            justify="center", width=12)
+        _x_entry = tk.Entry(diagram, textvariable=self._gp_x, font=FONT,
+                            bg="#ffffff", fg=self._LEFT_FG, relief="flat",
+                            borderwidth=0, highlightthickness=1,
+                            highlightbackground="#f0f0f0",
+                            justify="center", width=12)
+        _y_win = diagram.create_window(0, 0, window=_y_entry,
+                                       width=128, height=25)
+        _x_win = diagram.create_window(0, 0, window=_x_entry,
+                                       width=128, height=25)
 
         def draw_diagram(_e=None):
-            diagram.delete("all")
+            diagram.delete("draw")
             w = max(diagram.winfo_width(), 260)
-            cx, cy = int(w * 0.68), 96  # 十字綠點（指定點）
-            diagram.create_rectangle(6, 6, 16, 16, fill="#999999",
-                                     outline="#555555")  # 原點小方塊
-            diagram.create_line(16, 11, 44, 11, arrow="last")   # X 軸向右
-            diagram.create_line(11, 16, 11, 42, arrow="last")   # Y 軸向下
-            diagram.create_text(24, 24, text="0,0", font=FONT_SMALL,
-                                anchor="w")
-            diagram.create_text(cx, 20, text="屏幕指定點的Y坐標",
-                                font=FONT_SMALL)
-            diagram.create_text(78, 86, text="屏幕指定點的X坐標",
-                                font=FONT_SMALL)
-            diagram.create_line(8, cy, w - 8, cy)               # 水平十字線
-            diagram.create_line(cx, 8, cx, 126)                 # 垂直十字線
+            cx, cy = int(w * 0.72), 102
+            diagram.create_rectangle(10, 10, 20, 20, fill="#999999",
+                                     outline="#555555", tags="draw")
+            diagram.create_line(20, 15, 48, 15, arrow="last", tags="draw")
+            diagram.create_line(15, 20, 15, 46, arrow="last", tags="draw")
+            diagram.create_text(28, 28, text="0,0", font=FONT_SMALL,
+                                anchor="w", tags="draw")
+            diagram.create_text(cx, 24, text="屏幕指定點的Y坐標",
+                                font=FONT_SMALL, tags="draw")
+            diagram.create_text(82, 92, text="屏幕指定點的X坐標",
+                                font=FONT_SMALL, tags="draw")
+            diagram.create_line(0, cy, w, cy, tags="draw")
+            diagram.create_line(cx, 0, cx, 140, tags="draw")
             for dx, dy in ((-12, -12), (12, -12), (-12, 12), (12, 12)):
                 diagram.create_line(cx + dx, cy + dy,
-                                    cx + dx - (6 if dx > 0 else -6), cy + dy)
+                                    cx + dx - (6 if dx > 0 else -6),
+                                    cy + dy, tags="draw")
                 diagram.create_line(cx + dx, cy + dy, cx + dx,
-                                    cy + dy - (6 if dy > 0 else -6))
+                                    cy + dy - (6 if dy > 0 else -6),
+                                    tags="draw")
             diagram.create_rectangle(cx - 4, cy - 4, cx + 4, cy + 4,
-                                     fill="#00c000", outline="#006000")
-            y_entry = ttk.Entry(diagram, textvariable=self._gp_y, width=10,
-                                font=FONT, justify="center")
-            x_entry = ttk.Entry(diagram, textvariable=self._gp_x, width=14,
-                                font=FONT, justify="center")
-            diagram.create_window(cx, 40, window=y_entry)
-            diagram.create_window(78, 108, window=x_entry)
+                                     fill="#00c000", outline="#006000",
+                                     tags="draw")
+            diagram.coords(_y_win, cx, 48)
+            diagram.coords(_x_win, 82, 116)
+            diagram.tag_raise(_y_win)
+            diagram.tag_raise(_x_win)
         diagram.bind("<Configure>", draw_diagram)
-        ttk.Separator(form).pack(fill="x", padx=6, pady=3)
-        ttk.Label(form, text="返回值(變量名)：用字符串表示的顏色",
-                  font=FONT_SMALL).pack(anchor="w", padx=8)
-        ttk.Entry(form, textvariable=self._color_return, font=FONT,
-                  justify="center").pack(fill="x", padx=40, pady=3)
-        ttk.Label(form, text="⚠ 返回值顏色為十六進制字符串值",
-                  font=FONT_SMALL, foreground="#009000").pack(
-            anchor="w", padx=8, pady=2)
-        # -- 找色/找圖表單（切換下拉才顯示，插入碼照 command.xml 模板）
-        form = ttk.Frame(sec)
+        tk.Frame(form, bg=self._LEFT_FG_DARK, height=2).pack(
+            fill="x", pady=(10, 8))
+        self._left_label(form, "返回值(變量名)：用字符串表示的顏色").pack(
+            anchor="w", padx=(15, 0))
+        _ret_var, _h = self._left_entry(form, 228, justify="center")
+        self._color_return = _ret_var
+        _ret_var.set("GetColor")
+        _h.pack(padx=(39, 0), pady=(6, 6), anchor="w")
+        tk.Label(form, text="⚠ 返回值顏色為十六進制字符串值",
+                 font=FONT_SMALL, bg=self._LEFT_BG, fg="#398336").pack(
+            anchor="w", padx=(15, 0), pady=(2, 4))
+        # -- 找色/找圖表單（原版未在影片展開，排版推定同左欄欄寬）
+        form = tk.Frame(sec, bg=self._LEFT_BG)
         self._color_forms["找色"] = form
-        row = self._form_row(form, "找色範圍")
-        self._fc_rect = self._entry(row, 20, "0,0,1024,768")
-        row = self._form_row(form, "顏色(BGR)")
-        self._fc_color = self._entry(row, 10, "0000FF")
+        row = self._left_row(form, [84, 149, 73], pady=(6, 4))
+        self._left_label(row, "找色範圍").grid(row=0, column=0, sticky="w")
+        self._fc_rect, _h = self._left_entry(row, 149, "0,0,1024,768")
+        _h.grid(row=0, column=1, sticky="w")
+        row = self._left_row(form, [84, 149, 73])
+        self._left_label(row, "顏色(BGR)").grid(row=0, column=0,
+                                               sticky="w")
+        self._fc_color, _h = self._left_entry(row, 149, "0000FF")
+        _h.grid(row=0, column=1, sticky="w")
         for _name in ("模糊找色", "中心找色", "查找含透明色的圖形"):
             self._color_forms[_name] = form
-        form = ttk.Frame(sec)
+        form = tk.Frame(sec, bg=self._LEFT_BG)
         self._color_forms["找圖"] = form
-        row = self._form_row(form, "找圖範圍")
-        self._fp_rect = self._entry(row, 20, "0,0,1024,768")
-        row = self._form_row(form, "找圖檔案")
-        self._fp_file = self._entry(row, 16, "圖片.bmp")
-        row = self._form_row(form, "相似度")
-        self._fp_sim = self._entry(row, 6, "0.9")
+        row = self._left_row(form, [84, 149, 73], pady=(6, 4))
+        self._left_label(row, "找圖範圍").grid(row=0, column=0, sticky="w")
+        self._fp_rect, _h = self._left_entry(row, 149, "0,0,1024,768")
+        _h.grid(row=0, column=1, sticky="w")
+        row = self._left_row(form, [84, 149, 73], pady=(0, 4))
+        self._left_label(row, "找圖檔案").grid(row=0, column=0, sticky="w")
+        self._fp_file, _h = self._left_entry(row, 149, "圖片.bmp")
+        _h.grid(row=0, column=1, sticky="w")
+        row = self._left_row(form, [84, 149, 73])
+        self._left_label(row, "相似度").grid(row=0, column=0, sticky="w")
+        self._fp_sim, _h = self._left_entry(row, 149, "0.9")
+        _h.grid(row=0, column=1, sticky="w")
         self._show_color_form()
-        links = ttk.Frame(sec)
-        links.pack(anchor="w", padx=8, pady=(4, 4))
-        for _txt in ("如何使用圖形/顏色命令？", "例子"):  # DIALOG 1004
-            _lb = tk.Label(links, text=_txt, font=FONT_SMALL,
-                           foreground="#0000cc", cursor="hand2", underline=True)
-            _lb.pack(side="left", padx=(0, 10))
-            _lb.bind("<Button-1>", lambda _e: self.open_learning())
+        self._left_sep(sec)
+        self._left_links(sec, ("如何使用圖形/顏色命令？", "例子"),
+                         align="right")
 
-        # ---- 其它命令（DIALOG 185 原文欄位）
+        # ---- 其它命令（f_008/f_009 量測）
         sec = self._accordion(inner, "其它命令")
-        head = ttk.Frame(sec)
-        head.pack(fill="x", padx=8, pady=(4, 0))
-        ttk.Label(head, text="延 時", font=FONT_SMALL, width=12).pack(side="left")
-        ttk.Label(head, text="時 間", font=FONT_SMALL).pack(side="left")
-        row = self._form_row(sec)
-        self._oth_delay_unit = ttk.Combobox(row, values=["秒", "毫秒"],
-                                            state="readonly", width=6,
-                                            font=FONT)
-        self._oth_delay_unit.current(0)  # 影片 f005：秒 1
-        self._oth_delay_unit.pack(side="left", padx=2)
-        self._oth_delay = self._entry(row, 8, "1")
-        self._insert_button(row, self._insert_delay)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "鍵入內容")
-        self._oth_say = self._entry(row, 14, "文本")  # video7
+        row = self._left_row(sec, [38, 87, 19, 60, 39, 63], row_h=18)
+        self._left_label(row, "延 時").grid(row=0, column=1, sticky="w",
+                                          padx=(25, 0))
+        self._left_label(row, "時 間").grid(row=0, column=3, sticky="w")
+        row = self._left_row(sec, [38, 87, 19, 60, 39, 63])
+        self._oth_delay_unit, _h = self._left_combo(row, ["秒", "毫秒"], 87)
+        self._oth_delay_unit.current(0)
+        _h.grid(row=0, column=1, sticky="w")
+        self._oth_delay, _h = self._left_entry(row, 60, "1")
+        _h.grid(row=0, column=3, sticky="w")
+        self._insert_button(row, self._insert_delay).grid(
+            row=0, column=5, sticky="e")
+        self._left_sep(sec)
+        # 鍵入內容：標籤在上、下拉「文本」+輸入框（f_008）
+        self._left_label(sec, "鍵入內容").pack(anchor="w", padx=(15, 0),
+                                             pady=(0, 4))
+        row = self._left_row(sec, [19, 75, 8, 133, 8, 63])
+        self._oth_say_type, _h = self._left_combo(row, ["文本"], 75)
+        self._oth_say_type.current(0)
+        _h.grid(row=0, column=1, sticky="w")
+        self._oth_say, _h = self._left_entry(row, 133)
+        _h.grid(row=0, column=3, sticky="w")
         self._insert_button(row, lambda: self.insert_code(
-            'SayString "%s"\n' % self._oth_say.get()))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "彈出窗口")
-        ttk.Label(row, text="（腳本暫停）", font=FONT_SMALL).pack(side="left")
-        row = self._form_row(sec)
-        self._oth_msg = self._entry(row, 18, "視窗提示內容")  # video7 框內提示字
+            'SayString "%s"\n' % (self._oth_say.get() or "文本"))).grid(
+            row=0, column=5, sticky="e")
+        self._left_sep(sec)
+        # 彈出窗口：左兩行標籤、右「視窗提示內容」在輸入框上方
+        block = tk.Frame(sec, bg=self._LEFT_BG)
+        block.pack(fill="x")
+        for i, w in enumerate([99, 135, 9, 63]):
+            block.columnconfigure(i, minsize=w)
+        block.rowconfigure(0, minsize=20)
+        block.rowconfigure(1, minsize=25)
+        self._left_label(block, "彈出窗口\n（腳本暫停）",
+                         justify="center").grid(
+            row=0, column=0, rowspan=2, sticky="w", padx=(8, 0))
+        self._left_label(block, "視窗提示內容").grid(
+            row=0, column=1, sticky="w", padx=(45, 0))
+        self._oth_msg, _h = self._left_entry(block, 135)
+        _h.grid(row=1, column=1, sticky="w")
+        self._insert_button(block, lambda: self.insert_code(
+            'MessageBox "%s"\n'
+            % (self._oth_msg.get() or "視窗提示內容"))).grid(
+            row=0, column=3, rowspan=2, sticky="e")
+        self._left_sep(sec)
+        row = self._left_row(sec, [98, 106, 8, 25, 6, 63])
+        self._left_label(row, "運行程式").grid(row=0, column=0, sticky="w",
+                                             padx=(15, 0))
+        self._oth_app, _h = self._left_entry(row, 106, '"notepad.exe"')
+        _h.grid(row=0, column=1, sticky="w")
+        tk.Button(row, text="...", font=FONT_SMALL, width=2, padx=0,
+                  bg="#fcfcfc",
+                  fg=self._LEFT_FG, relief="solid", borderwidth=1,
+                  highlightthickness=0,
+                  command=self._browse_run_app).grid(
+            row=0, column=3, sticky="nsew")
         self._insert_button(row, lambda: self.insert_code(
-            'MessageBox "%s"\n' % self._oth_msg.get()))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "運行程式")
-        self._oth_app = self._entry(row, 14, '"notepad.exe"')  # video7 含引號
-        ttk.Button(row, text="...", width=3,
-                   command=self._browse_run_app).pack(side="left", padx=2)
-        self._insert_button(row, lambda: self.insert_code(
-            'RunApp "%s"\n' % self._oth_app.get().strip().strip('"')))
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        # video7：腳本用戶自定義 普通輸入框∨/存入變數Var1/描述設置內容/
-        # 預設值（可選）0/黃底例子（普通輸入框+下拉列表框）
-        row = self._form_row(sec, "腳本用戶自定義")
-        self._oth_uv_type = ttk.Combobox(
-            row, values=["普通輸入框", "下拉列表框"], state="readonly",
-            width=12, font=FONT)
+            'RunApp "%s"\n' % self._oth_app.get().strip().strip('"'))
+                            ).grid(row=0, column=5, sticky="e")
+        self._left_sep(sec)
+        row = self._left_row(sec, [138, 109, 59], pady=(0, 4))
+        self._left_label(row, "腳本用戶自定義").grid(row=0, column=0,
+                                                   sticky="w")
+        self._oth_uv_type, _h = self._left_combo(
+            row, ["普通輸入框", "下拉列表框"], 109)
         self._oth_uv_type.current(0)
-        self._oth_uv_type.pack(side="left", padx=2)
-        row = self._form_row(sec, "存入變數")
-        self._oth_uv_var = self._entry(row, 14, "Var1")
-        row = self._form_row(sec, "描述")
-        self._oth_uv_desc = self._entry(row, 14, "設置內容")
-        row = self._form_row(sec, "預設值（可選）")
-        self._oth_uv_default = self._entry(row, 8, "0")
+        _h.grid(row=0, column=1, sticky="w")
+        row = self._left_row(sec, [80, 154, 72], pady=(0, 4))
+        self._left_label(row, "存入變數").grid(row=0, column=0, sticky="w")
+        self._oth_uv_var, _h = self._left_entry(row, 154, "Var1")
+        _h.grid(row=0, column=1, sticky="w")
+        row = self._left_row(sec, [80, 154, 72], pady=(0, 4))
+        self._left_label(row, "描述").grid(row=0, column=0, sticky="w")
+        self._oth_uv_desc, _h = self._left_entry(row, 154, "設置內容")
+        _h.grid(row=0, column=1, sticky="w")
+        row = self._left_row(sec, [117, 118, 8, 63])
+        self._left_label(row, "預設值（可選）").grid(row=0, column=0,
+                                                   sticky="w")
+        self._oth_uv_default, _h = self._left_entry(row, 118, "0")
+        _h.grid(row=0, column=1, sticky="w")
         self._insert_button(row, lambda: self.insert_code(
             'UserVar %s=%s "%s"\n' % (
                 self._oth_uv_var.get().strip() or "Var1",
                 self._oth_uv_default.get().strip() or "0",
-                self._oth_uv_desc.get())))
-        tk.Label(sec, bg="#ffffcc", font=FONT_SMALL, justify="left",
-                 anchor="w", relief="solid", borderwidth=1,
-                 text="自定義例子：\n普通輸入框的例子 預設值\n"
-                      "下拉列表框的例子 選項1|選項2").pack(
-            fill="x", padx=8, pady=4)
-        ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        row = self._form_row(sec, "設置模擬方式")
-        self._oth_sim = ttk.Combobox(
-            row, values=["普通模擬", "硬體模擬", "超級模擬"],
-            state="readonly", width=11, font=FONT)
+                self._oth_uv_desc.get()))).grid(
+            row=0, column=3, sticky="e")
+        # 自定義例子：黃底屬性格（f_008：底 #fafacd、標題列
+        # #d8dbc7、選取列 #2960bd 白字）
+        example = tk.Frame(sec, bg="#fafacd", width=243)
+        example.pack(anchor="w", pady=(6, 2))
+        example.pack_propagate(False)
+        tk.Label(example, text="⊟ 自定義", font=FONT_SMALL,
+                 bg="#d8dbc7", fg="#555555", anchor="w").pack(fill="x")
+        for label, value, selected in (
+                ("普通輸入框的例子", "默認值", False),
+                ("下拉列表框的例子", "選項1", True)):
+            erow = tk.Frame(example, bg="#fafacd")
+            erow.pack(fill="x", padx=(18, 0))
+            tk.Label(erow, text=label, font=FONT_SMALL,
+                     bg="#2960bd" if selected else "#fafacd",
+                     fg="#ffffff" if selected else self._LEFT_FG,
+                     anchor="w").pack(side="left")
+            tk.Label(erow, text=value, font=FONT_SMALL, bg="#ffffff",
+                     fg=self._LEFT_FG, anchor="w", width=10).pack(
+                side="left", padx=(4, 0))
+        tk.Label(example, text="選項1", font=FONT_SMALL, bg="#2960bd",
+                 fg="#ffffff", anchor="w", width=10).pack(
+            anchor="w", padx=(150, 0))
+        example.configure(height=86)
+        self._left_sep(sec)
+        row = self._left_row(sec, [119, 99, 25, 63])
+        self._left_label(row, "設置模擬方式").grid(row=0, column=0,
+                                                 sticky="w")
+        self._oth_sim, _h = self._left_combo(
+            row, ["普通模擬", "硬體模擬", "超級模擬"], 99)
         self._oth_sim.current(0)
-        self._oth_sim.pack(side="left", padx=2)
+        _h.grid(row=0, column=1, sticky="w")
         self._insert_button(row, lambda: self.insert_code(
-            "SetSimMode %d\n" % self._oth_sim.current()))
-        ttk.Label(sec, text="提醒：硬體模擬僅支援PS2(圓口)鍵盤和滑鼠",
-                  font=FONT_SMALL).pack(anchor="w", padx=8, pady=2)
-        links = ttk.Frame(sec)
-        links.pack(anchor="w", padx=8, pady=(4, 4))
-        for _txt in ("如何使用其他命令？", "例子"):
-            _lb = tk.Label(links, text=_txt, font=FONT_SMALL,
-                           foreground="#0000cc", cursor="hand2", underline=True)
-            _lb.pack(side="left", padx=(0, 10))
-            _lb.bind("<Button-1>", lambda _e: self.open_learning())
+            "SetSimMode %d\n" % self._oth_sim.current())).grid(
+            row=0, column=3, sticky="e")
+        self._left_note(sec, "提醒：硬體模擬僅支援PS2(圓口)鍵盤和滑鼠")
+        self._left_sep(sec)
+        self._left_links(sec, ("如何使用其他命令？", "例子"),
+                         align="right")
 
-        # ---- 插件命令（DIALOG 205 三步驟原文）
+        # ---- 插件命令（f_009 量測：下拉 x129 w228、參數框 w154）
         sec = self._accordion(inner, "插件命令")
-        ttk.Label(sec, text="第一步．選擇插件\n（提醒：在命令大全裡可以通過界面操作）",
-                  font=FONT_SMALL, justify="left").pack(anchor="w", padx=8, pady=2)
-        # Step11 D 接線：17 分類 182 方法（plugin/*.ini 證據，qm_plugins.PLUGIN_UI）
+        self._left_label(
+            sec, "第一步．選擇插件\n（提醒：在命令大全裡可以通過界面操作）",
+            justify="left").pack(anchor="w", padx=(15, 0), pady=(2, 6))
         self._plugin_cats = []
         cat_labels = ["全部插件"]
         if plugin_ui_categories is not None:
             for _pname, _cat, _ini, _n in plugin_ui_categories():
                 self._plugin_cats.append(_pname)
                 cat_labels.append("%s %s（%d）" % (_pname, _cat, _n))
-        self._plugin_cat = ttk.Combobox(sec, values=cat_labels,
-                                        state="readonly", font=FONT_SMALL)
+        row = self._left_row(sec, [7, 228, 71])
+        self._plugin_cat, _h = self._left_combo(row, cat_labels, 228)
         self._plugin_cat.current(0)
-        self._plugin_cat.pack(fill="x", padx=8, pady=2)
+        _h.grid(row=0, column=1, sticky="w")
         self._plugin_cat.bind("<<ComboboxSelected>>",
                               lambda _e: self._refresh_plugin_list())
-        ttk.Label(sec, text="第二步．選擇插件命令，滑鼠停留看完整資訊",
-                  font=FONT_SMALL).pack(anchor="w", padx=8, pady=2)
-        # video7 第二步為下拉框+右側插入→（舊版大清單框佔滿左欄）
-        row = ttk.Frame(sec)
-        row.pack(fill="x", padx=8, pady=2)
-        self._plugin_list = ttk.Combobox(row, values=[], font=FONT_SMALL,
-                                         state="readonly")
-        self._plugin_list.pack(side="left", fill="x", expand=True)
-        self._insert_button(row, self._insert_plugin)
+        self._left_label(sec, "第二步．選擇插件命令，滑鼠停留看完整資訊").pack(
+            anchor="w", pady=(8, 6))
+        row = self._left_row(sec, [7, 228, 8, 63])
+        self._plugin_list, _h = self._left_combo(row, [], 228)
+        _h.grid(row=0, column=1, sticky="w")
+        self._insert_button(row, self._insert_plugin).grid(
+            row=0, column=3, sticky="e")
         self._plugin_inserts = []
         self._plugin_meta = []
         self._refresh_plugin_list()
         self._plugin_list.bind("<<ComboboxSelected>>",
                                self._on_plugin_select)
-        ttk.Label(sec, text="第三步．如需調用參數和返回值，\n請填寫，否則請留空\n"
-                            "如果有多個參數，請用逗號分隔",
-                  font=FONT_SMALL, justify="left").pack(anchor="w", padx=8, pady=2)
-        row = self._form_row(sec, "調用參數")
-        self._plugin_params = self._entry(row, 16, "")
-        row = self._form_row(sec, "返回值")
-        self._plugin_return = self._entry(row, 16, "")
-        links = ttk.Frame(sec)
-        links.pack(anchor="w", padx=8, pady=(4, 4))
-        for _txt in ("如何使用插件命令？", "例子"):
-            _lb = tk.Label(links, text=_txt, font=FONT_SMALL,
-                           foreground="#0000cc", cursor="hand2", underline=True)
-            _lb.pack(side="left", padx=(0, 10))
-            _lb.bind("<Button-1>", lambda _e: self.open_learning())
+        self._left_label(
+            sec, "第三步．如需調用參數和返回值，\n請填寫，否則請留空\n"
+                 "如果有多個參數，請用逗號分隔",
+            justify="left").pack(anchor="w", pady=(8, 6))
+        row = self._left_row(sec, [83, 154, 69], pady=(0, 4))
+        self._left_label(row, "調用參數").grid(row=0, column=0, sticky="w")
+        self._plugin_params, _h = self._left_entry(row, 154)
+        _h.grid(row=0, column=1, sticky="w")
+        row = self._left_row(sec, [83, 154, 69])
+        self._left_label(row, "返回值").grid(row=0, column=0, sticky="w")
+        self._plugin_return, _h = self._left_entry(row, 154)
+        _h.grid(row=0, column=1, sticky="w")
+        self._left_sep(sec)
+        self._left_links(sec, ("如何使用插件命令？", "例子"),
+                         align="right")
 
         # 連續捲動：滾輪在左欄任意子控件（含下拉框）上捲動整表；
-        # canvas 只綁本體（recursive=False），舊版與 inner 重複綁
-        # 每個子控件有兩個 handler、一次滾輪捲雙倍（Step16）。
-        self._bind_wheel(inner, lambda u: canvas.yview_scroll(u, "units"),
+        # canvas 只綁本體，避免重複綁造成雙倍捲動。捲動一律經
+        # _basic_scroll_units，捲後強制重繪防殘影。
+        self._bind_wheel(inner, self._basic_scroll_units,
                          include_all=True)
-        self._bind_wheel(canvas, lambda u: canvas.yview_scroll(u, "units"),
+        self._bind_wheel(canvas, self._basic_scroll_units,
                          recursive=False)
-        self._bind_wheel(scrollbar,
-                         lambda u: canvas.yview_scroll(u, "units"),
+        self._bind_wheel(scrollbar, self._basic_scroll_units,
                          recursive=False)
         self.after_idle(self._refresh_basic_scroll)
 
@@ -5137,7 +5416,7 @@ class EditorWindow(tk.Toplevel):
         head.pack_propagate(False)
         tk.Label(head, text="腳本屬性", font=FONT, bg="#e7e7e7").pack(
             side="left", padx=8)
-        tk.Label(head, text="📌", font=FONT_SMALL, bg="#e7e7e7").pack(
+        tk.Label(head, text="📌", font=FONT_SMALL, bg="#e9e9e9").pack(
             side="right", padx=8)
         notebook = ttk.Notebook(main)
         notebook.pack(fill="both", expand=True)

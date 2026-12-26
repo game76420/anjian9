@@ -428,6 +428,18 @@ for _name, _text in list(HELP.items()) + list(PLUGIN_HELP.items()):
     _LOOKUP[_name.lower()] = _text
     if "." not in _name:
         _LOOKUP.setdefault(_name.lower(), _text)
+# 清單7：裸插件方法名查詢（如 get_help("GetScRX") 原回空字串）：
+# 方法名在全部插件中唯一時才對映（FindColor 等多插件同名不猜，
+# 避免給錯說明）；證據 plugin/*.ini 方法名全表。
+_METHOD_OWNERS = {}
+for _name in PLUGIN_HELP:
+    if _name.lower().startswith("plugin."):
+        _METHOD_OWNERS.setdefault(_name.rsplit(".", 1)[1].lower(),
+                                  []).append(_name)
+for _method, _owners in _METHOD_OWNERS.items():
+    if len(_owners) == 1 and _method not in _LOOKUP:
+        _LOOKUP[_method] = PLUGIN_HELP[_owners[0]]
+del _METHOD_OWNERS
 
 
 def get_help(name):
@@ -440,6 +452,10 @@ def get_help(name):
     key = str(name).strip().rstrip("()").strip().lower()
     if key in _LOOKUP:
         return _LOOKUP[key]
+    if key == "droplist":
+        # 清單7：command.ini [UserVar] 下拉型自定義變量
+        # DropList{...} 形式，查 DropList 原回空字串
+        return _LOOKUP.get("uservar", "")
     if key.startswith("plugin."):
         return ""
     if "." in key:
@@ -1208,6 +1224,21 @@ STRING_MESSAGES = {
     61936: "點擊這裡瀏覽按鍵精靈腳本網\n可以直接從網站下載腳本",
     62028: "免費按鍵精靈腳本",
     33020: "按鍵精靈學習資料\n學習中心",
+    # 清單7：main_dialogs.txt STRING 原文未入表者（接線見
+    # qm_tools 附件/錄製、qm_runner 中止熱鍵、qm_designer 新建腳本）
+    61926: "#1015：沒有找到腳本檔案！",
+    61963: "腳本暫停，按任意鍵繼續",
+    61964: "檢測上次按過的鍵",
+    61965: "腳本暫停，按任意滑鼠鍵繼續",
+    61966: "檢測上次按過的滑鼠鍵",
+    61984: "#1025：為了腳本的安全性，可執行程式不能作為腳本附件！",
+    62032: "#1028：沒有指定中止熱鍵！",
+    62053: "當前腳本檔案已經改變，是否將更改保存到 %s?",
+    62248: ("腳本檔案名已存在或者命名不合法，請重新命名。\r\n"
+            "命名不能包含下列任何字元之一：\r\n\\ / : * ? \" < > |"),
+    62253: "沒有找到 %s",
+    62254: "%s 不存在，或者是無效目錄。",
+    62307: "是否保存錄製的腳本資訊？",
 }
 
 # STRING 檔案篩選原文（MFC 格式，顯示名|*.ext|...||）
@@ -1221,7 +1252,8 @@ STRING_FILE_FILTERS = {
 
 def tk_filetypes(string_id):
     """STRING 篩選原文 → tkinter filetypes [(顯示名, 模式), ...]。"""
-    raw = STRING_FILE_FILTERS[int(string_id)]
+    # 清單7：未知 STRING 篩選 id 原 KeyError 崩潰，改回空清單
+    raw = STRING_FILE_FILTERS.get(int(string_id), "")
     parts = [p for p in raw.split("|")]
     out = []
     for i in range(0, len(parts) - 1, 2):

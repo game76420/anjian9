@@ -83,6 +83,9 @@ def _err_number_for(exc):
     424 需要物件、438 物件不支援屬性/方法、53 找不到檔案、5 無效呼叫。"""
     msg = getattr(exc, "message", str(exc))
     table = (("除以零", 11), ("索引超出範圍", 9), ("溢位", 6),
+             # 清單7：CreateObject 失敗 VBScript Err 429
+             # （ActiveX 元件無法建立物件），原回 1。
+             ("不支援的 CreateObject", 429), ("CreateObject 失敗", 429),
              ("未定義的函數或命令", 35), ("找不到檔案", 53),
              ("找不到", 53), ("需要物件", 424), ("沒有方法", 438),
              ("沒有屬性", 438), ("型別不符", 13), ("不是數字", 13),
@@ -1500,6 +1503,9 @@ def _parse_date(text, line=0):
     for fmt in ("%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d",
                 "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
                 "%m/%d/%Y %H:%M:%S", "%m/%d/%Y", "%H:%M:%S", "%H:%M",
+                # 清單7：CDate 英文月名格式（VBScript CDate 可辨識
+                # "29-Feb-2020"/"Feb 29, 2020"，原報無法辨識；推定）
+                "%d-%b-%Y", "%d %b %Y", "%b %d, %Y", "%B %d, %Y",
                 "%Y%m%d"):
         try:
             dt = datetime.datetime.strptime(s, fmt)
@@ -2894,6 +2900,20 @@ CONSTANTS = {
     "vbreadonly": 1, "vbhidden": 2, "vbsystem": 4, "vbvolume": 8,
     "vbdirectory": 16, "vbarchive": 32, "vbalias": 64,
     "windowsfolder": 0, "systemfolder": 1, "temporaryfolder": 2,
+    # 清單7：command.xml 常數分類（其他/MsgBox/日期和時間/比較/
+    # Tristate/DriveType/FileAttributes）原缺下列常數，引用時
+    # 靜默變 Empty（如 Err.Raise vbObjectError+1 變 1）。
+    # 值依 VBScript 標準常數表。
+    "vbobjecterror": -2147221504,
+    "vbfirstjan1": 1, "vbfirstfourdays": 2, "vbfirstfullweek": 3,
+    "vbmsgboxhelpbutton": 16384, "vbmsgboxsetforeground": 65536,
+    "vbmsgboxright": 524288, "vbmsgboxrtlreading": 1048576,
+    "vbdatabasecompare": 2,
+    "tristatetrue": -1, "tristatefalse": 0, "tristateusedefault": -2,
+    "unknowntype": 0, "removable": 1, "fixed": 2, "remote": 3,
+    "cdrom": 4, "ramdisk": 5,
+    "normal": 0, "readonly": 1, "hidden": 2, "system": 4, "volume": 8,
+    "directory": 16, "archive": 32, "alias": 64, "compressed": 2048,
     "pi": math.pi,
 }
 
@@ -3824,6 +3844,12 @@ class QMEngine:
             return _PluginModule(self, name)
         if key in CONSTANTS:
             return CONSTANTS[key]
+        # 清單7：無括號呼叫使用者 Function（TracePrint F / x=F /
+        # If F Then），原回 Empty。證據：command.xml VBS Function
+        # 語句與範例無參數函數用法；VBScript 標準語意。變數同名
+        # 時上方 locals/globals 已先命中，不受影響。
+        if key in self.procs and self.procs[key][0] == "function":
+            return self._call_proc(key, [], line)
         if key in _BARE_FUNCTIONS:
             return _BUILTINS[key](self, [], line)
         if self._option_explicit and key not in self.procs and \
@@ -4590,7 +4616,10 @@ class QMEngine:
         frame = self._frame()
         if (frame.is_proc and key in frame.locals) or key in self.globals:
             return False
-        return key in _BARE_FUNCTIONS or key in CONSTANTS
+        # 清單7：使用者 Function 無括號作參數（TracePrint F）亦傳值，
+        # 原作變數參照讀到 Empty 全域變數
+        return key in _BARE_FUNCTIONS or key in CONSTANTS or \
+            (key in self.procs and self.procs[key][0] == "function")
 
     def _is_indexable(self, node):
         # 只對「變數名(索引)」判斷；Plugin.X.Y()/Lib.X.Y() 的 callee 是
@@ -5299,6 +5328,91 @@ def _b_len(eng, refs, line):
     if value is EMPTY or value is NULL:
         return 0
     return len(to_string(value, line))
+
+
+# 清單7：VBScript Byte 版字串函數（command.xml 字符串函數章節
+# 同族；原未實作報「未定義的函數」）。字串以 UTF-16LE 位元組
+# 計：LenB("abc")=6、LeftB("abc",2)="a"、InStrB 回位元組位置。
+def _utf16_bytes(s):
+    return s.encode("utf-16-le", "surrogatepass")
+
+
+def _from_utf16_bytes(raw):
+    if len(raw) % 2:
+        raw = raw + b"\x00"
+    return raw.decode("utf-16-le", "surrogatepass")
+
+
+@_builtin("LenB")
+def _b_lenb(eng, refs, line):
+    value = _arg(refs, 0)
+    if value is EMPTY or value is NULL:
+        return 0
+    return len(_utf16_bytes(to_string(value, line)))
+
+
+@_builtin("LeftB")
+def _b_leftb(eng, refs, line):
+    count = _bankers_int(_arg(refs, 1), line)
+    if count < 0:
+        raise QMError("LeftB 長度不可為負數", line)
+    return _from_utf16_bytes(_utf16_bytes(_str(refs, 0, line))[:count])
+
+
+@_builtin("RightB")
+def _b_rightb(eng, refs, line):
+    count = _bankers_int(_arg(refs, 1), line)
+    if count < 0:
+        raise QMError("RightB 長度不可為負數", line)
+    raw = _utf16_bytes(_str(refs, 0, line))
+    return _from_utf16_bytes(raw[-count:]) if count > 0 else ""
+
+
+@_builtin("MidB")
+def _b_midb(eng, refs, line):
+    raw = _utf16_bytes(_str(refs, 0, line))
+    start_num = _bankers_int(_arg(refs, 1), line)
+    if start_num < 1:
+        raise QMError("MidB 起始位置須大於等於 1", line)
+    start = start_num - 1
+    if len(refs) > 2 and refs[2] is not None:
+        length = _bankers_int(_arg(refs, 2), line)
+        if length < 0:
+            raise QMError("MidB 長度不可為負數", line)
+        return _from_utf16_bytes(raw[start:start + length])
+    return _from_utf16_bytes(raw[start:])
+
+
+@_builtin("InStrB")
+def _b_instrb(eng, refs, line):
+    vals = _vals(refs)
+    if len(vals) >= 3 and isinstance(vals[0], (int, float)):
+        start = int(vals[0]) - 1
+        hay, needle = to_string(vals[1], line), to_string(vals[2], line)
+    else:
+        start = 0
+        hay, needle = _str(refs, 0, line), _str(refs, 1, line)
+    raw_hay, raw_needle = _utf16_bytes(hay), _utf16_bytes(needle)
+    if not raw_needle:
+        return start + 1
+    idx = raw_hay.find(raw_needle, max(0, start))
+    return idx + 1 if idx >= 0 else 0
+
+
+@_builtin("AscB")
+def _b_ascb(eng, refs, line):
+    s = _str(refs, 0, line)
+    if not s:
+        raise QMError("AscB 參數不可為空字串", line)
+    return _utf16_bytes(s)[0]
+
+
+@_builtin("ChrB")
+def _b_chrb(eng, refs, line):
+    code = _bankers_int(_arg(refs, 0), line)
+    if not 0 <= code <= 255:
+        raise QMError("ChrB 參數須為 0~255：%d" % code, line)
+    return chr(code)
 
 
 @_builtin("Left")
@@ -6740,7 +6854,13 @@ def _b_ifcolor(eng, refs, line):
     actual = _color_bgr(_backend(eng, line).get_pixel_color(x, y), line)
     exact = actual == target
     approx = all(abs(a - b) <= 16 for a, b in zip(actual, target))
-    return {0: exact, 1: not exact, 2: approx, 3: not approx}.get(mode, exact)
+    # 清單7：command.ini [IfColor] 判斷條件僅 0等於/1不等於/
+    # 2近似等於（3=不近似為既有擴充保留）；原其他值靜默當等於，
+    # 腳本寫錯模式無從察覺，改報錯。
+    if mode not in (0, 1, 2, 3):
+        raise QMError("IfColor 判斷條件只能是 0等於/1不等於/2近似等於：%d"
+                      % mode, line)
+    return {0: exact, 1: not exact, 2: approx, 3: not approx}[mode]
 
 
 def _capture(eng, x1, y1, x2, y2, line):

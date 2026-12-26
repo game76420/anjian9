@@ -360,8 +360,13 @@ def apply_design(qscript, design):
 
 
 def _q_literal(value):
+    # 清單7：表單布林值原轉 1/0、None 轉字串 "None" 寫入腳本；
+    # Q語言/VBS 布林字面值為 True/False（command.ini [True]/[False]），
+    # None 應為空字串。勾選框值回寫後腳本判斷 If x=True 才成立。
     if isinstance(value, bool):
-        return "1" if value else "0"
+        return "True" if value else "False"
+    if value is None:
+        return '""' 
     if isinstance(value, (int, float)):
         return repr(value)
     # 換行以 & vbCrLf & 串接，舊版原樣嵌入使賦值句斷行失效
@@ -2573,6 +2578,15 @@ def show_new_script_dialog(parent, default_name="我的腳本1"):
         name = name_var.get().strip()
         if not name:
             messagebox.showwarning("新建", "請輸入腳本名稱。", parent=win)
+            return
+        if any(ch in name for ch in '\\/:*?"<>|'):
+            # 清單7：STRING 62248 腳本檔案名命名不合法原文
+            # （原不驗證，非法字元名稱存檔時才失敗）
+            messagebox.showwarning(
+                "新建",
+                "腳本檔案名已存在或者命名不合法，請重新命名。\r\n"
+                "命名不能包含下列任何字元之一：\r\n\\ / : * ? \" < > |",
+                parent=win)
             return
         try:
             number = int(number_var.get())

@@ -58,6 +58,13 @@ KEY_NAMES.update({
     "HOME": 36, "LEFT": 37, "UP": 38, "RIGHT": 39, "DOWN": 40,
     "PRINTSCREEN": 44, "INSERT": 45, "INS": 45, "DELETE": 46, "DEL": 46,
     "LWIN": 91, "RWIN": 92, "APPS": 93,
+    # 清單7：KeyPress 鍵名補 Win/Menu 與小鍵盤運算鍵名
+    # （原 parse_key("Win") 報不認識的鍵名；虛擬碼依 Win32 VK 表）
+    "WIN": 91, "MENU": 93, "NUMPADMULTIPLY": 106, "NUMPADADD": 107,
+    "NUMPADSUBTRACT": 109, "NUMPADDECIMAL": 110, "NUMPADDIVIDE": 111,
+    "NUMPADENTER": 13, "OEM1": 186, "OEMPLUS": 187, "OEMCOMMA": 188,
+    "OEMMINUS": 189, "OEMPERIOD": 190, "OEM2": 191, "OEM3": 192,
+    "OEM4": 219, "OEM5": 220, "OEM6": 221, "OEM7": 222,
     "NUM0": 96, "NUM1": 97, "NUM2": 98, "NUM3": 99, "NUM4": 100,
     "NUM5": 101, "NUM6": 102, "NUM7": 103, "NUM8": 104, "NUM9": 105,
     "NUMPAD0": 96, "NUMPAD1": 97, "NUMPAD2": 98, "NUMPAD3": 99,
@@ -86,7 +93,13 @@ _DISPLAY = {13: "Enter", 27: "Esc", 32: "Space", 9: "Tab", 8: "Backspace",
             91: "LWin", 92: "RWin", 144: "NumLock", 145: "ScrollLock",
             19: "Pause", 44: "PrintScreen", 186: ";", 187: "=", 188: ",",
             189: "-", 190: ".", 191: "/", 192: "`", 219: "[", 220: "\\",
-            221: "]", 222: "'"}
+            221: "]", 222: "'",
+            # 清單7：vk_name 原缺下列鍵顯示（回「鍵碼NN」），
+            # KEY_NAMES 已有對應鍵名，顯示表補齊（Win32 VK 表）
+            12: "Clear", 41: "Select", 43: "Execute", 47: "Help",
+            93: "Apps", 106: "Num*", 107: "Num+", 109: "Num-",
+            110: "Num.", 111: "Num/", 160: "LShift", 161: "RShift",
+            162: "LCtrl", 163: "RCtrl", 164: "LAlt", 165: "RAlt"}
 
 
 def vk_name(vk):
@@ -433,6 +446,15 @@ def save_q(qs, path=None):
     path = path or qs.path
     if not path:
         raise ValueError("save_q 需要指定路徑")
+    # 清單7：STRING 61984「#1025：為了腳本的安全性，可執行程式
+    # 不能作為腳本附件！」原 save_q 不驗證，exe 附件可存入 .Q。
+    # 副檔名清單為推定（exe/com/bat/cmd/scr/msi）。
+    for _att_name in (qs.attachments or {}):
+        if str(_att_name).lower().endswith(
+                (".exe", ".com", ".bat", ".cmd", ".scr", ".msi")):
+            raise ValueError(
+                "#1025：為了腳本的安全性，可執行程式不能作為腳本附件！"
+                "（%s）" % _att_name)
     out = ["[General]"]
     keys = [k for k, _ in _GENERAL_DEFAULTS]
     for k in keys:
@@ -491,7 +513,16 @@ def _literal_value(text):
         return text[1:-1].replace('""', '"')
     if re.fullmatch(r"-?\d+", text):
         return int(text)
-    if re.fullmatch(r"-?\d*\.\d+", text):
+    # 清單7：UserVar 預設值 VBS 字面值形式原變字串
+    # （&HFF 十六進、&O17 八進、1e3 科學記號、.5/5. 小數），
+    # command.ini [UserVar] 默認值為 VBS 表達式。
+    m = re.fullmatch(r"&[Hh]([0-9A-Fa-f]+)", text)
+    if m:
+        return int(m.group(1), 16)
+    m = re.fullmatch(r"&[Oo]([0-7]+)", text)
+    if m:
+        return int(m.group(1), 8)
+    if re.fullmatch(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", text):
         return float(text)
     if text.lower() == "true":
         return True

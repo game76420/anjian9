@@ -144,7 +144,18 @@ def _plugin_template(module, method):
                         template
         except Exception:
             pass
-    return _PLUGIN_TEMPLATES.get((module.lower(), method.lower()))
+    key = (module.lower(), method.lower())
+    if key not in _PLUGIN_TEMPLATES:
+        # 清單7：插件別名（qm_plugins dispatch 接受、ini 無此名）
+        # 普通檢視原回「調用插件命令 …」，改用正名 ini 模板：
+        # Color.RGBToColor/GetColor->GetRGB（Color.ini 合併RGB）、
+        # File.IsFileExist/ExistFile->IsFileExit（File.ini 判斷文件是否存在）
+        alias = {("color", "rgbtocolor"): ("color", "getrgb"),
+                 ("color", "getcolor"): ("color", "getrgb"),
+                 ("file", "isfileexist"): ("file", "isfileexit"),
+                 ("file", "existfile"): ("file", "isfileexit")}
+        key = alias.get(key, key)
+    return _PLUGIN_TEMPLATES.get(key)
 
 
 def _translate_plugin(module, method, args_text):
@@ -310,7 +321,21 @@ def translate_line(line):
         return "其他情況", "condition"
     mm = m(r"case\s+(.+)$")
     if mm:
-        return "情況 %s" % mm.group(1), "condition"
+        # 清單7：Case Is>3 / Case 1 To 3 / Case 1,2,3 原只顯示
+        # 原文「情況 Is>3」，補中文關係說明（VBS Select Case 語法）
+        expr = mm.group(1).strip()
+        im = re.match(r"(?i)is\s*(>=|<=|<>|>|<|=)\s*(.+)$", expr)
+        if im:
+            rel = {">": "大於", "<": "小於", ">=": "大於等於",
+                   "<=": "小於等於", "=": "等於", "<>": "不等於"}[im.group(1)]
+            return "情況：值%s %s" % (rel, im.group(2)), "condition"
+        tm = re.match(r"(?i)(.+?)\s+to\s+(.+)$", expr)
+        if tm:
+            return ("情況：值在 %s 到 %s 之間"
+                    % (tm.group(1), tm.group(2))), "condition"
+        if "," in expr:
+            return "情況：值為 %s 之一" % expr, "condition"
+        return "情況 %s" % expr, "condition"
     if m(r"end\s+select\b"):
         return "選擇結束", "condition"
 
@@ -384,9 +409,14 @@ def translate_line(line):
         return "標記 %s" % mm.group(1).strip(), "other"
     if m(r"rem\s*$"):
         return "標記", "other"
-    mm = m(r"beginthread\s*\(?\s*([^\s)]+)")
+    mm = m(r"beginthread\s*\(?\s*([^\s(]+)(?:\((.*)\))?\s*\)?\s*$")
     if mm:
-        return "啟動線程執行 %s" % mm.group(1), "other"
+        # 清單7：BeginThread Foo(1) 原譯「啟動線程執行 Foo(1」
+        # （截斷右括號且參數未標示），補參數顯示
+        label = "啟動線程執行 %s" % mm.group(1)
+        if mm.group(2):
+            label += "（參數 %s）" % mm.group(2)
+        return label, "other"
     # Step8 稽核補譯（66 範例未譯行）：線程控制/Gosub/VBS 塊/Declare
     mm = m(r"(pausethread|continuethread|stopthread)\s+(.+)$")
     if mm:
@@ -580,17 +610,40 @@ def translate_line(line):
     mm = m(r"runapp\s+(.+)$")
     if mm:
         return "運行程式 %s" % mm.group(1), "other"
-    if m(r"beep\b"):
-        return "響一聲", "other"
+    mm = m(r"beep\b\s*(.*)$")
+    if mm:
+        # 清單7：Beep 1000,500 原丟棄參數只譯「響一聲」
+        # （Media.ini 蜂鳴器頻率/時間；command.ini [Beep] 主板蜂鳴）
+        args = mm.group(1).strip().strip("()")
+        return ("響一聲（%s）" % args if args else "響一聲"), "other"
     mm = m(r"putattachment\s+(.+)$")
     if mm:
+        # 清單7：command.ini [PutAttachment]「把附件展開到指定
+        # 路徑…釋放文件」，原譯「展開附件」未分路徑/檔案
+        args = _split_args(mm.group(1))
+        if len(args) >= 2:
+            return "展開附件 %s 到路徑 %s" % (args[1], args[0]), "other"
         return "展開附件 %s" % mm.group(1), "other"
     mm = m(r"setsimmode\s+(.+)$")
     if mm:
         return "設置模擬方式 %s" % mm.group(1), "other"
-    mm = m(r"logstart\s+(.+)$")
+    mm = m(r"logstart\b\s*(.*)$")
     if mm:
-        return "開始記錄日誌 %s" % mm.group(1), "other"
+        # 清單7：LogStart 無參數原回原文未譯（command.ini [LogStart]）
+        arg = mm.group(1).strip()
+        return ("開始記錄日誌 %s" % arg if arg else "開始記錄日誌"), "other"
+    mm = m(r"getpixelcolor\s*\(?\s*([^)]*)\)?\s*$")
+    if mm:
+        # 清單7：GetPixelColor(1,2)/GetPixelColor 1,2 裸呼叫原
+        # 誤譯「調用副程式 GetPixelColor」（command.ini [GetPixelColor]
+        # 得到指定位置的點的顏色）
+        args = _split_args(mm.group(1))
+        if len(args) >= 2:
+            return "取得指定點（%s,%s）顏色" % (args[0], args[1]), "other"
+        return "取得指定點顏色", "other"
+    if m(r"stop\b"):
+        # 清單7：VBS Stop 語句原回原文未譯
+        return "停止執行（Stop 除錯中斷）", "other"
     if m(r"logstop\b"):
         return "停止記錄日誌", "other"
     mm = m(r"randomize\b\s*(.*)$")
