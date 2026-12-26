@@ -56,7 +56,7 @@ python 按鍵精靈9.py
 
 ## 打包 exe
 
-正確步驟（清單17）：**先關閉正在執行的舊 QM9**，在 Windows 雙擊 `build.bat`，等視窗印出 `SUCCESS` 與新 exe 的路徑、大小、修改時間後，**執行專案根目錄的 `QM9.exe`**（不是舊 `QM9_exe.zip` 解壓的、也不是別處的舊副本）。build.bat 為純 ASCII 一行指令：切到 bat 目錄、先刪除舊 `QM9.exe`/`build`/`dist`/`QM9.spec`/`__pycache__`（刪不掉會印 `FAILED` 叫你先關閉 QM9 並中止，不假裝成功）、PyInstaller 未裝才 pip 安裝、以 `--clean --noconfirm --noconsole --onefile --name QM9 --icon=app.ico` 打包並把 `image/`、`lib/` 以 `--add-data` 放入 exe，成功後把 `dist\QM9.exe` 複製到專案根目錄。任何步驟失敗都會印 `FAILED`。分辨新舊：開 exe 後看「幫助→關於」的 exe 建置時間（辨識新舊用，非原版功能），應接近你打包的時刻。`QMScript/`、`截圖/`、README 不進 exe，範例腳本須另放 exe 旁（見「下載」）。bat 全英文避免 cmd 中文編碼亂碼；首次 pip 安裝需網路。GitHub Release 的 `QM9_exe.zip` 仍是舊版，打包後把新 exe 傳回維護者換版。
+正確步驟（清單17）：**先關閉正在執行的舊 QM9**，在 Windows 雙擊 `build.bat`，等視窗印出 `SUCCESS` 與新 exe 的路徑、大小、修改時間後，**執行專案根目錄的 `QM9.exe`**（不是舊 `QM9_exe.zip` 解壓的、也不是別處的舊副本）。build.bat 為純 ASCII 一行指令：切到 bat 目錄、先刪除舊 `QM9.exe`/`build`/`dist`/`QM9.spec`/`__pycache__`（刪不掉會印 `FAILED` 叫你先關閉 QM9 並中止，不假裝成功）、PyInstaller 未裝才 pip 安裝、以 `--clean --noconfirm --noconsole --onefile --name QM9 --icon=app.ico` 打包並把 `image/`、`lib/` 以 `--add-data` 放入 exe，成功後把 `dist\QM9.exe` 複製到專案根目錄。任何步驟失敗都會印 `FAILED`。分辨新舊：開 exe 後看「幫助→關於」的 exe 建置時間（辨識新舊用，非原版功能），應接近你打包的時刻。`QMScript/`、`截圖/`、README 不進 exe，範例腳本須另放 exe 旁（見「下載」）。bat 全英文避免 cmd 中文編碼亂碼；首次 pip 安裝需網路。GitHub Release 的 `QM9.exe`/`QM9_exe.zip` 已於 2026-12-27 換為清單18 後打包的最新版（見文末紀錄），版本號不動 Step16。
 
 ## 測試
 
@@ -8276,3 +8276,20 @@ capstone 反組譯呼叫點。完整證據與差異表在專案外 evidence
 - Windows 真機未驗證：原版程式實際讀取合併後 qmacro.ini、exe
   旁設定檔位置、檔案鎖定時刪除舊檔提示，未在真機實測，
   不宣稱真機驗證、不宣稱腳本 100% 通用。
+
+
+## exe 換版紀錄（2026-12-27，版號不動 Step16）
+
+使用者在 Windows 以最新版原始碼（清單18，commit 34d5511）打包並傳回
+`QM9.exe`，已覆蓋 GitHub Release `v16-step16` 的 `QM9.exe` 與
+`QM9_exe.zip`（新 exe + `QMScript/` 61 支範例，Enable 全 0），
+tag 與版本號不動、不新增 Release。
+
+- exe：14,629,656 B，SHA-256
+  `9d60515147a5e08764aa1073f19eca9c8312cb1b7243709e397b045c4efd37e8`，
+  PE32+ x86-64 GUI，PyInstaller onefile（Python 3.13），內含
+  `image/` 118、`lib/` 11，不含 `QMScript/`。
+- 靜態驗證（未執行 exe）：解開 PyInstaller 封裝確認內嵌模組含
+  清單18 標記 `[QM9Python]`/`[QM9PythonPicker]`、清單17
+  「exe 建置時間」、提示音 `HotkeyBeep`，為清單18 後打包的最新版。
+- Windows 真機執行未由維護者驗證，不宣稱真機驗證。
