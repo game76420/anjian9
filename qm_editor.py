@@ -48,6 +48,7 @@ import configparser
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -171,8 +172,14 @@ GREEN_LIGHT = "#dff3e6"
 HEADER_BG = "#cfe8d8"
 
 # Step5：編輯器主題跟隨主視窗設定（qmacro_py.ini [General] theme）
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "qmacro_py.ini")
+# Step15：exe 執行時設定在 exe 旁（非 _MEIPASS 暫存），同主視窗。
+def _app_base_dir():
+    if getattr(sys, "frozen", False) or getattr(sys, "_MEIPASS", None):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+CONFIG_PATH = os.path.join(_app_base_dir(), "qmacro_py.ini")
 _THEMES = {
     "green": {"main": "#1faa59", "dark": "#14804a",
               "light": "#dff3e6", "header": "#cfe8d8"},
@@ -1425,10 +1432,8 @@ class EditorWindow(tk.Toplevel):
     # Step13 打開/保存/發佈下拉（chang 原圖 editor_open_menu_chang.png／
     # editor_save_menu_chang.png／editor_publish_menu_chang.png）：
     # 白底大圖示選單，圖示欄約 48px、列高約 36px，hover 淺藍。
-    # MENU 348 open 為動態建置預留位置（decompile 原文），分類與主視窗
-    # 左分類 DEFAULT_CATEGORIES 一致，腳本讀 QMScript 分類資料夾。
-    _OPEN_CATEGORIES = ("未分類", "自動備份", "基本命令", "插件命令",
-                        "腳本技巧", "網頁", "網絡遊戲")
+    # MENU 348 open 為動態建置預留位置（decompile 原文）。
+    # Step15：分類由外部 QMScript 資料夾結構決定，代碼不寫死分類清單。
 
     def _dropdown_menu(self):
         return tk.Menu(self, tearoff=0, font=FONT, bg="white", fg="black",
@@ -1470,22 +1475,21 @@ class EditorWindow(tk.Toplevel):
             custom = ""
         if custom:
             return custom
-        return os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "QMScript")
+        # Step15：exe 執行 QMScript 在 exe 旁，原始碼在專案內
+        return os.path.join(_app_base_dir(), "QMScript")
 
     def _open_category_names(self):
-        # 預設七分類照原圖順序；主視窗新增的自訂分類（QMScript 下其他
-        # 資料夾）接在後面，與左分類一致、不漏列。
-        names = list(self._OPEN_CATEGORIES)
+        # Step15：未分類（根目錄）＋ QMScript 下實際資料夾（分類由
+        # 資料夾結構決定，與主視窗左分類一致）；空 QMScript 只剩未分類。
         script_dir = self._script_dir()
         try:
-            extras = sorted(
+            folders = sorted(
                 name for name in os.listdir(script_dir)
-                if name not in names and not name.startswith(".")
+                if not name.startswith(".")
                 and os.path.isdir(os.path.join(script_dir, name)))
         except OSError:
-            extras = []
-        return names + extras
+            folders = []
+        return ["未分類"] + folders
 
     def _category_scripts(self, category):
         """該分類腳本 [(顯示名, 路徑)]，讀 QMScript 分類資料夾。
@@ -1680,6 +1684,7 @@ class EditorWindow(tk.Toplevel):
         win.title("分享腳本源碼")
         win.configure(bg=COLOR_BG)
         win.geometry("690x610")
+        win.minsize(540, 460)  # Step15B
         win.transient(self)
         set_window_icon(win)
         tk.Label(win, text=getattr(self.qscript, "description", "")
@@ -1827,6 +1832,7 @@ class EditorWindow(tk.Toplevel):
         # 中央（腳本編輯 / 界面設計器 堆疊切換）
         self._center_holder = ttk.Frame(body)
         self._center_holder.grid(row=0, column=2, sticky="nsew")
+        self._center_holder.grid_propagate(False)  # Step15B 欄寬由body mins決定,req不撐爆
         self._center_holder.rowconfigure(0, weight=1)
         self._center_holder.columnconfigure(0, weight=1)
         self._build_center()
@@ -1835,7 +1841,8 @@ class EditorWindow(tk.Toplevel):
             self.designer = DesignerPanel(
                 self._center_holder, self.qscript,
                 on_change=self._designer_changed,
-                on_exit=lambda: self._switch_left("script"))
+                on_exit=lambda: self._switch_left("script"),
+                fit_scale=True)
             self.designer.grid(row=0, column=0, sticky="nsew")
         else:
             self.designer = None
@@ -1844,18 +1851,40 @@ class EditorWindow(tk.Toplevel):
         # 右側腳本屬性
         self._right_holder = ttk.Frame(body)
         self._right_holder.grid(row=0, column=3, sticky="nsew", padx=(2, 0))
+        self._right_holder.grid_propagate(False)  # Step15B 同上,1024右欄不被裁
+        self._right_holder.pack_propagate(False)  # Step15B 右欄pack子控件req302不撐爆欄寬
         self._build_right(self._right_holder)
         # 底部幫助/調試區只在中央+右側下方（截圖 x≈490 起，左欄通高）
         self._bottom_holder = ttk.Frame(body)
         self._bottom_holder.grid(row=1, column=2, columnspan=2,
                                  sticky="ew", padx=(0, 0), pady=(2, 0))
+        self.bind("<Configure>", lambda e: self._apply_body_mins()
+                  if e.widget is self else None, add="+")  # Step15B
         self._switch_left("script")
+
+    def _apply_body_mins(self):
+        body = getattr(self, "_body", None)
+        if body is None:
+            return
+        if getattr(self, "_left_mode", "script") in ("ui", "attach"):
+            mins = (0, 0, 0)
+        elif self.winfo_width() < 1150:
+            mins = (300, 360, 240)  # Step15B 總和+rail92=992<1024minsize
+        else:
+            mins = (362, 480, 292)
+        for col, size in zip((1, 2, 3), mins):
+            body.columnconfigure(col, minsize=size)
 
     def _switch_left(self, mode):
         self._left_mode = mode
         for name, btn in self._rail_buttons.items():
             btn.set_selected(name == mode)
         attach_page = getattr(self, "_attach_page", None)
+        # Step15-A：全寬頁（界面/附件）清 body 欄 minsize，
+        # 否則欄寬總和1226在1057視窗溢出、右欄被裁；回腳本頁還原
+        # Step15B：腳本頁 mins 亦隨視窗寬收斂（1024/1057 右欄不被裁），
+        # >=1150 維持 video6 量測 362/480/292。
+        self._apply_body_mins()
         if mode == "attach" and attach_page is not None:
             # Step13 附件頁照原版截圖全頁：rail 以右整片（工具列+列表+預覽）
             self._left_holder.grid_remove()
@@ -1869,18 +1898,28 @@ class EditorWindow(tk.Toplevel):
             return
         if attach_page is not None:
             attach_page.grid_remove()
-        self._center_holder.grid()
         if mode == "ui" and self.designer is not None:
+            # Step15-A：設計器照原版 designer_original_chang.png 佔
+            # rail 以右整片（工具箱+畫布+屬性+自帶幫助一層）。
+            # 舊版只 grid_remove 左右欄，body 欄 minsize 362/292
+            # 仍佔位，中央被擠成窄條、左/右下大片空白，且編輯器
+            # 底部幫助與設計器幫助重複兩層。改中央跨欄1-3、跨
+            # 兩列並隱藏編輯器底部區，最大化時隨 weight 伸展。
             self.designer.qscript = self.qscript
             self.designer.reload()
             self._left_holder.grid_remove()
             self._right_holder.grid_remove()
-            self._bottom_holder.grid()
+            self._bottom_holder.grid_remove()
+            self._center_holder.grid(row=0, column=1, columnspan=3,
+                                     rowspan=2, sticky="nsew")
             self.designer.tkraise()
             return
+        self._center_holder.grid(row=0, column=2, columnspan=1,
+                                 rowspan=1, sticky="nsew")
         self._left_holder.grid()
         self._right_holder.grid()
-        self._bottom_holder.grid()
+        self._bottom_holder.grid(row=1, column=2, columnspan=2,
+                                 sticky="ew", padx=(0, 0), pady=(2, 0))
         self._center.tkraise()
         panel = self._left_panels.get(
             {"script": "commands", "props": "props",
@@ -2111,7 +2150,15 @@ class EditorWindow(tk.Toplevel):
         window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
         canvas.bind("<Configure>",
                     lambda e: canvas.itemconfigure(window_id, width=e.width))
-        canvas.configure(yscrollcommand=scrollbar.set)
+        def _basic_scroll_set(first, last):
+            scrollbar.set(first, last)
+            # Step15B 內容未溢出時隱藏捲軸，不佔左欄寬
+            if float(first) <= 0.0 and float(last) >= 1.0:
+                if scrollbar.winfo_ismapped():
+                    scrollbar.pack_forget()
+            elif not scrollbar.winfo_ismapped():
+                scrollbar.pack(side="right", fill="y")
+        canvas.configure(yscrollcommand=_basic_scroll_set)
         canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
         self._basic_scrollbar = scrollbar
@@ -3258,7 +3305,7 @@ class EditorWindow(tk.Toplevel):
         self._attach_page = panel
         panel.rowconfigure(1, weight=1)
         panel.columnconfigure(0, weight=76, uniform="attach_cols")
-        panel.columnconfigure(1, weight=24, minsize=260,  # Step14I 量測預覽欄260px
+        panel.columnconfigure(1, weight=24, minsize=220,  # Step15B 小視窗預覽欄收斂(原260)
                               uniform="attach_cols")
 
         # 頂部工具列（截圖：淺灰底、icon+文字橫排、檢視模式在分隔線後）
@@ -3344,8 +3391,10 @@ class EditorWindow(tk.Toplevel):
             style="Attach.Treeview")
         self.attach_list.heading("#0", text="名稱")
         self.attach_list.heading("size", text="大小")
-        self.attach_list.column("#0", width=620, minwidth=120)
-        self.attach_list.column("size", width=110, minwidth=60, anchor="e")
+        self.attach_list.column("#0", width=420, minwidth=120,
+                                stretch=True)  # Step15B 原620撐爆1024
+        self.attach_list.column("size", width=110, minwidth=60, anchor="e",
+                                stretch=False)
         self.attach_list.grid(row=0, column=0, sticky="nsew")
         scroll = self._thin_scrollbar(list_frame, orient="vertical",
                                       command=self.attach_list.yview)
@@ -3900,6 +3949,16 @@ class EditorWindow(tk.Toplevel):
         side = tk.Frame(work, bg="#f0f0f0", width=34)  # video6 小icon欄約34px淺灰
         side.grid(row=0, column=0, sticky="ns", padx=(0, 2))
         side.pack_propagate(False)
+        # Step15B：16鈕總高>小視窗工作區，改 Canvas 捲動不裁切
+        _side_canvas = tk.Canvas(side, bg="#f0f0f0", width=34,
+                                 highlightthickness=0)
+        _side_canvas.pack(fill="both", expand=True)
+        _side_inner = tk.Frame(_side_canvas, bg="#f0f0f0")
+        _side_win = _side_canvas.create_window((0, 0), window=_side_inner,
+                                               anchor="nw", width=34)
+        _side_inner.bind("<Configure>", lambda _e: _side_canvas.configure(
+            scrollregion=_side_canvas.bbox("all")))
+        side = _side_inner
         self._side_buttons = {}
         # Step12 工人E：icon 改 bmp217 圖條原圖 side_*（18x19，192 色鍵），
         # 順序照 chang 截圖（跳轉到指定行 Go 在查找之前；STRING 62148
@@ -3946,6 +4005,8 @@ class EditorWindow(tk.Toplevel):
             btn.pack(pady=2)
             _Tooltip(btn, tip)
             self._side_buttons[key] = btn
+            btn.bind("<Button-4>", lambda _e: _side_canvas.yview_scroll(-2, "units"), add="+")
+            btn.bind("<Button-5>", lambda _e: _side_canvas.yview_scroll(2, "units"), add="+")
             if key in ("delete", "breakpoint", "paste", "comment_del",
                        "redo", "replace"):   # 截圖分組分隔線
                 tk.Frame(side, bg="#c8c8c8", height=1).pack(
@@ -4054,6 +4115,10 @@ class EditorWindow(tk.Toplevel):
                               yscrollcommand=lambda f, l: (
                                   yscroll.set(f, l),
                                   self.normal_gutter.yview_moveto(f)))
+        _nx = self._thin_scrollbar(parent, orient="horizontal",
+                                   command=self.normal.xview)
+        self.normal.configure(xscrollcommand=_nx.set)  # Step15B 橫捲軸
+        _nx.pack(side="bottom", fill="x")
         self.normal.pack(side="left", fill="both", expand=True)
         yscroll.configure(command=lambda *a: (self.normal.yview(*a),
                                               self.normal_gutter.yview(*a)))
@@ -5304,6 +5369,12 @@ class EditorWindow(tk.Toplevel):
         # clam tabposition=sw 無效，改 _BottomNotebook 堆疊+自繪底部標籤
         notebook = _BottomNotebook(holder, height=150)
         notebook.pack(fill="x", padx=0, pady=(0, 0))
+        # Step15B：底部高隨視窗高伸展（120~260），最大化不留死空白
+        def _bottom_height(event):
+            if event.widget is self:
+                notebook.configure(height=max(
+                    120, min(260, int(event.height * 0.19))))
+        self.bind("<Configure>", _bottom_height, add="+")
         self._bottom_tabbar = tk.Frame(holder, bg="#e7e7e7", height=26)
         self._bottom_tabbar.pack(fill="x")
         self._bottom_tabbar.pack_propagate(False)
@@ -5354,8 +5425,8 @@ class EditorWindow(tk.Toplevel):
                                      show="tree headings", selectmode="browse")
         self.var_tree.heading("#0", text="變數名")
         self.var_tree.heading("value", text="變數取值")
-        self.var_tree.column("#0", width=220)
-        self.var_tree.column("value", width=520)
+        self.var_tree.column("#0", width=220, stretch=False)
+        self.var_tree.column("value", width=520, stretch=True)  # Step15B
         var_scroll = self._thin_scrollbar(var_tab, orient="vertical",
                                    command=self.var_tree.yview)
         self.var_tree.configure(yscrollcommand=var_scroll.set)
@@ -5778,7 +5849,8 @@ class EditorWindow(tk.Toplevel):
         self._append_output("已發佈小精靈：%s" % out)
         messagebox.showinfo("發佈", "小精靈已打包：\n%s" % out, parent=self)
 
-    # 學習中心教學清單：(標題, icon, 說明, 演示腳本相對路徑)
+    # 學習中心教學清單：(標題, icon, 說明)。Step15：演示腳本不寫死
+    # 路徑/內容，改由使用者從外部 QMScript 資料夾選 .Q 開啟。
     _LESSONS = [
         ("第一次寫腳本", "help",
          "歡迎使用按鍵精靈！\n\n"
@@ -5787,55 +5859,46 @@ class EditorWindow(tk.Toplevel):
          "   中央「普通」視圖會把每一行翻成中文，雙擊可改參數。\n"
          "3. 按工具列「調試」試跑，右側腳本屬性可改啟動熱鍵（預設 F10）。\n"
          "4. 保存後回到主視窗勾選「有效」，按啟動熱鍵即可運行，"
-         "中止熱鍵預設 F12、全部中止熱鍵編輯器原圖顯示 F12（同中止，推定）。",
-         "QMScript/我的腳本1.Q"),
+         "中止熱鍵預設 F12、全部中止熱鍵編輯器原圖顯示 F12（同中止，推定）。"),
         ("循環與條件", "run",
          "For 循環：For 次數 … Next，或 For i=1 To 10 … Next。\n"
          "If 條件：If 條件 Then … Else … End If。\n"
          "Select Case 依值分支；While/Do 依條件重複。\n"
-         "普通視圖中循環與條件顯示紫色，方便閱讀結構。",
-         "QMScript/基本命令/循環與條件演示.Q"),
+         "普通視圖中循環與條件顯示紫色，方便閱讀結構。"),
         ("子程序和函數", "list_add",
          "Sub 子程序用 Call 名稱() 呼叫；Function 函數可回傳值。\n"
          "參數預設 ByRef（可回寫），ByVal 為傳值。\n"
          "編輯器上方「搜索副程式」可輸入關鍵字過濾，點選跳到定義行；\n"
-         "程式碼左側小工具列「Go」按鈕可跳轉到指定行（Ctrl+G）。",
-         "QMScript/基本命令/子程序和函數演示.Q"),
+         "程式碼左側小工具列「Go」按鈕可跳轉到指定行（Ctrl+G）。"),
         ("找色找圖", "picker_app",
          "先用「抓抓」放大鏡取得座標與顏色（BGR 格式，\"0000FF\" 為紅色），\n"
          "儲存點可用 Ctrl+Alt+1~9 記錄。\n"
          "FindColor X1,Y1,X2,Y2,\"顏色\",intX,intY 找色；\n"
          "FindPic 找圖支援 BMP/PNG 與附件圖 Attachment:\\檔名。\n"
-         "抓抓「找圖找色測試」頁可框選範圍實測並產生腳本碼。",
-         "QMScript/基本命令/找色演示.Q"),
+         "抓抓「找圖找色測試」頁可框選範圍實測並產生腳本碼。"),
         ("後台點擊", "window",
          "後台命令不需把目標視窗放前景：\n"
          "Plugin.Window.Find 取得視窗句柄，\n"
          "Plugin.Bkgnd.LeftClick 句柄,X,Y 後台點擊，\n"
          "Plugin.Bkgnd.FindColor/FindPic 後台找色找圖。\n"
-         "舊腳本的 Plugin.X.Y 寫法可直接運行（本程式 Python 實作，無插件）。",
-         "QMScript/基本命令/插件演示.Q"),
+         "舊腳本的 Plugin.X.Y 寫法可直接運行（本程式 Python 實作，無插件）。"),
         ("用戶變量設置", "interface",
          "UserVar 名稱=預設值 \"說明\"，運行前會彈出設置介面讓使用者改參數。\n"
-         "下拉型：UserVar 名稱=DropList{\"選項1\":\"值1\"|\"選項2\":\"值2\"}=0 \"說明\"。",
-         "QMScript/基本命令/用戶變量演示.Q"),
+         "下拉型：UserVar 名稱=DropList{\"選項1\":\"值1\"|\"選項2\":\"值2\"}=0 \"說明\"。"),
         ("界面設計", "rail_ui",
          "左側直欄「界面」可設計運行前設置表單：工具箱點選控件後在畫布放置、"
          "拖曳移動、右側改屬性。設計存入腳本 [SetupUI]（本復刻 JSON 格式，"
          "與原版 OCX 界面不互通）。按鈕點擊觸發 Event 按鈕名.Click 子程序，"
-         "輸入值以控件名寫入同名變數。",
-         "QMScript/基本命令/界面設計演示.Q"),
+         "輸入值以控件名寫入同名變數。"),
         ("熱鍵設置", "lock",
          "右側腳本屬性樹雙擊熱鍵值可重新擷取：啟動熱鍵（預設 F10）、"
          "暫停/繼續、中止熱鍵（F12）、全部中止熱鍵（原圖 F12，同中止，推定）。\n"
          "主視窗勾選腳本「有效」後熱鍵才生效；禁止重複運行開啟時，"
-         "運行中再按啟動熱鍵不會重複啟動。",
-         "QMScript/我的腳本1.Q"),
+         "運行中再按啟動熱鍵不會重複啟動。"),
         ("斷點調試", "question",
          "原始檔案行號區點一下設斷點（紅點），按「調試」運行到斷點會暫停，"
          "底部「變數查看」顯示當時變數值；底部調試列「繼續/單步/中止」控制流程。\n"
-         "Ctrl+F2 書籤、F2 跳下一個書籤；Sub/Function 可折疊。",
-         "QMScript/基本命令/循環與條件演示.Q"),
+         "Ctrl+F2 書籤、F2 跳下一個書籤；Sub/Function 可折疊。"),
     ]
 
     def open_learning(self):
@@ -5845,6 +5908,7 @@ class EditorWindow(tk.Toplevel):
         win.title("學習中心")
         win.configure(bg=COLOR_BG)
         win.geometry("860x560")
+        win.minsize(640, 440)  # Step15B
         win.transient(self)
         set_window_icon(win)
         banner = tk.Frame(win, bg=GREEN)
@@ -5864,7 +5928,7 @@ class EditorWindow(tk.Toplevel):
                                        activestyle="none",
                                        selectbackground=GREEN_LIGHT)
         self._lesson_list.grid(row=0, column=0, sticky="ns", padx=(0, 8))
-        for title, _icon, _text, _demo in self._LESSONS:
+        for title, _icon, _text in self._LESSONS:
             self._lesson_list.insert("end", "  " + title)
         right = ttk.Frame(body)
         right.grid(row=0, column=1, sticky="nsew")
@@ -5903,7 +5967,7 @@ class EditorWindow(tk.Toplevel):
     def _show_lesson(self, _event=None):
         sel = self._lesson_list.curselection()
         index = sel[0] if sel else 0
-        title, icon, text, demo = self._LESSONS[index]
+        title, icon, text = self._LESSONS[index]
         self._lesson_index = index
         self._lesson_title.configure(text=title)
         img = _small_icon(icon, master=self,
@@ -5917,19 +5981,29 @@ class EditorWindow(tk.Toplevel):
         self._lesson_text.delete("1.0", "end")
         self._lesson_text.insert("1.0", text)
         self._lesson_text.configure(state="disabled")
-        here = os.path.dirname(os.path.abspath(__file__))
-        exists = demo and os.path.isfile(os.path.join(here, demo))
-        self._lesson_open_btn.configure(
-            state="normal" if exists else "disabled")
+        self._lesson_open_btn.configure(state="normal")
+
+    def _external_script_dir(self):
+        """外部 QMScript 目錄：exe 執行在 exe 旁，原始碼在專案內。"""
+        if getattr(sys, "frozen", False) or getattr(sys, "_MEIPASS", None):
+            base = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            base = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(base, "QMScript")
 
     def _open_lesson_demo(self):
-        index = getattr(self, "_lesson_index", 0)
-        demo = self._LESSONS[index][3]
-        here = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(here, demo) if demo else ""
-        if not path or not os.path.isfile(path) or load_q is None:
-            messagebox.showinfo("學習中心", "演示腳本不存在：%s" % demo,
-                                parent=self)
+        """開啟演示腳本：從外部 QMScript 資料夾選 .Q（代碼不寫死
+        範例路徑/內容，Step15 chang 要求）。"""
+        if load_q is None:
+            return None
+        folder = self._external_script_dir()
+        path = filedialog.askopenfilename(
+            title="開啟演示腳本",
+            initialdir=folder if os.path.isdir(folder) else None,
+            filetypes=[("按鍵精靈腳本 (*.Q)", "*.Q *.q"),
+                       ("所有檔案", "*.*")],
+            parent=self)
+        if not path:
             return None
         try:
             qscript = load_q(path)
@@ -5965,6 +6039,7 @@ class EditorWindow(tk.Toplevel):
         win.configure(bg=COLOR_BG)
         win.transient(self)
         win.geometry("780x420")  # MENU355 八鈕列不截斷
+        win.minsize(700, 360)  # Step15B 八鈕列小視窗不截斷
         ttk.Label(win, text="lib 命令庫（.qml）與其中函數，雙擊插入呼叫範例：",
                   font=FONT).pack(anchor="w", padx=10, pady=8)
         tree = ttk.Treeview(win, show="tree", selectmode="browse")
@@ -6162,6 +6237,7 @@ class EditorWindow(tk.Toplevel):
         win.title("修改命令庫 — %s" % os.path.basename(path))
         win.configure(bg=COLOR_BG)
         win.geometry("640x480")
+        win.minsize(480, 360)  # Step15B
         win.transient(parent or self)
         text = tk.Text(win, font=CODE_FONT, wrap="none", bg="white",
                        relief="sunken", borderwidth=1)

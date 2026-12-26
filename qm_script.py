@@ -310,6 +310,8 @@ def _zip_b64(files):
 def parse_q_text(text, path=None):
     """解析 .Q 全文（str）→ QScript。沒有 [Script] 區段時整份視為腳本本文。"""
     qs = QScript(path=path)
+    # Step15D：UTF-8 BOM 開頭的 .Q 原使 [General] 無法辨識、整份誤作腳本
+    text = (text or "").lstrip("\ufeff")
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     section = None
     script_lines = []
@@ -345,7 +347,17 @@ def parse_q_text(text, path=None):
                     qs.extra_sections.setdefault("Relative", "")
                     qs.extra_sections["Relative"] += line + "\n"
                 else:
-                    target[k.strip()] = v.strip()
+                    # Step15D：已知鍵大小寫正規化（原 description 與
+                    # Description 並存、存檔重複兩行）
+                    key = k.strip()
+                    canon = {c.lower(): c for c in
+                             ("SyntaxVersion", "BeginHotkey",
+                              "BeginHotkeyMod", "PauseHotkey",
+                              "PauseHotkeyMod", "StopHotkey",
+                              "StopHotkeyMod", "RunOnce", "EnableWindow",
+                              "MacroID", "Description", "Enable",
+                              "AutoRun", "Type", "Number", "QUI")}
+                    target[canon.get(key.lower(), key)] = v.strip()
         elif section == "comment":
             comment_lines.append(line)
         elif section in _B64_SECTIONS:
@@ -368,7 +380,12 @@ def parse_q_text(text, path=None):
     for sec, chunks in b64_buf.items():
         files = _unzip_b64("".join(chunks))
         if sec == "attachment":
-            qs.attachments.update(files)
+            if files:
+                qs.attachments.update(files)
+            elif "".join(chunks).strip():
+                # Step15D：附件 base64 損壞/非 zip 原靜默丟棄、存檔遺失；
+                # 原文保留於 extra，save_q 原樣寫回（不宣稱可解）
+                qs.extra_sections["Attachment"] = "".join(chunks)
         else:
             # UIPackage / RelativeFile：原文 base64 保留，存檔時原樣寫回
             qs.extra_sections[{"uipackage": "UIPackage",
@@ -441,11 +458,14 @@ def save_q(qs, path=None):
     out.append("")
     if qs.attachments:
         out += ["[Attachment]", _zip_b64(qs.attachments), "", ""]
+    elif qs.extra_sections.get("Attachment"):
+        out += ["[Attachment]", qs.extra_sections["Attachment"], "", ""]
     for sec in ("UIPackage", "RelativeFile"):
         if qs.extra_sections.get(sec):
             out += ["[%s]" % sec, qs.extra_sections[sec], "", ""]
     for sec, body in qs.extra_sections.items():
-        if sec not in ("Relative", "UIPackage", "RelativeFile"):
+        if sec not in ("Relative", "UIPackage", "RelativeFile",
+                       "Attachment"):
             out += ["[%s]" % sec, body, ""]
     out.append("[Script]")
     out.append(qs.script.rstrip("\n"))

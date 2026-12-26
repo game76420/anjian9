@@ -589,11 +589,13 @@ class _Parser:
             while self.accept_op(","):
                 names.append(self._expect_ident())
             return ("erase", line, names)
-        if w == "set":
+        if w in ("set", "let"):
+            # Step15D：VBScript Let 陳述式（Let x = 值）原未支援；
+            # Set 標記供執行期驗證右值須為物件/Nothing。
             self.next()
             target = self._parse_target()
             self.expect_op("=")
-            return ("assign", line, target, self.parse_expr())
+            return ("assign", line, target, self.parse_expr(), w == "set")
         if w == "call":
             self.next()
             return ("callstmt", line, self.parse_expr())
@@ -763,7 +765,7 @@ class _Parser:
             return ("callstmt", line,
                     ("call", line, target[2], [first] + rest))
         if self.accept_op("="):
-            return ("assign", line, target, self.parse_expr())
+            return ("assign", line, target, self.parse_expr(), False)
         if self.at_eol() or self.word() == "else":
             return ("callstmt", line, target)
         args = self._parse_arg_list()
@@ -3753,6 +3755,26 @@ class QMEngine:
         if dims is not None:
             value = self._make_array(dims, line)
         elif init is not None:
+            if is_const:
+                # Step15D：Const 運算式只能引用已定義常數/內建常數；
+                # 原 Const A=B（B 未定義或後定義）靜默得 Empty
+                def _check_const(node):
+                    if isinstance(node, tuple):
+                        if node and node[0] == "name":
+                            nm = str(node[2]).lower()
+                            if nm not in CONSTANTS and \
+                                    nm not in self._global_consts and \
+                                    nm not in frame.consts:
+                                raise QMError(
+                                    "Const 運算式引用未定義或非常數：%s"
+                                    % node[2], line)
+                            return
+                        for part in node[1:]:
+                            _check_const(part)
+                    elif isinstance(node, list):
+                        for part in node:
+                            _check_const(part)
+                _check_const(init)
             value = self._eval(init)
         else:
             if key in store and kind == "dim":
@@ -3780,7 +3802,9 @@ class QMEngine:
         labels = {}
         for idx, stmt in enumerate(stmts):
             if stmt[0] == "label" and stmt[2]:
-                labels[stmt[2].lower()] = idx
+                # Step15D：重複 Rem 標籤原以後者覆寫、Goto 跳到最後一處；
+                # 無原版證據，推定保留第一處（與多數語言重複定義取先者）
+                labels.setdefault(stmt[2].lower(), idx)
         idx = 0
         while idx < len(stmts):
             stmt = stmts[idx]
@@ -3884,7 +3908,7 @@ class QMEngine:
             return
         if kind == "erase":
             # VBScript Erase：固定陣列重置元素為 Empty（保留大小）；
-            # 動態陣列原版釋放記憶體，本實作保留形狀重置（小差，見支援度.md）
+            # 動態陣列原版釋放記憶體，本實作保留形狀重置（小差，見README支援度章節）
             def _reset(value):
                 if isinstance(value, list):
                     return [_reset(item) for item in value]
@@ -3897,6 +3921,12 @@ class QMEngine:
         if kind == "assign":
             ref = self._eval_ref(stmt[2])
             value = self._eval(stmt[3])
+            if len(stmt) > 4 and stmt[4] and value is not None and \
+                    not isinstance(value, QMObject):
+                # Step15D：VBScript Set 右值須為物件或 Nothing，
+                # Set x = 5 原靜默當一般賦值（範例 Set 皆物件，安全加嚴）
+                raise QMError("Set 賦值需要物件（右值不是物件或 Nothing）",
+                              line)
             if value is None:
                 # Set x = Nothing：釋放 Class 實例（呼叫 Class_Terminate）
                 try:
@@ -4390,7 +4420,19 @@ class QMEngine:
             result = abs(dividend) % abs(divisor)
             return -result if dividend < 0 else result
         if op == "^":
-            return to_number(a, line) ** to_number(b, line)
+            # Step15D：VBScript ^ 為 Double 運算。原 Python int 次方
+            # 10^400 得天文整數、(-8)^(1/3) 得 complex 後錯誤訊息誤導、
+            # 0^-1 洩漏 Python 英文例外。改 math.pow 統一繁中報錯。
+            try:
+                result = math.pow(to_number(a, line), to_number(b, line))
+            except OverflowError:
+                raise QMError("溢位：次方結果超出 Double 範圍", line)
+            except ValueError:
+                raise QMError("型別不符：負數不可開分數次方或零不可為"
+                              "負次方", line)
+            if result == int(result) and abs(result) < 2 ** 53:
+                return int(result)
+            return result
         raise QMError("未知運算子：%s" % op, line)
 
     def _arg_refs(self, arg_nodes):
@@ -5270,6 +5312,9 @@ def _b_split(eng, refs, line):
     delim = _str(refs, 1, line, " ")
     limit = _int(refs, 2, line, -1)
     compare = _int(refs, 3, line, 0)
+    if limit == 0:
+        # Step15D：VBScript Split count=0 回空陣列（原忽略當全切）
+        return []
     if s == "":
         return []
     if delim == "":
@@ -5434,7 +5479,9 @@ def _b_isdate(eng, refs, line):
 
 @_builtin("IsObject")
 def _b_isobject(eng, refs, line):
-    return isinstance(_arg(refs, 0), QMObject)
+    # Step15D：VBScript IsObject(Nothing)=True（Nothing 為物件參照）
+    value = _arg(refs, 0)
+    return value is None or isinstance(value, QMObject)
 
 
 @_builtin("IsMissing")
@@ -5479,6 +5526,8 @@ def _b_vartype(eng, refs, line):
         return 0
     if value is NULL:
         return 1
+    if value is None:
+        return 9        # Step15D：VarType(Nothing)=vbObject，原回 12
     if isinstance(value, bool):
         return 11
     if isinstance(value, int):

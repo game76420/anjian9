@@ -36,7 +36,7 @@ for name,cond in [
  ("picker client 796x590",'geometry("796x590")' in tools),
  ("picker rail 102/#92bfd0",'width=102' in tools and "#92bfd0" in tools),
  ("picker header #cccccc/34",'bg="#cccccc", height=34' in tools),
- ("magnifier 321x590",'geometry("321x590")' in tools),
+ ("magnifier 335x600 Step15B原圖335寬",'geometry("335x600")' in tools),
  ("recorder compact/#f3f3f3",'geometry("360x190")' in tools and "#dbe6f0" not in tools),
  ("recorder red/blue measured",'fg="#ff0000"' in tools and 'fg="#000080"' in tools),
  ("elf 800x730 banner66",'geometry("800x730")' in tools and "height=66" in tools),
@@ -50,7 +50,7 @@ for name,cond in [
  ("editor props cols110/130","width=110" in ed and "width=130" in ed),
  ("editor side34 video6",'width=34' in ed),  # Step14K: J33 video6欄寬34取代I舊值38
  ("editor spacing3 pitch24","spacing1=3, spacing3=3" in ed),
- ("attach preview260/toolbar34","minsize=260" in ed and "height=34" in ed),
+ ("attach preview220 Step15B/toolbar34","minsize=220" in ed and "height=34" in ed),
 ]: check(name,cond)
 
 # --- GUI 實測 ---

@@ -39,16 +39,18 @@ check("marquee messages exact",
                                 "支持WIN8系統錄製腳本哦！"))
 check("marquee interval 3000 (推定)", main.MARQUEE_INTERVAL_MS == 3000)
 
-# --- 分類順序（影片4 左列）與範例目錄
-check("example categories order",
-      main.EXAMPLE_CATEGORIES == ("自動備份", "基本命令", "插件命令",
-                                  "腳本技巧", "網頁", "網絡遊戲"))
-check("catalog counts 自動備份1/基本16/插件20/技巧17",
-      [len(main.EXAMPLE_SCRIPTS[c]) for c in
-       ("自動備份", "基本命令", "插件命令", "腳本技巧")] == [1, 16, 20, 17])
-check("網頁/網絡遊戲無證據不編造範例",
-      "網頁" not in main.EXAMPLE_SCRIPTS
-      and "網絡遊戲" not in main.EXAMPLE_SCRIPTS)
+# --- Step15（chang）：範例只以外部 .Q 存在，代碼不寫死清單/分類；
+# 分類=QMScript 子資料夾（原版結構：自動備份/基本命令/插件命令/
+# 腳本技巧/網頁/網絡遊戲），清單由掃描 .Q 決定。
+check("代碼無寫死範例清單/分類",
+      not hasattr(main, "EXAMPLE_SCRIPTS")
+      and not hasattr(main, "EXAMPLE_CATEGORIES"))
+_qs_dir = os.path.join(BASE, "QMScript")
+_cats = sorted(d for d in os.listdir(_qs_dir)
+               if os.path.isdir(os.path.join(_qs_dir, d)))
+check("QMScript子資料夾=原版六分類",
+      set(_cats) == {"自動備份", "基本命令", "插件命令", "腳本技巧",
+                     "網頁", "網絡遊戲"}, str(_cats))
 
 # --- QMScript 全部範例 Enable=0（chang 優先要求：Enable=1 計數為 0）
 all_q = sorted(glob.glob(os.path.join(BASE, "QMScript", "**", "*.Q"),
@@ -60,21 +62,11 @@ check("QMScript Enable=1 count == 0", len(enable1) == 0,
       "%d files, enable1=%s" % (len(all_q), enable1))
 check("QMScript total >= 61 (原7+影片範例54)", len(all_q) >= 61,
       str(len(all_q)))
-
-# --- 每支影片範例：檔案存在、描述/啟動熱鍵/中止F12/Enable=0
-for cat, items in main.EXAMPLE_SCRIPTS.items():
-    ok, bad = True, []
-    for desc, vk, mod in items:
-        path = os.path.join(BASE, "QMScript", cat, desc + ".Q")
-        qs = loaded.get(path)
-        if qs is None or qs.description != desc \
-                or int(qs.general.get("BeginHotkey", 0)) != vk \
-                or int(qs.general.get("BeginHotkeyMod", 0)) != mod \
-                or int(qs.general.get("StopHotkey", 0)) != 123 \
-                or str(qs.general.get("Enable")) != "0":
-            ok = False
-            bad.append(desc)
-    check("examples %s desc/hotkey/Enable0" % cat, ok, str(bad))
+# 每支外部範例：中止熱鍵 F12(123)、Enable=0（由檔案決定）
+_bad = [os.path.basename(p) for p, qs in loaded.items()
+        if int(qs.general.get("StopHotkey", 0)) != 123
+        or str(qs.general.get("Enable")) != "0"]
+check("外部範例 StopHotkey=F12 Enable=0", not _bad, str(_bad))
 
 # 熱鍵顯示（影片4：F10/F12、F11、Ctrl+1、左鍵雙擊）
 check("hotkey display F10/F12", hotkey_display(121, 0) == "F10"
@@ -125,8 +117,9 @@ if os.environ.get("DISPLAY"):
               and rows()[0][0] == "☐", str(rows()))
         select_cat("cat:基本命令")
         basic = rows()
-        check("GUI 基本命令首列影片序+全未勾",
-              basic[0][3] == "選擇條件結構演示"
+        # Step15：列序改路徑序（代碼不寫死範例列序），全未勾不變
+        check("GUI 基本命令路徑序+全未勾",
+              basic[0][3] == "OnScriptExit子程序"
               and all(r[0] == "☐" for r in basic)
               and win._header_labels["enable"].cget("text") == "☐ 有效",
               str(basic[:2]))

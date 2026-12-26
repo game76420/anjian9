@@ -736,7 +736,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     on_change() 在設計變更時呼叫（供編輯器標記未保存）。
     """
 
-    def __init__(self, parent, qscript, on_change=None, on_exit=None):
+    def __init__(self, parent, qscript, on_change=None, on_exit=None,
+                 fit_scale=False):
         super().__init__(parent)
         self.qscript = qscript
         self.on_change = on_change
@@ -750,6 +751,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._history = []
         self._future = []
         self._help_type = "input"
+        self._fit_scale = fit_scale  # 編輯器內啟用；單獨面板維持1:1
+        self._scale = 1.0
         self._build()
         self._redraw()
 
@@ -779,23 +782,39 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     # bmp381 第0格指針原圖（192 色鍵透明），內嵌避免新增圖檔
     _POINTER_B64 = ("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAA4klEQVR4nK2SMW7CQBBFH8F245YlLoMiXLigoNjSpe/mi+wJfBK3QSu5JQkNQjvGxVKkAWkd2SS/nBk9/fn68N+qqsrPuX8JDcuynAwJAvJ8i9Z6EiQKDZV6ZbcDEfFt2y5mO0iSGOccWZaRpumvTsKAOME5QUR422wARiFBgPQ9zjlEhF56lFKjkGAGl8sZkR8Hh8PH/coDD5kEAd9fJ7quw1pLEsdch2E0yOALx88j1tqF1nuuw0Bd19PLdd9EY4wH/Hq9mtXOB+Xbdw/4pmmegxhjfBQtfVEUz7sA/gwY1Q1FnVxveqqPbwAAAABJRU5ErkJggg==")
 
-    def _header(self, parent, text):
-        bar = tk.Frame(parent, bg="#e9e9e9", highlightthickness=1,
-                       highlightbackground="#c6c6c6")
+    # Step15-A 量測 designer_original_chang.png（1280x908，125% DPI）
+    # 與 video5 f002（1290x918，整體右移10px，欄寬一致）：
+    # rail 85、工具箱 132（x89-221）、畫布窗格 779（221-1000）、
+    # 屬性 271（1000-1271，名稱欄約145/值欄約126）、預覽列高40、
+    # 工具箱列高約25、表單顯示766x315（605x246 的125%）、
+    # 幫助標題高31、幫助內容高177、灰框高約93、事件列高26。
+    # 以下欄寬照量測像素；列高/幫助高除以1.25取邏輯值，
+    # 使 1057x762 與 1280x800 工具箱17項皆完整不截斷。
+    _TOOLBOX_W = 132
+    _PROPS_W = 271
+
+    def _header(self, parent, text, height=32, padx=6):
+        bar = tk.Frame(parent, bg="#e9e9e9", height=height,
+                       highlightthickness=1, highlightbackground="#c6c6c6")
+        bar.pack_propagate(False)
         tk.Label(bar, text=text, font=("微軟正黑體", 9, "bold"),
-                 bg="#e9e9e9", anchor="w").pack(side="left", padx=6, pady=3)
+                 bg="#e9e9e9", anchor="w").pack(side="left", padx=padx,
+                                                pady=2)
         return bar
 
     def _build(self):
         self.configure(bg="#f0f0f0")
         self._icon_refs = []
         self._prop_vars = {}
+        self._scale = 1.0        # 畫布顯示縮放（邏輯605x246不變）
         self.title_var = tk.StringVar(value=self.design["title"])
-        self.columnconfigure(1, weight=1)
+        self.columnconfigure(0, weight=0, minsize=self._TOOLBOX_W)
+        self.columnconfigure(1, weight=1, minsize=320)
+        self.columnconfigure(2, weight=0, minsize=self._PROPS_W)
         self.rowconfigure(1, weight=1)
         # ---- 左：工具箱（標題列與頂部工具列同高）
         self._header(self, "工具箱").grid(row=0, column=0, sticky="ew")
-        toolbox = tk.Frame(self, bg="white", width=124,
+        toolbox = tk.Frame(self, bg="white", width=self._TOOLBOX_W,
                            highlightthickness=1, highlightbackground="#c6c6c6")
         toolbox.grid(row=1, column=0, sticky="nsew")
         toolbox.pack_propagate(False)
@@ -812,8 +831,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 self._icon_refs.append(img)
             btn = tk.Button(toolbox, text=" " + label, image=img or "",
                             compound="left", anchor="w", relief="flat",
+                            borderwidth=0, highlightthickness=0,
                             bg="white", activebackground="#cce8ff",
-                            font=FONT_SMALL, padx=8, pady=3, cursor="hand2",
+                            font=FONT_SMALL, padx=8, pady=0, cursor="hand2",
                             command=lambda t=ctype: self._pick_tool(t))
             btn.pack(fill="x")
             if ctype:
@@ -822,15 +842,16 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 btn.bind("<Enter>", lambda _e, t=ctype: self._update_help(t))
             self._tool_buttons[ctype] = btn
         # ---- 頂部工具列：預覽/設置界面＋編輯工具（照原圖順序）
-        top = tk.Frame(self, bg="#f5f5f5", highlightthickness=1,
-                       highlightbackground="#c6c6c6")
+        top = tk.Frame(self, bg="#f5f5f5", height=32,
+                       highlightthickness=1, highlightbackground="#c6c6c6")
+        top.pack_propagate(False)
         top.grid(row=0, column=1, columnspan=2, sticky="ew")
         run_img = get_icon("run", master=self)
         if run_img is not None:
             self._icon_refs.append(run_img)
         tk.Button(top, text="預覽", image=run_img or "", compound="left",
                   relief="flat", bg="#f5f5f5", font=FONT_SMALL, padx=6,
-                  command=self.preview).pack(side="left", pady=2)
+                  command=self.preview).pack(side="left", pady=1)
         self._setup_var = tk.BooleanVar(value=True)
         tk.Checkbutton(top, text="設置界面", variable=self._setup_var,
                        bg="#f5f5f5", font=FONT_SMALL, relief="flat",
@@ -886,6 +907,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.canvas = tk.Canvas(center, bg="white", width=650, height=460,
                                 highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", self._canvas_configured)
         self.canvas.bind("<Button-1>", self._canvas_click)
         self.canvas.bind("<B1-Motion>", self._canvas_drag)
         self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
@@ -900,12 +922,13 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.canvas.bind("<Control-x>", lambda _e: self.cut_selected())
         self.canvas.bind("<Control-c>", lambda _e: self.copy_selected())
         self.canvas.bind("<Control-v>", lambda _e: self.paste_control())
-        # ---- 右：屬性
-        self._header(self, "屬性").grid(row=0, column=2, sticky="ew")
-        props = tk.Frame(self, bg="white", width=262,
+        # ---- 右：屬性（原版「屬性」標題在預覽列下方、與畫布同高，
+        # 預覽工具列跨畫布+屬性欄；舊版標題與預覽列同列重疊）
+        props = tk.Frame(self, bg="white", width=self._PROPS_W,
                          highlightthickness=1, highlightbackground="#c6c6c6")
         props.grid(row=1, column=2, sticky="nsew")
         props.pack_propagate(False)
+        self._header(props, "屬性", height=26).pack(fill="x")
         self._obj_var = tk.StringVar(value="Form1 窗體")
         self._obj_combo = ttk.Combobox(props, textvariable=self._obj_var,
                                        values=["Form1 窗體"], state="readonly",
@@ -919,35 +942,38 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         holder = tk.Frame(props, bg="white")
         holder.pack(fill="both", expand=True)
         self._prop_canvas = tk.Canvas(holder, bg="white",
-                                      highlightthickness=0, width=244)
+                                      highlightthickness=0, width=253)
         self._prop_canvas.pack(side="left", fill="both", expand=True)
         self._prop_scroll = ttk.Scrollbar(
             holder, orient="vertical", command=self._prop_canvas.yview)
         self._prop_scroll.pack(side="right", fill="y")
         self._prop_canvas.configure(yscrollcommand=self._prop_scroll.set)
         self._prop_grid = tk.Frame(self._prop_canvas, bg="white")
-        self._prop_grid.columnconfigure(0, minsize=104)
+        self._prop_grid.columnconfigure(0, minsize=118)
         self._prop_grid.columnconfigure(1, weight=1)
         self._prop_win = self._prop_canvas.create_window(
-            0, 0, window=self._prop_grid, anchor="nw", width=244)
+            0, 0, window=self._prop_grid, anchor="nw", width=253)
         self._prop_grid.bind("<Configure>", self._prop_grid_configured)
         self._prop_canvas.bind("<Configure>", lambda e: self._prop_canvas
                                .itemconfigure(self._prop_win,
                                               width=max(200, e.width)))
         # 下方灰框（原圖屬性樹下方約90px 灰區）
-        self._grey = tk.Frame(props, bg="#f0f0f0", height=92,
+        self._grey = tk.Frame(props, bg="#f0f0f0", height=76,
                               highlightthickness=1,
                               highlightbackground="#d8d8d8")
         self._grey.pack(fill="x", padx=2, pady=(2, 2))
         self._grey.pack_propagate(False)
         ev = tk.Button(props, text="點擊這裡選擇控件的回應事件        ∨",
                        anchor="w", relief="flat", bg="#f5f5f5",
-                       font=FONT_SMALL, padx=6, pady=4,
+                       font=FONT_SMALL, padx=6, pady=2,
                        command=self._event_menu)
         ev.pack(fill="x", side="bottom")
         self._event_btn = ev
-        # ---- 底部幫助
-        help_head = self._header(self, "幫助")
+        # ---- 底部幫助（只一層；編輯器底部幫助在界面頁由
+        # qm_editor._switch_left 隱藏。原版「幫助」字與內容
+        # 對齊畫布左緣，工具箱下方為白底）
+        help_head = self._header(self, "幫助", height=25,
+                                 padx=self._TOOLBOX_W + 6)
         help_head.grid(row=2, column=0, columnspan=3, sticky="ew")
         tk.Button(help_head, text="✕", relief="flat", bg="#c0392b",
                   fg="white", font=("微軟正黑體", 8, "bold"), padx=4, pady=0,
@@ -955,10 +981,12 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._help_body = tk.Frame(self, bg="white", highlightthickness=1,
                                    highlightbackground="#c6c6c6")
         self._help_body.grid(row=3, column=0, columnspan=3, sticky="ew")
+        tk.Frame(self._help_body, bg="white",
+                 width=self._TOOLBOX_W).pack(side="left", fill="y")
         tk.Label(self._help_body, text="控件名稱", font=FONT_SMALL,
-                 bg="#e3e3e3", fg="#555555", width=14, anchor="n",
+                 bg="#e3e3e3", fg="#555555", width=11, anchor="n",
                  pady=8).pack(side="left", fill="y")
-        self._help_text = tk.Text(self._help_body, height=7, font=FONT,
+        self._help_text = tk.Text(self._help_body, height=5, font=FONT,
                                   relief="flat", bg="white", wrap="word",
                                   padx=10, pady=6)
         self._help_text.pack(side="left", fill="both", expand=True)
@@ -991,7 +1019,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 self._icon_refs.append(_img)
             # prop_save/prop_restore 圖內含文字，避免「保存 保存」重複
             ttk.Button(bottom, text="" if _img is not None else text,
-                       width=10, command=func,
+                       width=7, command=func,
                        image=_img or "", compound="left").pack(
                 side="right", padx=4, pady=3)
         title_entry = ttk.Entry(bottom, textvariable=self.title_var,
@@ -1003,6 +1031,26 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                  bg="#f0f0f0").pack(side="right")
         self._refresh_tools()
         self._update_help("input")   # 原圖預設顯示 InputBox 輸入框
+
+    # ---------- 畫布顯示縮放（Step15-A）
+    # 邏輯尺寸恆 605x246（屬性/保存不變），顯示依畫布窗格寬
+    # 等比縮放：1280 視窗窗格約785px -> 約1.22倍，表單顯示
+    # 約736px 寬，貼近原版125% DPI 的766px；1057 視窗窗格
+    # 約562px -> 約0.87倍，605 完整可見不被屬性欄截斷。
+    # 窗格 639-660px 維持1:1（既有拖曳測試座標不變）。
+    def _canvas_configured(self, event):
+        if not self._fit_scale or event.width < 50:
+            return
+        fit = (event.width - 6) / float(self._OX + self.design["width"] + 4)
+        scale = fit if (fit < 1.0 or event.width > 660) else 1.0
+        scale = max(0.55, min(1.30, scale))
+        if abs(scale - self._scale) > 0.005:
+            self._scale = scale
+            self._redraw()
+
+    def _to_logical(self, event):
+        s = self._scale or 1.0
+        return event.x / s - self._OX, event.y / s - self._OY
 
     def _section(self, text):
         mark = "⊞" if text in self._collapsed else "⊟"
@@ -1041,7 +1089,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                  anchor="w", highlightthickness=1,
                  highlightbackground="#eeeeee").grid(
                      row=self._prop_row, column=0, sticky="ew",
-                     padx=(18, 0), ipady=2)
+                     padx=(18, 0), ipady=0)
         cell = tk.Frame(self._prop_grid, bg="white", highlightthickness=1,
                         highlightbackground="#eeeeee")
         cell.grid(row=self._prop_row, column=1, sticky="ew")
@@ -1058,7 +1106,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         if kind.startswith("combo:"):
             try:
                 ttk.Style(self).configure(
-                    "Prop.TCombobox", fieldbackground="white",
+                    "Prop.TCombobox", padding=(2, 0), fieldbackground="white",
                     background="white", bordercolor="#eeeeee",
                     lightcolor="white", darkcolor="white")
             except Exception:
@@ -1081,7 +1129,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                     % ("|".join(self.design["controls"][self._selected]
                                 .get("options") or [])
                        if self._selected is not None else "")))
-        widget.pack(side="left", fill="x", expand=True, ipady=2)
+        widget.pack(side="left", fill="x", expand=True, ipady=0)
         self._prop_row += 1
 
     def _tip(self, text):
@@ -1517,7 +1565,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
 
     def _canvas_click(self, event):
         self.canvas.focus_set()
-        x, y = event.x - self._OX, event.y - self._OY
+        x, y = self._to_logical(event)
         if self._pending_type:
             # video5：選工具後在 605x246 窗體內拖拉建立（放開定大小）；
             # 只在窗體範圍內（舊版點標尺/白底也夾限放置）
@@ -1564,7 +1612,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
 
     def _handle_at(self, c, x, y):
         for direction, (hx, hy) in self._handle_points(c).items():
-            if abs(x - hx) <= 4 and abs(y - hy) <= 4:
+            tol = max(4.0, 5.0 / (self._scale or 1.0))
+            if abs(x - hx) <= tol and abs(y - hy) <= tol:
                 return direction
         return None
 
@@ -1575,7 +1624,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             self._push_history(self._drag_snap)
             self._drag_snap = None
             self._drag_moved = True
-        x, y = event.x - self._OX, event.y - self._OY
+        x, y = self._to_logical(event)
         if self._drag[0] == "create":
             _t, _ctype, x0, y0 = self._drag
             x = max(0, min(x, self.design["width"]))
@@ -1600,8 +1649,10 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         else:
             index, dx, dy = self._drag
             c = self.design["controls"][index]
-            new_x = max(0, min(x - dx, self.design["width"] - c["w"]))
-            new_y = max(0, min(y - dy, self.design["height"] - c["h"]))
+            new_x = max(0, min(round(x - dx),
+                               self.design["width"] - c["w"]))
+            new_y = max(0, min(round(y - dy),
+                               self.design["height"] - c["h"]))
             delta_x, delta_y = new_x - c["x"], new_y - c["y"]
             for i in sorted(self._selected_set or {index}):
                 if i >= len(self.design["controls"]):
@@ -1665,12 +1716,12 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     # ---------- MENU 473 右鍵選單
     def _canvas_menu(self, event):
         self.canvas.focus_set()
-        index = self._hit(event.x - self._OX, event.y - self._OY)
+        index = self._hit(*self._to_logical(event))
         if index is not None:
             self._selected = index
             self._selected_set = {index}
             self._redraw()
-        self._paste_at = (event.x - self._OX, event.y - self._OY)
+        self._paste_at = self._to_logical(event)
         has = self._selected is not None
         locked = bool(has and
                       self.design["controls"][self._selected].get("locked"))
@@ -2188,7 +2239,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                             fill="white", outline="")
         cv.create_text(16, oy + H // 2, text="%d 像素" % H, angle=90,
                        font=FONT_SMALL, fill="#222222")
-        cv.create_text(16, oy + H + 34, text="最\n佳\n尺\n寸",
+        cv.create_text(16, oy + H + 42, text="最\n佳\n尺\n寸",
                        font=FONT_SMALL, fill="#222222", justify="center")
         # 窗體本體
         cv.create_rectangle(ox, oy, ox + W, oy + H, fill=bg,
@@ -2203,6 +2254,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             cv.create_rectangle(ox + rect[0], oy + rect[1],
                                 ox + rect[2], oy + rect[3],
                                 outline="#333333", dash=(3, 2))
+        if self._scale and abs(self._scale - 1.0) > 0.005:
+            cv.scale("all", 0, 0, self._scale, self._scale)
         self._sync_props()
 
 

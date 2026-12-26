@@ -894,8 +894,29 @@ def show_beginner_help(parent):
 
         ttk.Checkbutton(win, text=labels[key], variable=var,
                         command=_save).pack(anchor="w", padx=16)
-    ttk.Button(win, text="確定", width=12,
-               command=win.destroy).pack(pady=(8, 12))
+    # STRING 62005 官方網站連結（原版 Help.exe 內嵌網頁，降級開瀏覽器）
+    site = tk.Label(win, text=STRING_MESSAGES[62005], fg="#0645ad",
+                    cursor="hand2")
+    site.pack(pady=(6, 0))
+    site.bind("<Button-1>", lambda _e: webbrowser.open(
+        "http://www.anjian.com"))
+    ok_btn = ttk.Button(win, text="確定", width=12, command=win.destroy)
+    ok_btn.pack(pady=(8, 12))
+    win.bind("<Escape>", lambda _e: win.destroy())
+    # Help.exe UTF-16 含 CQMacroMainFrameLastPos/Left：推定新手幫助
+    # 依主視窗上次位置定位；無記錄時置於父視窗右下偏移。
+    try:
+        left = _read_qmacro_value("CQMacroMainFrameLastPos", "Left", None)
+        top = _read_qmacro_value("CQMacroMainFrameLastPos", "Top", None)
+        if left is not None and top is not None:
+            win.geometry("+%d+%d" % (max(0, int(float(left)) + 40),
+                                     max(0, int(float(top)) + 40)))
+        elif parent is not None:
+            win.geometry("+%d+%d" % (parent.winfo_rootx() + 40,
+                                     parent.winfo_rooty() + 40))
+    except Exception:
+        pass
+    ok_btn.focus_set()
     win.grab_set()
     return win
 
@@ -948,5 +969,277 @@ def show_wqm_info(parent):
     ttk.Button(bar, text="確定", width=12,
                command=win.destroy).pack(side="left", padx=4)
     win.bind("<Escape>", lambda _e: win.destroy())
+    win.grab_set()
+    return win
+
+
+# ---------------------------------------------------------------- Step15C
+# 反編譯查證（前四輪清單未涵蓋）：主 exe ASCII 字串中的 qmacro.ini
+# 額外鍵（樣本 qmacro.ini 13 區段 39 鍵之外）、STRING 未用訊息、
+# plugin ini 簽名原文差異、MENU 570、Recorder DIALOG 100。
+# 原版 exe/DLL 僅靜態解析，未執行、未用 Wine。推定處明標。
+
+# qmacro.ini 額外鍵：(區段, 鍵, settings 欄位, 型別, 證據/推定)
+# 證據：按鍵精靈9.exe ASCII 字串 "MacroEditor\\BlankLineAutoDel" 等
+# section\\key 形式（與樣本 [MacroEditor] ScriptLineRecomposeTips
+# 形式一致）；裸鍵名（HotkeyMode/HotkeyBeep/ProcessPriority 等）
+# 區段無直接證據，依字串相鄰區段名推定，已逐項標明。
+QMACRO_EXTRA_KEYS = (
+    ("MacroEditor", "BlankLineAutoDel", "editor_strip_blank", "int",
+     "exe 字串 MacroEditor\\BlankLineAutoDel；DIALOG 238 自動縮進時去除空行"),
+    ("MacroEditor", "BlankLineAutoDelTips", "blank_line_auto_del_tips",
+     "int", "exe 字串 MacroEditor\\BlankLineAutoDelTips；STRING 62325 提示只顯示一次"),
+    ("MacroEditor", "ScriptLineRecomposeOpen", "script_line_recompose_open",
+     "int", "exe 裸鍵名 ScriptLineRecomposeOpen，區段推定 MacroEditor（相鄰 ScriptLineRecomposeTips）"),
+    ("MacroEditor", "TempBackupMacroFileInterval", "auto_save_interval",
+     "int", "exe 裸鍵名，區段推定 MacroEditor；對映自動保存間隔（分鐘）為推定"),
+    ("MacroEditor", "ExportCommentsFile", "export_annotation", "int",
+     "exe 裸鍵名，區段推定 MacroEditor；DIALOG 238 導出批注檔"),
+    ("MacroEditor", "TextViewFont", "editor_font", "font",
+     "exe 裸鍵名，區段推定 MacroEditor；值格式無證據，推定 family,size,bold"),
+    ("Backup", "CreateBackupMacroFile", "auto_backup_on_save", "int",
+     "exe 裸鍵名，區段推定 Backup；DIALOG 238 使用自動備份功能"),
+    ("Backup", "MacroBackupFolder", "backup_dir", "str",
+     "exe 裸鍵名＋相鄰預設值 script_backup，區段推定 Backup"),
+    ("Backup", "MacroBackupTime", "auto_backup_periodic", "int",
+     "exe 裸鍵名，區段推定 Backup；對映定期備份四選項序號為推定"),
+    ("Backup", "LastMacroBackupTime", "last_backup_date", "str",
+     "exe 字串 Backup\\LastMacroBackupTime；相鄰 %Y%m%d/%Y-%m-%d.zip"),
+    ("General", "HotkeyMode", "hotkey_mode", "int",
+     "exe 裸鍵名（相鄰 \\\\qmacro.ini），區段推定 General；DIALOG 238 熱鍵模式五式"),
+    ("General", "HotkeyBeep", "sound_tip", "int",
+     "exe 裸鍵名，區段推定 General；DIALOG 238 啟動、暫停、停止腳本時發音提示"),
+    ("General", "ProcessPriority", "run_priority", "int",
+     "exe 裸鍵名，區段推定 General；DIALOG 238 運行優先順序最低..最高"),
+    ("General", "SystemLog", "system_log", "int",
+     "exe 字串 General\\SystemLog（相鄰 qmacro.log）"),
+    ("EditWndStatus", "DisableMacroEditPrompt", "disable_macro_edit_prompt",
+     "int", "exe 字串 EditWndStatus\\DisableMacroEditPrompt；STRING 61892 小技巧 command:disable_macro_edit_prompt"),
+    ("EditWndStatus", "DisableMacroSourcePrompt",
+     "disable_macro_source_prompt", "int",
+     "exe 字串 EditWndStatus\\DisableMacroSourcePrompt；STRING 61891 command:disable_macro_source_prompt"),
+    ("EditWndStatus", "CurrentViewTab", "editor_current_view_tab", "int",
+     "exe 裸鍵名，區段推定 EditWndStatus（相鄰 LeftHelperTab）"),
+    ("EditWndStatus", "LeftHelperTab", "editor_left_helper_tab", "int",
+     "exe 裸鍵名，區段推定 EditWndStatus"),
+    ("EditWndStatus", "MacroInfoAutoHide", "editor_macro_info_auto_hide",
+     "int", "exe 裸鍵名，區段推定 EditWndStatus"),
+    ("EditWndStatus", "CommandAutoHide", "editor_command_auto_hide", "int",
+     "exe 裸鍵名，區段推定 EditWndStatus"),
+    ("Debug", "LastWatchVarList", "debug_last_watch_vars", "str",
+     "exe 字串 Debug\\LastWatchVarList"),
+)
+
+# 普通視圖代碼顏色：exe 字串 MacroViewSentenceColors +
+# SentenceColorType%d，分類照 STRING 62244 十二類順序（推定對映）；
+# 值格式無證據，推定 RRGGBB 十六進位（相鄰字串 %06X）。
+SENTENCE_COLOR_KEYS = (
+    "color_error", "color_comment", "color_uservar", "color_call",
+    "color_text", "color_stop", "color_condition", "color_jump",
+    "color_label", "color_loop", "color_control", "color_sub",
+)
+SENTENCE_COLOR_SECTION = "MacroViewSentenceColors"
+
+
+def qmacro_extra_apply(data, settings):
+    """qmacro.ini dict → settings 就地套用額外鍵（有鍵才覆寫）。
+
+    回傳實際套用的 settings 欄位清單。型別轉換失敗保留原值，
+    不編造預設。editor_font 拆為 family/size/bold 三欄。
+    """
+    applied = []
+    if not data:
+        return applied
+    lowered = {}
+    for sec, items in data.items():
+        for key, value in (items or {}).items():
+            lowered[(str(sec).lower(), str(key).lower())] = value
+    for section, key, field, kind, _evidence in QMACRO_EXTRA_KEYS:
+        raw = lowered.get((section.lower(), key.lower()))
+        if raw is None:
+            continue
+        if kind == "int":
+            try:
+                settings[field] = int(float(str(raw).strip()))
+            except (TypeError, ValueError):
+                continue
+        elif kind == "font":
+            parts = [p.strip() for p in str(raw).split(",")]
+            if parts and parts[0]:
+                settings["editor_font_family"] = parts[0]
+            if len(parts) > 1:
+                try:
+                    settings["editor_font_size"] = max(
+                        8, min(24, int(float(parts[1]))))
+                except (TypeError, ValueError):
+                    pass
+            if len(parts) > 2:
+                settings["editor_font_bold"] = \
+                    1 if parts[2] in ("1", "True", "true") else 0
+        else:
+            settings[field] = str(raw)
+        applied.append(field)
+    for index, field in enumerate(SENTENCE_COLOR_KEYS):
+        raw = lowered.get((SENTENCE_COLOR_SECTION.lower(),
+                           ("SentenceColorType%d" % index).lower()))
+        if raw is None:
+            continue
+        text = str(raw).strip().lstrip("#")
+        if len(text) == 6:
+            try:
+                int(text, 16)
+            except ValueError:
+                continue
+            settings[field] = "#" + text.lower()
+            applied.append(field)
+    return applied
+
+
+def qmacro_extra_extract(settings):
+    """settings → qmacro.ini dict 片段（額外鍵寫回用）。"""
+    out = {}
+    for section, key, field, kind, _evidence in QMACRO_EXTRA_KEYS:
+        if kind == "font":
+            value = "%s,%s,%s" % (
+                settings.get("editor_font_family", "Consolas"),
+                settings.get("editor_font_size", 11),
+                settings.get("editor_font_bold", 0))
+        elif field in settings:
+            value = str(settings[field])
+        else:
+            continue
+        out.setdefault(section, {})[key] = value
+    for index, field in enumerate(SENTENCE_COLOR_KEYS):
+        if field in settings:
+            out.setdefault(SENTENCE_COLOR_SECTION, {})[
+                "SentenceColorType%d" % index] = \
+                str(settings[field]).lstrip("#").upper()
+    return out
+
+
+# STRING 未用訊息（主 exe STRING 表原文，%s/%d 為原版格式）
+STRING_MESSAGES = {
+    61930: "請先選擇一個腳本！",
+    61947: "腳本的注釋內容已經修改，要保存嗎？",
+    61950: "這個腳本還沒有編寫注釋，建議您編輯這個腳本，填寫自己的注釋",
+    61998: "檢查有效視窗",
+    62002: "這個資料夾裡面還有腳本，您確定要刪除整個資料夾和裡面的腳本嗎？",
+    62005: "點擊這裡訪問按鍵精靈官方網站",
+    62020: "保存為點陣圖像",
+    62045: "全屏模式",
+    62093: "點擊這裡添加",
+    62094: "腳本調試",
+    62241: "請選擇資料夾",
+    62242: "檔已釋放到指定目錄，點擊【確定】會打開釋放檔所在的資料夾。",
+    62245: "已有同名檔存在，是否覆蓋？",
+    62247: "您選擇了%d個項目",
+    62252: "刷新列表",
+    62273: "請選擇一個或多個腳本運行。",
+    62274: "該資源已存在，是否需要覆蓋？",
+    62275: "資源導入失敗。",
+    62276: "資源已導入成功。",
+    62280: "您確定要中止腳本 %s？",
+    62288: "附件資訊",
+    62297: "基本設置\n編輯器設置",
+    62299: "設置成功",
+    62300: "影像檔不存在",
+    62308: "您選擇的檔不存在，不能添加，請重新選擇",
+    62310: "退出後將會同時關閉軟體，是否確認退出？",
+    62325: ("自動縮進支援縮進時去除空行的功能，你是否需要在縮進時去除空行？\n"
+            "注意：本提示只顯示一次，亦可在【設置】->【腳本格式】中設置。"),
+    62327: "已有同名附件檔存在，是否覆蓋？",
+}
+
+# STRING 檔案篩選原文（MFC 格式，顯示名|*.ext|...||）
+STRING_FILE_FILTERS = {
+    62085: "ActiveX控件(*.ocx)|*.ocx|所有檔(*.*)|*.*||",
+    62136: "腳本檔案(*.Q)|*.Q||",
+    62279: "BMP影像檔|*.bmp|GIF影像檔|*.gif|JPG影像檔|*.jpg;*.jpeg|所有檔|*.*||",
+    62337: "加密腳本檔案(*.QME)|*.QME||",
+}
+
+
+def tk_filetypes(string_id):
+    """STRING 篩選原文 → tkinter filetypes [(顯示名, 模式), ...]。"""
+    raw = STRING_FILE_FILTERS[int(string_id)]
+    parts = [p for p in raw.split("|")]
+    out = []
+    for i in range(0, len(parts) - 1, 2):
+        label, pattern = parts[i].strip(), parts[i + 1].strip()
+        if label and pattern:
+            out.append((label, pattern.replace(";", " ")))
+    return out
+
+
+# STRING 61952 模擬方式 / 62009 啟動顯示 / 62013 熱鍵功能 /
+# 62016 抓取模式 / 62244 代碼顏色分類（原文順序）
+SIM_MODES = ("普通模擬方式", "超級模擬方式", "硬體模擬方式(不支援USB介面)")
+STARTUP_VISIBILITY = ("啟動時顯示按鍵精靈視窗", "啟動時隱藏按鍵精靈視窗")
+HOTKEY_FUNCTIONS = ("中止全部腳本運行", "全部腳本有效", "全部腳本無效",
+                    "單步調試熱鍵", "步過調試熱鍵")
+PICKER_CAPTURE_MODES = ("抓坐標和顏色", "只抓坐標", "只抓顏色")
+SENTENCE_COLOR_CATEGORIES = (
+    "語句錯誤", "注釋", "自定義變數", "調用/滑鼠/鍵盤", "標準文本",
+    "腳本停止/VBS執行塊", "判斷", "跳轉", "標記", "循環",
+    "其它控制", "副程式/函數")
+
+# MENU 570（小精靈腳本清單右鍵，推定歸屬）：查看腳本/粘帖/全選
+PACKAGE_LIST_MENU = ("查看腳本", "粘帖", "全選")
+# Recorder.exe DIALOG 100 / STRING 101（簡體原文，顯示轉繁體）
+RECORDER_ABOUT = {
+    "menu": "關於 Recorder(&A)...",
+    "title": "關於 Recorder",
+    "version": "Recorder，1.0 版",
+    "copyright": "Copyright (C) 2011",
+}
+
+# Web.dll 字串別名說明（對映推定，見 qm_plugins.PLUGIN_METHOD_ALIASES）
+for _alias, _target in (("GoBack", "Back"), ("GoForward", "Forward"),
+                        ("NewTab", "TabNew"), ("GotoTab", "TabGoto"),
+                        ("CloseTab", "TabClose")):
+    _text = PLUGIN_HELP.get("Plugin.Web.%s" % _target, "")
+    if _text:
+        PLUGIN_HELP["Plugin.Web.%s" % _alias] = \
+            _text + "\n（Web.dll 字串別名，對映 Plugin.Web.%s 為推定）" % _target
+        _LOOKUP["plugin.web.%s" % _alias.lower()] = \
+            PLUGIN_HELP["Plugin.Web.%s" % _alias]
+
+
+def show_update_reminder(parent, on_confirm=None):
+    """提醒更新對話框（DIALOG 1000「提醒更新..」180x167）。
+
+    標籤照模板：請選擇需要更新安裝的專案:/清單/說明:/確 定。
+    本復刻不連線檢查新版，清單只列本機版本與降級說明，
+    不假裝有新版；確定鈕回呼由主視窗開官網（推定）。
+    """
+    import tkinter as tk
+    from tkinter import ttk
+    win = tk.Toplevel(parent)
+    win.title("提醒更新..")
+    win.resizable(False, False)
+    win.transient(parent)
+    ttk.Label(win, text="請選擇需要更新安裝的專案:").pack(
+        anchor="w", padx=11, pady=(7, 2))
+    lst = tk.Listbox(win, height=3, width=34)
+    lst.insert("end", "按鍵精靈 9.51.11790（本復刻版）")
+    lst.selection_set(0)
+    lst.pack(padx=11, pady=2)
+    ttk.Label(win, text="說明:").pack(anchor="w", padx=11, pady=(6, 0))
+    ttk.Label(win, wraplength=240, justify="left",
+              text="本復刻版不連線檢查新版；點「確 定」前往官網查看。").pack(
+                  anchor="w", padx=11, pady=2)
+    bar = ttk.Frame(win)
+    bar.pack(pady=(6, 10))
+
+    def _ok():
+        win.destroy()
+        if on_confirm is not None:
+            on_confirm()
+    ok_btn = ttk.Button(bar, text="確 定", width=12, command=_ok)
+    ok_btn.pack(side="left", padx=4)
+    ttk.Button(bar, text="取消", width=12,
+               command=win.destroy).pack(side="left", padx=4)
+    win.bind("<Escape>", lambda _e: win.destroy())
+    lst.focus_set()
     win.grab_set()
     return win

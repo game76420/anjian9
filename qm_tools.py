@@ -108,7 +108,11 @@ def show_text_dialog(parent, title, text, width=64, height=22):
                   bg="white", relief="sunken", borderwidth=1)
     txt.insert("1.0", text)
     txt.configure(state="disabled")
-    txt.pack(fill="both", expand=True, padx=8, pady=8)
+    _txt_scroll = ttk.Scrollbar(win, orient="vertical", command=txt.yview)
+    txt.configure(yscrollcommand=_txt_scroll.set)
+    _txt_scroll.pack(side="right", fill="y", pady=8)
+    txt.pack(fill="both", expand=True, padx=(8, 0), pady=8)  # Step15B 捲軸
+    win.minsize(420, 300)
     ttk.Button(win, text="確定", width=12, command=win.destroy).pack(pady=(0, 8))  # DIALOG 100 確定
     center_window(win, parent)
     return win
@@ -835,7 +839,7 @@ class UserVarPanel(ttk.Frame):
                         idx = i
                         break
                 combo.current(idx)
-                combo.grid(row=row, column=1, sticky="w", padx=4, pady=4)
+                combo.grid(row=row, column=1, sticky="ew", padx=4, pady=4)  # Step15B
                 self._widgets[name] = ("droplist", combo, uv)
             elif isinstance(default, bool) or uv.get("kind") == "checkbox":
                 var = tk.BooleanVar(value=bool(current))
@@ -845,10 +849,11 @@ class UserVarPanel(ttk.Frame):
             else:
                 var = tk.StringVar(value="" if current is None else str(current))
                 ttk.Entry(self, textvariable=var, width=36, font=FONT).grid(
-                    row=row, column=1, sticky="w", padx=4, pady=4)
+                    row=row, column=1, sticky="ew", padx=4, pady=4)  # Step15B
                 self._widgets[name] = ("value", var, uv)
             ttk.Label(self, text="(%s)" % name, font=FONT_SMALL,
                       foreground="#666666").grid(row=row, column=2, sticky="w", pady=4)
+        self.columnconfigure(1, weight=1)  # Step15B 欄位隨寬伸展
 
     def reset(self):
         """恢復默認（DIALOG 266「恢復默認」）：欄位回到 UserVar 預設值。"""
@@ -894,8 +899,21 @@ class UserVarDialog(tk.Toplevel):
             self, text="自定義界面區域（界面最佳尺寸支援605X246像素,"
                        "VB裡控件尺寸為9075x3690）")
         _group.pack(fill="both", expand=True, padx=8, pady=(8, 4))
-        self.panel = UserVarPanel(_group, uservars, values)
-        self.panel.pack(fill="both", expand=True, padx=4, pady=4)
+        # Step15B 多 UserVar 時捲動，底部鈕不被擠出
+        _uv_canvas = tk.Canvas(_group, highlightthickness=0)
+        _uv_scroll = ttk.Scrollbar(_group, orient="vertical",
+                                   command=_uv_canvas.yview)
+        _uv_canvas.configure(yscrollcommand=_uv_scroll.set)
+        _uv_scroll.pack(side="right", fill="y")
+        _uv_canvas.pack(side="left", fill="both", expand=True)
+        self.panel = UserVarPanel(_uv_canvas, uservars, values)
+        _uv_win = _uv_canvas.create_window((0, 0), window=self.panel,
+                                           anchor="nw")
+        self.panel.bind("<Configure>", lambda _e: _uv_canvas.configure(
+            scrollregion=_uv_canvas.bbox("all")))
+        _uv_canvas.bind("<Configure>", lambda e: _uv_canvas.itemconfigure(
+            _uv_win, width=e.width))
+        self.minsize(520, 320)
         # DIALOG 266 自定義界面：保存(125,190)/恢復默認(190,190)/退出(255,190)
         frame = ttk.Frame(self)
         frame.pack(pady=(10, 4))
@@ -1092,7 +1110,9 @@ class PickerWindow(tk.Toplevel):
             bottom, font=("微軟正黑體", 8), foreground="#555555", wraplength=275, width=38,
             justify="left",
             text="坐標：0，0      顏色：000000       大小：0，0")
-        self.status.pack(side="left")
+        self.status.pack(side="left", fill="x", expand=True)  # Step15B
+        bottom.bind("<Configure>", lambda e: self.status.configure(
+            wraplength=max(120, e.width - 440)), add="+")
         # DIALOG 296「視窗永遠在最上面」=抓抓主窗；DIALOG 377
         # 「放大鏡視窗置前」為獨立設定，舊版 OR 合併且互相覆寫
         self.topmost_var = tk.BooleanVar(
@@ -1163,8 +1183,24 @@ class PickerWindow(tk.Toplevel):
         if show:
             self.update_idletasks()
             if win.state() == "withdrawn":
-                x = max(0, self.winfo_rootx() - 356)
-                y = max(0, self.winfo_rooty())
+                # Step15B 左側放不下時改放主窗右側;兩側都放不下時
+                # 挪主窗讓位（1280螢幕主窗796+放大鏡345放得下），
+                # 不重疊主窗左欄。
+                _mw = 345
+                _sw = self.winfo_screenwidth()
+                x = self.winfo_rootx() - _mw
+                if x < 0:
+                    x = self.winfo_rootx() + self.winfo_width() + 4
+                if x + _mw > _sw:
+                    if _mw + self.winfo_width() <= _sw:
+                        self.geometry("+%d+%d" % (
+                            _mw, max(0, self.winfo_rooty())))
+                        self.update_idletasks()
+                        x = 0
+                    else:
+                        x = max(0, _sw - _mw)
+                y = max(0, min(self.winfo_rooty(),
+                               self.winfo_screenheight() - 620))
                 win.geometry("+%d+%d" % (x, y))
             win.deiconify()
             win.lift()
@@ -1185,9 +1221,13 @@ class PickerWindow(tk.Toplevel):
         if show:
             self.update_idletasks()
             if win.state() == "withdrawn":
-                x = self.winfo_rootx() + self.winfo_width() - 60
-                y = max(0, self.winfo_rooty())
-                win.geometry("+%d+%d" % (max(0, x), y))
+                # Step15B 舊版壓主窗右緣60px;改右側並收斂螢幕內
+                x = self.winfo_rootx() + self.winfo_width() + 4
+                if x + 366 > self.winfo_screenwidth():
+                    x = max(0, self.winfo_screenwidth() - 366)
+                y = max(0, min(self.winfo_rooty(),
+                               self.winfo_screenheight() - 560))
+                win.geometry("+%d+%d" % (x, y))
             win.deiconify()
             win.lift()
             try:
@@ -1647,8 +1687,9 @@ class PickerWindow(tk.Toplevel):
         win.title("放大鏡")
         win.configure(bg="#4a90c2")
         _set_win_icon(win, "picker_app")
-        win.geometry("321x590")  # Step14I 原圖335x633含框,client約321x590
-        win.minsize(310, 560)
+        win.geometry("335x600")  # Step15B 原321寬偏移量/下拉被裁,照原圖335
+        win.minsize(330, 560)
+        win.withdraw()  # Step15B 建構即隱藏,show_magnifier 才定位顯示(舊版與主窗重疊)
         try:
             win.attributes("-topmost", True)
         except tk.TclError:
@@ -1748,7 +1789,7 @@ class PickerWindow(tk.Toplevel):
         self.offset_value = tk.StringVar(
             value=str(self.picker_settings.get("picker_offset", 0)))
         offset_entry = ttk.Entry(row, textvariable=self.offset_value,
-                                 width=6, font=FONT)
+                                 width=5, font=FONT)  # Step15B 寬6被裁
         offset_entry.pack(side="left")
         offset_entry.bind("<FocusOut>",
                           lambda _e: self._save_offset_settings())
@@ -1760,7 +1801,7 @@ class PickerWindow(tk.Toplevel):
             side="left")
         self.hotkey_action = tk.StringVar(value="獲取顏色與坐標")
         # picker STRING 62016 順序：獲取顏色與坐標/只獲取顏色/只獲取坐標
-        ttk.Combobox(row, textvariable=self.hotkey_action, width=19,
+        ttk.Combobox(row, textvariable=self.hotkey_action, width=16,  # Step15B
                      state="readonly", font=FONT,
                      values=("獲取顏色與坐標", "只獲取顏色", "只獲取坐標")).pack(
                          side="left")
@@ -1771,11 +1812,12 @@ class PickerWindow(tk.Toplevel):
         self.points_list = ttk.Treeview(
             tab, columns=("poscolor", "color", "hotkey"), show="headings",
             height=10, selectmode="browse", style="PickerPoints.Treeview")
-        for col, text, width in (("poscolor", "坐標與顏色值", 150),
-                                 ("color", "顏色", 44),
-                                 ("hotkey", "抓點熱鍵", 104)):
+        for col, text, width in (("poscolor", "坐標與顏色值", 140),
+                                 ("color", "顏色", 40),
+                                 ("hotkey", "抓點熱鍵", 100)):
             self.points_list.heading(col, text=text)
-            self.points_list.column(col, width=width, anchor="w")
+            self.points_list.column(col, width=width, anchor="w",
+                                    stretch=(col == "poscolor"))  # Step15B 伸展
         self.points_list.pack(fill="x", padx=8)
         self.points_list.bind("<Double-1>", self._point_double_click)
         self.points_list.bind("<<TreeviewSelect>>",
@@ -1788,7 +1830,7 @@ class PickerWindow(tk.Toplevel):
         tk.Button(row, text="清空", font=FONT,
                   command=self._clear_points).pack(side="left", anchor="n")
         tk.Label(row, font=FONT, bg="white", fg="#0a8a2a", justify="left",
-                 wraplength=225,
+                 wraplength=210,  # Step15B
                  text="把滑鼠移到目標點上，按下抓點熱鍵，"
                       "可以獲得這一點的坐標或者顏色").pack(
                           side="left", padx=12)
@@ -2185,7 +2227,7 @@ class PickerWindow(tk.Toplevel):
             entry(grid, hsl_var, 13, self._color_from_hsl).grid(
                 row=r, column=4, sticky="w")
         green(form, "功能描述：獲取螢幕上某個點的顏色資訊").pack(
-            anchor="w", padx=(34, 0), pady=(22, 0))
+            side="bottom", anchor="w", padx=(34, 0), pady=(0, 10))  # Step15B 釘底
         # 保留功能：帶入放大鏡目前點（DIALOG 293/截圖無此按鈕，改右鍵選單）
         def color_menu(event):
             menu = tk.Menu(self, tearoff=0, font=FONT)
@@ -2337,8 +2379,8 @@ class PickerWindow(tk.Toplevel):
         win.title("找圖找色測試")
         win.configure(bg="#4a90c2")
         _set_win_icon(win, "picker_app")
-        win.geometry("356x620")
-        win.minsize(340, 560)
+        win.geometry("356x540")  # Step15B 原620下半空白
+        win.minsize(340, 500)
         win.protocol("WM_DELETE_WINDOW",
                      lambda: self.show_test_window(False))
         win.withdraw()
@@ -2504,7 +2546,7 @@ class PickerWindow(tk.Toplevel):
             command=self._refresh_test_code)
         self.t_code = tk.Text(form, height=3, font=FONT_SMALL, bg="white",
                               relief="sunken", borderwidth=1)
-        self.t_code.pack(fill="x", pady=(8, 0))
+        self.t_code.pack(fill="both", expand=True, pady=(8, 0))  # Step15B 伸展
         if self.on_insert is not None:
             ttk.Button(form, text="插入到編輯器",
                        command=self._insert_test_code).pack(
@@ -2954,7 +2996,7 @@ class PickerWindow(tk.Toplevel):
                             ("保存點陣圖（瀏覽）", self._img_save_browse),
                             ("打開目錄", self._img_open_dir)):
             ttk.Button(process, text=_text, command=_cmd, width=24).pack(
-                anchor="w", padx=12, pady=4)
+                fill="x", padx=12, pady=4)  # Step15B 子頁按鈕伸展不留右半空白
 
         top = tk.Frame(capture, bg="white")
         top.pack(fill="x", padx=10, pady=(8, 2))
@@ -3028,7 +3070,7 @@ class PickerWindow(tk.Toplevel):
                       row=1, column=2, columnspan=2, sticky="w",
                       padx=(8, 0), pady=2)
         tk.Label(grid, font=FONT_SMALL, bg="white", fg=GREEN,
-                 justify="left", wraplength=330,
+                 justify="left", wraplength=285,  # Step15B 原330超出欄寬被裁
                  text="抓圖說明：您可以按鍵盤右上方“PrintScreen”鍵或選擇載入點陣圖像，\n"
                       "下圖中按一下左鍵，可得到單點坐標，按下左鍵拖動可得到區域坐標。").grid(
                           row=1, column=4, columnspan=5, sticky="w", pady=2)
@@ -3044,8 +3086,8 @@ class PickerWindow(tk.Toplevel):
                              ("大小", self._img_size_var)):
             tk.Label(bottom, text=_label, font=FONT, bg="white").pack(
                 side="left", padx=(0, 6))
-            ttk.Entry(bottom, textvariable=_var, width=12, font=FONT,
-                      state="readonly").pack(side="left", padx=(0, 36))
+            ttk.Entry(bottom, textvariable=_var, width=10, font=FONT,
+                      state="readonly").pack(side="left", padx=(0, 16))  # Step15B
         self._img_grid_var = tk.BooleanVar(value=False)
         # DIALOG 129 資訊列：坐標/顏色/大小＋隱藏網格（id=1469）；
         # 舊版 _img_info/_img_grid_btn 建了未 pack，資訊永遠看不到
@@ -3621,7 +3663,7 @@ class PickerWindow(tk.Toplevel):
             for x, y, color in self._img_points[1:])
         if self._img_mode_var.get() == "區域多點找形狀":
             # Color.ini 區域多點找形狀 -> Plugin.Color.FindShape
-            # 偏移組條件 1=與第1點同色（支援度.md 推定）
+            # 偏移組條件 1=與第1點同色（README支援度章節 推定）
             shape = ",".join(
                 "%d|%d|%d" % (x - fx, y - fy, 1 if color == fcolor else 0)
                 for x, y, color in self._img_points)
@@ -3676,8 +3718,8 @@ class PickerWindow(tk.Toplevel):
         tab = tk.Frame(self.notebook, bg="white")
         self.notebook.add(tab, text="句柄獲取")
         GREEN = "#0a8a2a"
-        left = tk.Frame(tab, bg="white", width=348)
-        left.pack(side="left", fill="y", padx=(12, 6), pady=8)
+        left = tk.Frame(tab, bg="white", width=318)  # Step15B 原348擠爆右欄
+        left.pack(side="left", fill="y", padx=(12, 6), pady=4)  # Step15B
         left.pack_propagate(False)
         drag_row = tk.Frame(left, bg="white")
         drag_row.pack(anchor="w", fill="x")
@@ -3705,19 +3747,20 @@ class PickerWindow(tk.Toplevel):
 
         def build_group(group, prefix):
             tk.Label(left, text=group, font=FONT, bg="white").pack(
-                anchor="w", pady=(10, 2))
+                anchor="w", pady=(6, 1))  # Step15B 壓縮縱距,父視窗三欄全可見
             for label, key in (("句柄", "hwnd"), ("類名", "class"),
                                ("標題", "title")):
                 row = tk.Frame(left, bg="white")
-                row.pack(fill="x", pady=2)
+                row.pack(fill="x", pady=1)  # Step15B
                 tk.Label(row, text=label, font=FONT, bg="white",
                          width=5).pack(side="left")
                 var = tk.StringVar(value="")
                 self.h_vars[prefix + "_" + key] = var
-                ttk.Entry(row, textvariable=var, width=26, font=FONT,
-                          state="readonly").pack(side="left")
+                ttk.Entry(row, textvariable=var, width=20, font=FONT,
+                          state="readonly").pack(side="left", fill="x",
+                                                 expand=True)  # Step15B
                 if key in ("class", "title"):
-                    tk.Button(row, text="複製", font=FONT, width=7,
+                    tk.Button(row, text="複製", font=FONT, width=6,
                               command=lambda v=var, l=label: self._copy(
                                   v.get(), l)).pack(side="left", padx=6)
 
@@ -3728,7 +3771,7 @@ class PickerWindow(tk.Toplevel):
         self.h_mouse_x = tk.StringVar(value="")
         self.h_mouse_y = tk.StringVar(value="")
         tk.Label(left, text="客戶區內滑鼠位置", font=FONT, bg="white").pack(
-            pady=(12, 2))
+            pady=(7, 1))  # Step15B
         row = tk.Frame(left, bg="white")
         row.pack(fill="x")
         tk.Label(row, text="X", font=FONT, bg="white").pack(
@@ -3740,7 +3783,7 @@ class PickerWindow(tk.Toplevel):
         ttk.Entry(row, textvariable=self.h_mouse_y, width=12, font=FONT,
                   state="readonly").pack(side="left")
         tk.Label(left, text="客戶區大小", font=FONT, bg="white").pack(
-            pady=(10, 2))
+            pady=(6, 1))  # Step15B
         row = tk.Frame(left, bg="white")
         row.pack(fill="x")
         tk.Label(row, text="左上角", font=FONT, bg="white").pack(
@@ -3752,7 +3795,7 @@ class PickerWindow(tk.Toplevel):
         ttk.Entry(row, textvariable=self.h_client, width=13, font=FONT,
                   state="readonly").pack(side="left")
         tk.Label(left, text="句柄測試", font=FONT, bg="white").pack(
-            anchor="w", pady=(12, 2))
+            anchor="w", pady=(7, 1))  # Step15B
         row = tk.Frame(left, bg="white")
         row.pack(fill="x", pady=2)
         for text, func in (("隱藏", lambda: self._handle_test("hide")),
@@ -3775,9 +3818,9 @@ class PickerWindow(tk.Toplevel):
             side="left")
         self._window_filter = tk.StringVar(value="")
         _fb = ttk.Combobox(head, textvariable=self._window_filter,
-                           width=18, font=FONT, values=("",))
+                           width=12, font=FONT, values=("",))
         self._window_filter_combo = _fb
-        _fb.pack(side="left", padx=4)
+        _fb.pack(side="left", fill="x", expand=True, padx=4)  # Step15B 刷新不被裁
         _fb.bind("<<ComboboxSelected>>",
                  lambda _e: self._fill_window_tree())
         _fb.bind("<Return>", lambda _e: self._fill_window_tree())
@@ -3789,7 +3832,7 @@ class PickerWindow(tk.Toplevel):
         tree_frame.pack(fill="both", expand=True, pady=4)
         self.window_tree = ttk.Treeview(
             tree_frame, show="tree", height=18, selectmode="browse")
-        self.window_tree.column("#0", width=420, stretch=True)
+        self.window_tree.column("#0", width=240, stretch=True)  # Step15B 原420撐爆
         _vs = ttk.Scrollbar(tree_frame, orient="vertical",
                             command=self.window_tree.yview)
         _hs = ttk.Scrollbar(tree_frame, orient="horizontal",
@@ -3807,7 +3850,7 @@ class PickerWindow(tk.Toplevel):
         tk.Button(right, text="獲取", font=FONT, width=10,
                   command=self._refresh_handle).pack(anchor="e", pady=(2, 0))
         tk.Label(right, font=FONT_SMALL, bg="white", fg=GREEN,
-                 justify="left", wraplength=295,
+                 justify="left", wraplength=260,  # Step15B
                  text="可以在分支滑鼠右鍵生成腳本內容，並會複製到剪下板").pack(
                      anchor="w", pady=2)
         self.after_idle(self._fill_window_tree)
@@ -4083,11 +4126,11 @@ class PickerWindow(tk.Toplevel):
             ttk.Entry(grid, textvariable=var, width=26, font=FONT).grid(
                 row=r, column=5, sticky="w", pady=4)
         tk.Label(form, font=FONT, bg="white", fg=GREEN, justify="left",
-                 wraplength=600,
+                 wraplength=640,  # Step15B
                  # DIALOG 290 id=1474 原文：--> 與彎引號
                  text="用[基本命令]-->[滑鼠命令]裡的“GetCursorShape”命令"
                       "可以在腳本運行時獲取當前滑鼠形狀特徵碼進行比較。").pack(
-                          anchor="w", pady=(44, 0))
+                          side="bottom", anchor="w", pady=(0, 10))  # Step15B 釘底
         # 保留功能：獲取目前形狀/生成腳本（DIALOG 290/截圖無此列，
         # 預設隱藏，右鍵選單可顯示/隱藏）
         row = tk.Frame(form, bg="white")
@@ -4206,6 +4249,7 @@ class RecorderWindow(tk.Toplevel):
         self._events = []
         self._last_time = None
         self.geometry("360x190")  # Step14I 原圖工具列327x92,保留狀態/文字區的緊湊版
+        self.minsize(340, 170)  # Step15B 小視窗工具列不被裁
         self.configure(bg="#f3f3f3")  # Step14I PIL量測工具列底#f3f3f3
         self.opt_move = tk.BooleanVar(value=False)
         self.opt_delay = tk.BooleanVar(value=True)
@@ -4257,14 +4301,21 @@ class RecorderWindow(tk.Toplevel):
 
         # STRING 61896 原文（含第二句）
         self.status = tk.Label(
-            self, font=FONT_SMALL, fg="#333333", bg="#f3f3f3", wraplength=520,
+            self, font=FONT_SMALL, fg="#333333", bg="#f3f3f3", wraplength=340,  # Step15B
             justify="left",
             text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製\n"
                  "錄製過程中，您可以隨意拖動這個視窗")
         self.status.pack(anchor="w", padx=10)
         self.text = tk.Text(self, font=CODE_FONT, bg="white", relief="sunken",
                             borderwidth=1)
-        self.text.pack(fill="both", expand=True, padx=10, pady=(4, 10))
+        _rec_scroll = ttk.Scrollbar(self, orient="vertical",
+                                    command=self.text.yview)
+        self.text.configure(yscrollcommand=_rec_scroll.set)
+        _rec_scroll.pack(side="right", fill="y", padx=(0, 10), pady=(4, 10))
+        self.text.pack(fill="both", expand=True, padx=(10, 0), pady=(4, 10))
+        self.bind("<Configure>", lambda e: self.status.configure(
+            wraplength=max(200, e.width - 20)) if e.widget is self else None,
+            add="+")  # Step15B 狀態隨寬換行
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Scroll_Lock>", self._toggle_record)
         center_window(self, parent)
@@ -4284,10 +4335,19 @@ class RecorderWindow(tk.Toplevel):
         if self.on_done is not None:
             menu.add_command(label="插入到編輯器", command=self._insert)
         menu.add_separator()
+        # Recorder.exe STRING 101 / DIALOG 100
+        menu.add_command(label="關於 Recorder(&A)...",
+                         command=self._recorder_about)
         menu.add_command(label="關閉", command=self._close)
         menu.tk_popup(self.tools_btn.winfo_rootx(),
                       self.tools_btn.winfo_rooty()
                       + self.tools_btn.winfo_height())
+
+    def _recorder_about(self):
+        # Recorder DIALOG 100：Recorder，1.0 版 / Copyright (C) 2011
+        messagebox.showinfo(
+            "關於 Recorder",
+            "Recorder，1.0 版\nCopyright (C) 2011", parent=self)
 
     def _set_toolbar_text(self, text):
         if hasattr(self, "toolbar_status"):
@@ -5332,9 +5392,10 @@ class PackageDialog(tk.Toplevel):
         self.configure(bg=COLOR_BG)
         _set_win_icon(self, "box")
         self.transient(parent)
-        self.resizable(False, False)
         self.result = None
+        # Step15B 原 resizable(False) 800x730 在1057x762含標題溢出;改可縮放+最小
         self.geometry("800x730")  # Step14I 原圖可見寬807(右裁切),原664過窄
+        self.minsize(720, 620)
         # 藍色橫幅照原圖（bmp458）：按鍵小精靈 / 分享腳本的快樂＋人物
         banner = tk.Frame(self, bg="#0a4d99", height=66)  # Step14I 量測橫幅66px
         banner.pack(fill="x")
@@ -5384,14 +5445,18 @@ class PackageDialog(tk.Toplevel):
         _tree_style.configure("Elf.Treeview.Heading", font=FONT)
         self.scripts_list = ttk.Treeview(
             _scripts_inner, columns=("seq", "path"), show="headings",
-            height=8, selectmode="browse", style="Elf.Treeview")
+            height=8, selectmode="extended", style="Elf.Treeview")
         self.scripts_list.heading("seq", text="序號")
         self.scripts_list.heading("path", text="腳本檔案路徑", anchor="w")
         self.scripts_list.column("seq", width=55, minwidth=55,
                                  stretch=False, anchor="center")
         self.scripts_list.column("path", width=500, minwidth=200,
                                  anchor="w")
+        _elf_scroll = ttk.Scrollbar(_scripts_inner, orient="vertical",
+                                    command=self.scripts_list.yview)
+        self.scripts_list.configure(yscrollcommand=_elf_scroll.set)
         self.scripts_list.pack(side="left", fill="both", expand=True)
+        _elf_scroll.pack(side="left", fill="y")  # Step15B
         _default_script = default_script or (
             default_name if default_name.lower().endswith(".q") else "")
         if _default_script:
@@ -5424,11 +5489,15 @@ class PackageDialog(tk.Toplevel):
             _btn.pack(pady=5)
             self._package_tooltip(_btn, _tip)
         ttk.Label(_sbtns, textvariable=self.script_count_var,
-                  font=FONT_SMALL, wraplength=42,
+                  font=FONT_SMALL, wraplength=64,  # Step15B 原42使「腳本數:1」直排
                   justify="center").pack(pady=(6, 0))
         self._package_refresh_count()
         self.scripts_list.bind("<Delete>",
                                lambda _e: self._package_move_script(0))
+        # MENU 570（歸屬推定：小精靈腳本清單）查看腳本/粘帖/全選
+        self.scripts_list.bind("<Button-3>", self._package_list_menu)
+        self.scripts_list.bind("<Control-a>",
+                               lambda _e: self._package_select_all())
         # DIALOG 352 同一列：啟動小精靈後過 N 秒自動執行上面選中的腳本
         # ＋ 默認中止熱鍵 F12
         row = ttk.Frame(form)
@@ -5498,7 +5567,7 @@ class PackageDialog(tk.Toplevel):
             row.pack(fill="x", padx=8, pady=(8, 2))
             ttk.Label(row, text=_label, font=FONT, width=16).pack(side="left")
             ttk.Entry(row, textvariable=_var, width=40,
-                      font=FONT).pack(side="left")
+                      font=FONT).pack(side="left", fill="x", expand=True)  # Step15B
             if _var is self.out_var:
                 ttk.Button(row, text="瀏覽…", command=self._browse).pack(
                     side="left", padx=6)
@@ -5524,7 +5593,7 @@ class PackageDialog(tk.Toplevel):
                      values=("免費型（免費使用；帶兄弟軟體廣告條）",
                              "會員型（會員使用；可自己定制廣告條和界面）",
                              "商業型（申請使用；增加了小精靈註冊功能）")).pack(
-                                 anchor="w", padx=8, pady=2)
+                                 fill="x", padx=8, pady=2)  # Step15B 伸展
         ttk.Checkbutton(more, variable=self.ui_var,
                         text="包含界面表單（腳本有界面設計/UserVar 時，"
                              "小精靈運行前顯示設置）").pack(
@@ -5546,7 +5615,7 @@ class PackageDialog(tk.Toplevel):
             row.pack(fill="x", padx=8, pady=2)
             ttk.Label(row, text=label, font=FONT, width=16).pack(side="left")
             ttk.Entry(row, textvariable=var, width=40,
-                      font=FONT).pack(side="left")
+                      font=FONT).pack(side="left", fill="x", expand=True)  # Step15B
             ttk.Label(more, text=hint, font=FONT_SMALL,
                       foreground="#666666").pack(anchor="w", padx=(24, 8))
         # 更多設置勾選照 STRING 原文（預設未勾選：模板無勾選狀態證據）
@@ -5586,7 +5655,7 @@ class PackageDialog(tk.Toplevel):
                  "標籤頁，小精靈使用者可以在標籤頁中添加留言，並發送到小精靈"
                  "後臺。\n"
                  "隱藏[設置]標籤頁：是否隱藏小精靈裡的設置標籤頁。").pack(
-                     anchor="w", padx=8, pady=(4, 2))
+                     fill="x", padx=8, pady=(4, 2))  # Step15B
         # 設置內容顯示方式 STRING 62170/62172/62195
         ttk.Label(more, text="設置內容顯示", font=FONT_BOLD).pack(
             anchor="w", padx=8, pady=(10, 2))
@@ -5643,7 +5712,7 @@ class PackageDialog(tk.Toplevel):
             row.pack(fill="x", padx=8, pady=2)
             ttk.Label(row, text=_label, font=FONT, width=16).pack(side="left")
             ttk.Entry(row, textvariable=_var, width=40,
-                      font=FONT).pack(side="left")
+                      font=FONT).pack(side="left", fill="x", expand=True)  # Step15B
             if _hint:
                 ttk.Label(more, text=_hint, font=FONT_SMALL,
                           foreground="#666666").pack(
@@ -5754,6 +5823,75 @@ class PackageDialog(tk.Toplevel):
             self.scripts_list.see(item)
             self._package_refresh_count()
 
+    def _package_list_menu(self, event):
+        iid = self.scripts_list.identify_row(event.y)
+        if iid and iid not in self.scripts_list.selection():
+            self.scripts_list.selection_set(iid)
+        menu = tk.Menu(self, tearoff=0, font=FONT)
+        menu.add_command(label="查看腳本",
+                         command=self._package_view_script)
+        menu.add_separator()
+        menu.add_command(label="粘帖",
+                         command=self._package_paste_scripts)
+        menu.add_command(label="全選",
+                         command=self._package_select_all)
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _package_select_all(self):
+        self.scripts_list.selection_set(
+            self.scripts_list.get_children())
+
+    def _package_view_script(self):
+        sel = self.scripts_list.selection()
+        if not sel:
+            messagebox.showinfo("查看腳本", "請先選擇一個腳本！",
+                                parent=self)  # STRING 61930
+            return
+        path = self.scripts_list.set(sel[0], "path")
+        try:
+            from qm_script import decode_text
+            with open(path, "rb") as fh:
+                text = decode_text(fh.read())
+        except OSError as exc:
+            messagebox.showerror(
+                "查看腳本",
+                "您選擇的檔不存在，不能添加，請重新選擇\n%s" % exc,
+                parent=self)  # STRING 62308
+            return
+        show_text_dialog(self, "查看腳本 — %s" % os.path.basename(path),
+                         text)
+
+    def _package_paste_scripts(self):
+        """粘帖：剪貼板每行一個腳本路徑加入清單（不存在者略過並提示）。"""
+        try:
+            raw = self.clipboard_get()
+        except tk.TclError:
+            raw = ""
+        existing = set(self._package_scripts())
+        added, missing = 0, []
+        for line in str(raw or "").splitlines():
+            path = line.strip().strip('"')
+            if not path or path in existing:
+                continue
+            if not os.path.isfile(path):
+                missing.append(path)
+                continue
+            existing.add(path)
+            self.scripts_list.insert(
+                "", "end",
+                values=(len(self.scripts_list.get_children()) + 1, path))
+            added += 1
+        self._package_refresh_count()
+        if missing:
+            messagebox.showwarning(
+                "粘帖",
+                "您選擇的檔不存在，不能添加，請重新選擇\n%s"
+                % "\n".join(missing), parent=self)  # STRING 62308
+        elif not added:
+            messagebox.showinfo(
+                "粘帖", "剪貼板沒有可加入的腳本路徑（每行一個路徑）。",
+                parent=self)
+
     def _package_move_script(self, delta):
         children = self.scripts_list.get_children()
         sel = self.scripts_list.selection()
@@ -5762,8 +5900,8 @@ class PackageDialog(tk.Toplevel):
         elif sel:
             item = sel[0]
             idx = children.index(item)
-            if delta == 0:   # 移除
-                self.scripts_list.delete(item)
+            if delta == 0:   # 移除（多選時全刪，MENU 570 全選後可用）
+                self.scripts_list.delete(*sel)
                 rest = self.scripts_list.get_children()
                 if rest:
                     self.scripts_list.selection_set(

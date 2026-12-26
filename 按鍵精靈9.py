@@ -56,12 +56,21 @@ try:
                          IMPORTER_WIZARD, IMPORTER_STRINGS,
                          importer_conflict_text, format_import_log,
                          upgrade_status_text)
+    # Step15C：qmacro.ini 額外鍵 + STRING 未用訊息/篩選（qm_help）
+    from qm_help import (qmacro_extra_apply, qmacro_extra_extract,
+                         STRING_MESSAGES, tk_filetypes, show_update_reminder,
+                         SENTENCE_COLOR_CATEGORIES)
 except Exception:
     _show_about_dialog = None
     _show_beginner_help = _show_whatsnew = _show_wqm_info = None
     IMPORTER_WIZARD = IMPORTER_STRINGS = {}
     importer_conflict_text = format_import_log = None
     upgrade_status_text = None
+    qmacro_extra_apply = qmacro_extra_extract = None
+    STRING_MESSAGES = {}
+    tk_filetypes = None
+    show_update_reminder = None
+    SENTENCE_COLOR_CATEGORIES = ()
 try:
     import qm_icons
 except Exception:  # 缺 qm_icons.py 時退回純文字，不崩潰
@@ -99,7 +108,43 @@ except Exception as _e:
     Backend = HotkeyListener = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(BASE_DIR, "qmacro_py.ini")
+
+
+def _is_frozen():
+    """PyInstaller exe 執行（sys.frozen/_MEIPASS）。"""
+    return bool(getattr(sys, "frozen", False)
+                or getattr(sys, "_MEIPASS", None))
+
+
+def app_base_dir():
+    """可寫資料目錄：exe 執行時為 exe 所在目錄（sys.executable 旁，
+    非 _MEIPASS 暫存解壓目錄）；原始碼執行為專案目錄。Step15 chang
+    要求：腳本不打包進 exe，QMScript 建在 exe 旁邊。"""
+    if _is_frozen():
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return BASE_DIR
+
+
+def resource_base_dir():
+    """唯讀資源目錄（image/lib 打包進 exe）：frozen 時 _MEIPASS，
+    原始碼執行為專案目錄。"""
+    return getattr(sys, "_MEIPASS", None) or BASE_DIR
+
+
+def default_script_dir():
+    """預設腳本目錄：<app_base_dir>/QMScript（exe 旁/專案內）。"""
+    return os.path.join(app_base_dir(), "QMScript")
+
+
+def ensure_script_dir(path=None):
+    """QMScript 不存在時自動建立（空目錄，清單為空可導入/新建，
+    不生成假腳本）；回傳目錄路徑。"""
+    folder = path or default_script_dir()
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+CONFIG_PATH = os.path.join(app_base_dir(), "qmacro_py.ini")
 
 
 def _qmacro_path():
@@ -118,52 +163,9 @@ FORUM_URL = "https://bbs.anjian.com"
 # 間隔為推定）；原文含全形驚嘆號。
 MARQUEE_MESSAGES = ("按鍵精靈2014繁體版發佈！", "支持WIN8系統錄製腳本哦！")
 MARQUEE_INTERVAL_MS = 3000
-# 範例分類（左側分類列影片4順序；未分類為根目錄）。chang 要求：範例
-# 預設全部 Enable=0 不勾選、不註冊熱鍵，避免誤啟動（覆蓋影片4中
-# 「我的腳本1」勾選狀態）。
-EXAMPLE_CATEGORIES = ("自動備份", "基本命令", "插件命令", "腳本技巧",
-                      "網頁", "網絡遊戲")
-# 各分類範例（描述, 啟動熱鍵vk, 修飾鍵mod）；中止熱鍵影片4全為 F12(123)。
-# F10=121、F11=122、Ctrl+1=(49,mod2)、左鍵雙擊=32771（qm_tools 編碼）。
-# 順序照影片4未排序時的列序。網頁/網絡遊戲影片4未點開（27s 起被開始
-# 功能表遮住），內容無證據，不編造範例。
-EXAMPLE_SCRIPTS = {
-    "自動備份": (("自動備份功能說明", 121, 0),),
-    "基本命令": (
-        ("選擇條件結構演示", 121, 0), ("調用API演示（測試）", 121, 0),
-        ("鼠標形狀比較功能", 121, 0), ("硬件或超級模擬鍵盤鼠標", 121, 0),
-        ("退出腳本運行演示", 121, 0), ("重啟腳本運行演示", 121, 0),
-        ("附件直接查找圖形", 122, 0), ("定義私有和全局變量演示", 121, 0),
-        ("多線程暫停、繼續和停止演示", 121, 0),
-        ("多線程測試(升級版)", 122, 0), ("多種循環體演示", 49, 2),
-        ("日誌信息記錄演示", 121, 0), ("中文名變量演示", 121, 0),
-        ("子程序和函數調用演示", 121, 0), ("下拉型用戶自定義變量", 121, 0),
-        ("OnScriptExit子程序", 121, 0),
-    ),
-    "插件命令": tuple((name, 121, 0) for name in (
-        "顏色Color插件", "獲取窗口信息", "辦公文檔Office插件",
-        "調用E語言插件演示", "網絡Net插件", "網頁Web插件", "圖像Pic插件",
-        "窗口Window插件", "控制台Console插件", "後台按鍵、後台喊話",
-        "後台Bkgnd插件", "信息提示Msg插件", "命令庫調用演示",
-        "系統Sys插件", "多媒體Media插件", "加解密Encrypt插件",
-        "文件File插件", "引用其他目錄下的插件", "內存進程Memory插件",
-        "VB插件測試")),
-    "腳本技巧": (
-        ("選中腳本點右鍵，即可輸出加密腳本", 121, 0),
-        ("輸出一個隨機數字", 121, 0), ("論壇發腳本的格式自動編排", 121, 0),
-        ("數組區域查找多色", 121, 0), ("鼠標鎖", 121, 0),
-        ("鼠標熱鍵功能", 32771, 0),
-        ("查找當前鼠標所指點的顏色相同個數", 121, 0),
-        ("按順序輸出數字序列號", 121, 0),
-        ("按下熱鍵，訪問腳本倉庫，上千腳本任您下載", 122, 0),
-        ("建立備忘錄到桌面上並定時提醒", 121, 0), ("自動刷網頁", 121, 0),
-        ("自定義設置界面", 121, 0), ("全面測試", 121, 0),
-        ("一鍵獲得當前系統時間", 121, 0),
-        ("一鍵獲取當前鼠標的坐標和顏色", 121, 0), ("一鍵抓圖", 121, 0),
-        ("QQ消息發送器", 121, 0),
-    ),
-}
-
+# Step15（chang 要求）：範例腳本只以外部 .Q 存在 QMScript 資料夾
+# （專案 zip 內附、exe 不打包），代碼不寫死範例內容/清單/分類；
+# 分類由 QMScript 資料夾結構決定，QMScript 為空清單為空。
 # 原版綠色主題（依證據圖取色）
 COLOR_GREEN = "#1faa59"
 COLOR_GREEN_DARK = "#178a47"
@@ -196,7 +198,8 @@ HELP_TEXT = """按鍵精靈9 — Python 復刻版 使用說明
 3. 雙擊腳本開啟編輯器；選取後按工具列「運行」或啟動熱鍵執行，
    「暫停/繼續/停止」控制運行中的腳本，「全部停止」停止全部腳本。
 4. 腳本目錄下方 ＋ 新增分類、× 刪除分類、↻ 刷新。
-5. 「新建▾」可新建、導入腳本（.Q/.txt 複製進目前分類）或打開腳本；
+5. 工具列「導入」直接開啟檔案對話框，選 .Q 腳本（可多選）複製進目前分類；
+   文件選單「導入腳本（貼上內容）…」保留原 DIALOG 192 貼上/讀取嚮導。
    「發佈▾」可製作按鍵小精靈或輸出加密腳本（.Qe，本復刻版格式，可開啟運行）。
 6. 工具列右側「任務管理器」可查看與控制所有運行中的腳本。
 7. 右側「腳本屬性」面板可修改描述/熱鍵/循環後按「保存」寫回；
@@ -301,7 +304,16 @@ class MainWindow:
                     _rect["width"], _rect["height"],
                     max(0, _rect["left"]), max(0, _rect["top"])))
         self._apply_theme_colors(self.settings.get("theme", "blue"))
-        self.script_dir = self.settings.get("script_dir") or os.path.join(BASE_DIR, "QMScript")
+        _saved_dir = self.settings.get("script_dir") or ""
+        _meipass = getattr(sys, "_MEIPASS", None)
+        if _meipass and os.path.abspath(_saved_dir).startswith(
+                os.path.abspath(_meipass) + os.sep):
+            _saved_dir = ""  # 暫存解壓目錄內的舊路徑失效
+        self.script_dir = _saved_dir or default_script_dir()
+        try:
+            ensure_script_dir(self.script_dir)
+        except OSError:
+            pass
         self.scripts = {}          # path -> QScript（載入失敗為 None）
         self.running = {}          # path -> dict(engine, thread, stop_flag, paused, started)
         self.current_category = ROOT_CATEGORY
@@ -410,7 +422,7 @@ class MainWindow:
         if not paths:
             return
         folder = self.settings.get("backup_dir") or os.path.join(
-            BASE_DIR, "備份")
+            app_base_dir(), "備份")
         try:
             os.makedirs(folder, exist_ok=True)
             target = os.path.join(
@@ -600,7 +612,7 @@ class MainWindow:
         style.configure("Cats.Treeview", rowheight=31,  # Step14I 量測分類列31
                         font=("微軟正黑體", 9), indent=8,
                         background="white", fieldbackground="white")
-        style.configure("Recent.Treeview", rowheight=31,
+        style.configure("Recent.Treeview", rowheight=38,  # Step15B 兩行文字需38
                         font=("微軟正黑體", 9),
                         background="white", fieldbackground="white",
                         borderwidth=0)
@@ -642,7 +654,19 @@ class MainWindow:
                     "script_line_recompose_tips": 1,
                     "attach_view_mode": 0,
                     "step_in_hotkey": 145, "step_in_hotkey_mod": 0,
-                    "step_over_hotkey": 145, "step_over_hotkey_mod": 4}
+                    "step_over_hotkey": 145, "step_over_hotkey_mod": 4,
+                    # Step15C qmacro.ini 額外鍵（主 exe ASCII 字串證據，
+                    # 見 qm_help.QMACRO_EXTRA_KEYS；預設值無證據者取
+                    # 關閉/空，不編造原版預設）
+                    "blank_line_auto_del_tips": 1,
+                    "script_line_recompose_open": 0, "system_log": 0,
+                    "disable_macro_edit_prompt": 0,
+                    "disable_macro_source_prompt": 0,
+                    "editor_current_view_tab": 0,
+                    "editor_left_helper_tab": 0,
+                    "editor_macro_info_auto_hide": 0,
+                    "editor_command_auto_hide": 0,
+                    "debug_last_watch_vars": ""}
         parser = configparser.RawConfigParser(strict=False)
         parser.optionxform = str  # 不 lower 批註編碼鍵（D24）
         try:
@@ -655,7 +679,8 @@ class MainWindow:
                         value = _items[key.lower()]
                         settings[key] = value if key in (
                             "script_dir", "theme", "backup_dir",
-                            "last_backup_date", "editor_font_family") \
+                            "last_backup_date", "editor_font_family",
+                            "debug_last_watch_vars") \
                             or key.startswith("color_") else int(value)
         except Exception:
             pass
@@ -684,6 +709,10 @@ class MainWindow:
             settings["script_line_recompose_tips"] = \
                 1 if state["script_line_recompose_tips"] else 0
             settings["attach_view_mode"] = state["attach_view_mode"]
+            # Step15C：qmacro.ini 額外鍵覆蓋（BlankLineAutoDel/
+            # HotkeyMode/HotkeyBeep/ProcessPriority/備份/顏色等）
+            if qmacro_extra_apply is not None:
+                qmacro_extra_apply(self._qmacro_data, settings)
         return settings
 
     def _save_qmacro_ini(self):
@@ -717,6 +746,10 @@ class MainWindow:
         put("SysHokey", "StepOverHotkey", s.get("step_over_hotkey", 145))
         put("SysHokey", "StepOverHotkeyMod",
             s.get("step_over_hotkey_mod", 4))
+        # Step15C：額外鍵寫回原版區段/鍵名（推定區段見 qm_help）
+        if qmacro_extra_extract is not None:
+            for _sec, _items in qmacro_extra_extract(s).items():
+                data.setdefault(_sec, {}).update(_items)
         try:
             x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
             w, h = self.root.winfo_width(), self.root.winfo_height()
@@ -788,7 +821,10 @@ class MainWindow:
         menubar = tk.Menu(self.root, font=FONT)
         file_menu = tk.Menu(menubar, tearoff=0, font=FONT)
         file_menu.add_command(label="新建腳本", command=self.new_script_action)
-        file_menu.add_command(label="導入腳本", command=self.import_scripts)
+        file_menu.add_command(label="導入腳本…", command=self.import_scripts)
+        # Step15 chang 要求：導入鈕直接選檔；DIALOG 192 嚮導保留為次要入口不擋路
+        file_menu.add_command(label="導入腳本（貼上內容）…",
+                              command=self.import_scripts_wizard)
         file_menu.add_command(label="打開腳本…", command=self.open_script_action)
         file_menu.add_command(label="保存腳本", command=self.save_selected)
         file_menu.add_command(label="保存所有腳本", command=self.save_all_scripts)
@@ -915,6 +951,7 @@ class MainWindow:
         bar = tk.Frame(self.root, bg="#f3f3f3")
         bar.pack(fill="x")
         novice = tk.Frame(bar, bg="#f3f3f3", cursor="hand2")
+        self._novice_block = novice
         novice.pack(side="left", padx=(28, 36), pady=16)
         robot = self._icon("robot", subsample=2)
         if robot is not None:
@@ -939,11 +976,12 @@ class MainWindow:
                  ("錄製", "main_record", 1, self.open_recorder,
                   "建立一個新的腳本並開始錄製滑鼠鍵盤操作"),
                  ("導入", "main_import", 1, self.import_scripts,
-                  "從本機導入一個腳本檔案"),
+                  "選擇 .Q 腳本檔案導入當前分類（可多選）"),
                  ("發佈", "main_publish", 1, None, "對腳本發佈"),
                  ("神盾", "main_shield", 1, self._shendun,
                   "啟動按鍵精靈保護系統，讓按鍵精靈不受其他程式攻擊"),
                  ("學習中心", "main_study", 1, self.show_help, "學習中心")]
+        self._banner_tools = []
         for text, icon, scale, func, tip in tools:
             img = self._icon(icon, scale=scale) if scale > 0 else \
                 self._icon(icon, subsample=-scale)
@@ -952,6 +990,7 @@ class MainWindow:
                             bd=0, highlightthickness=0, cursor="hand2", padx=6,
                             activebackground=self.c_light)
             btn.pack(side="left", padx=10, pady=14)  # Step14I 量測工具列高118/間距
+            self._banner_tools.append(btn)
             if icon == "main_shield":
                 self._shield_btn = btn   # Step13 神盾下拉選單錨點
             btn.bind("<Enter>",
@@ -966,6 +1005,26 @@ class MainWindow:
             else:
                 btn.configure(command=func)
         tk.Frame(self.root, bg="#ededed", height=1).pack(fill="x")  # Step14I 量測下緣#ededed
+        # Step15B：小視窗（minsize 920）工具列總寬溢出、學習中心被裁；
+        # 依視窗寬收緊新手入門與工具鈕間距，寬視窗維持原版量測間距。
+        self._banner_narrow = None
+        self.root.bind("<Configure>", self._layout_banner, add="+")
+
+    def _layout_banner(self, event=None):
+        if event is not None and event.widget is not self.root:
+            return
+        width = self.root.winfo_width()
+        narrow = width < 1020
+        if narrow == getattr(self, "_banner_narrow", None):
+            return
+        self._banner_narrow = narrow
+        try:
+            self._novice_block.pack_configure(
+                padx=(10, 8) if narrow else (28, 36))
+            for btn in self._banner_tools:
+                btn.pack_configure(padx=3 if narrow else 10)
+        except (tk.TclError, AttributeError):
+            pass
 
     # ------------------------------------------------ Step13 神盾
     def _shendun(self):
@@ -1029,8 +1088,12 @@ class MainWindow:
         tk.Label(page, text=title, font=("微軟正黑體", 20, "bold"),
                  bg="white", fg=self.c_dark).pack(anchor="w", padx=36,
                                                   pady=(28, 10))
-        tk.Label(page, text=text, font=FONT, bg="white", fg="#555555",
-                 wraplength=640, justify="left").pack(anchor="w", padx=36)
+        desc = tk.Label(page, text=text, font=FONT, bg="white", fg="#555555",
+                        wraplength=640, justify="left")
+        desc.pack(anchor="w", padx=36)
+        # Step15B：說明寬隨視窗伸展（上限 920，避免最大化整頁空白）
+        page.bind("<Configure>", lambda e: desc.configure(
+            wraplength=max(320, min(920, e.width - 72))), add="+")
         tk.Button(page, text="回到寫腳本", font=FONT, bg="white",
                   relief="groove", bd=1, cursor="hand2",
                   command=lambda: self.show_page("scripts")).pack(
@@ -1076,13 +1139,20 @@ class MainWindow:
         left = tk.Frame(paned, bg="white", width=146)  # Step14I 量測146
         left.pack_propagate(False)
         paned.add(left, weight=0)
+        cat_bar_holder = tk.Frame(left, bg="white")
+        cat_bar_holder.pack(fill="x", side="bottom")
+        self._cat_bar_holder = cat_bar_holder
         self.category_tree = ttk.Treeview(left, show="tree", selectmode="browse",
                                           style="Cats.Treeview")
-        self.category_tree.pack(fill="both", expand=True)
+        cat_scroll = ttk.Scrollbar(left, orient="vertical",
+                                   command=self.category_tree.yview)
+        self.category_tree.configure(yscrollcommand=cat_scroll.set)
+        self.category_tree.pack(side="left", fill="both", expand=True)
+        cat_scroll.pack(side="right", fill="y")
         self.category_tree.bind("<<TreeviewSelect>>", self._on_category_select)
         self.category_tree.bind("<Button-3>", self._on_category_right_click)
-        cat_bar = tk.Frame(left, bg="white")
-        cat_bar.pack(fill="x", side="bottom", pady=4)
+        cat_bar = tk.Frame(self._cat_bar_holder, bg="white")
+        cat_bar.pack(fill="x", pady=4)
         for text, icon, func, tip in (("＋", "plus", self.add_category, "新增分類"),
                                       ("×", "delete", self.delete_category, "刪除分類"),
                                       ("↻", "refresh", self.refresh,
@@ -1132,8 +1202,12 @@ class MainWindow:
                                     stretch=(col == "desc"), anchor="w")
         yscroll = ttk.Scrollbar(right, orient="vertical",
                                 command=self.script_list.yview)
+        xscroll = ttk.Scrollbar(right, orient="horizontal",
+                                command=self.script_list.xview)
         self.script_list.configure(yscrollcommand=lambda a, b: (
-            yscroll.set(a, b), self._update_prop_button()))
+            yscroll.set(a, b), self._update_prop_button()),
+            xscrollcommand=xscroll.set)
+        xscroll.pack(side="bottom", fill="x")
         self.script_list.pack(side="left", fill="both", expand=True)
         yscroll.pack(side="right", fill="y")
         self.script_list.bind("<Double-1>", lambda e: self.edit_selected())
@@ -1141,8 +1215,12 @@ class MainWindow:
         self.script_list.bind("<Button-3>", self._on_list_right_click)
         self.script_list.bind("<Delete>", lambda e: self.delete_selected())
         self.script_list.bind("<<TreeviewSelect>>",
-                              lambda e: (self._update_prop_button(),
-                                         self._update_prop_panel()))
+                              lambda e: self._on_script_select())
+        # MENU 570「全選」（歸屬推定：腳本清單）Ctrl+A 全選當前分類
+        self.script_list.bind(
+            "<Control-a>",
+            lambda e: self.script_list.selection_set(
+                self.script_list.get_children()))
         self.script_list.bind("<Configure>",
                               lambda e: self._update_prop_button())
         self._row_paths = {}
@@ -1242,8 +1320,20 @@ class MainWindow:
             "enable": True, "run_once": False}
         self._prop_value_labels = {}
         self._prop_custom_open = False
-        grid = tk.Frame(tab_prop, bg="white")
-        grid.pack(fill="x")
+        # Step15B：格區改 Canvas 捲動，保存列與說明框釘住不被擠出
+        _prop_canvas = tk.Canvas(tab_prop, bg="white", highlightthickness=0)
+        _prop_scroll = ttk.Scrollbar(tab_prop, orient="vertical",
+                                     command=_prop_canvas.yview)
+        _prop_canvas.configure(yscrollcommand=_prop_scroll.set)
+        _prop_canvas.pack(side="left", fill="both", expand=True)
+        _prop_scroll.pack(side="right", fill="y")
+        grid = tk.Frame(_prop_canvas, bg="white")
+        _prop_win = _prop_canvas.create_window((0, 0), window=grid,
+                                               anchor="nw")
+        grid.bind("<Configure>", lambda _e: _prop_canvas.configure(
+            scrollregion=_prop_canvas.bbox("all")))
+        _prop_canvas.bind("<Configure>", lambda e: _prop_canvas.itemconfigure(
+            _prop_win, width=e.width))
         self._prop_grid = grid
         self._prop_group(grid, "基本", True)
         self._prop_field(grid, "desc", "描述", "entry")
@@ -1275,7 +1365,8 @@ class MainWindow:
         desc_box = tk.Frame(tab_prop, bg="#e9e9e9", height=71,
                             highlightbackground="#c4c4c4",
                             highlightthickness=1)
-        desc_box.pack(side="bottom", fill="x", padx=6, pady=6)
+        desc_box.pack(side="bottom", fill="x", padx=6, pady=6,
+                      before=_prop_canvas)
         desc_box.pack_propagate(False)
         self._prop_hint = tk.Label(desc_box, text="", font=FONT_SMALL,
                                    bg="#e9e9e9", fg="#888888",
@@ -1681,6 +1772,7 @@ class MainWindow:
         win.title("運行日誌")
         win.configure(bg="white")
         win.geometry("660x450")
+        win.minsize(480, 320)  # Step15B
         win.transient(self.root)
         columns = ("time", "script", "result")
         tree = ttk.Treeview(win, columns=columns, show="headings",
@@ -1690,7 +1782,11 @@ class MainWindow:
             tree.heading(col, text=text)
             tree.column(col, width=width,
                         anchor="w" if col != "time" else "center")
-        tree.pack(fill="both", expand=True, padx=8, pady=8)
+        _log_scroll = ttk.Scrollbar(win, orient="vertical",
+                                    command=tree.yview)
+        tree.configure(yscrollcommand=_log_scroll.set)
+        _log_scroll.pack(side="right", fill="y", pady=8)
+        tree.pack(fill="both", expand=True, padx=(8, 0), pady=8)
         self._log_tree = tree
 
         def export():
@@ -1746,15 +1842,20 @@ class MainWindow:
         win.title("腳本庫 — 命令庫")
         win.configure(bg="white")
         win.geometry("640x450")
+        win.minsize(480, 320)  # Step15B
         win.transient(self.root)
-        lib_dir = os.path.join(BASE_DIR, "lib")
+        lib_dir = os.path.join(resource_base_dir(), "lib")
         tree = ttk.Treeview(win, columns=("func",), show="tree headings",
                             style="Scripts.Treeview", selectmode="browse")
         tree.heading("#0", text="命令庫")
         tree.heading("func", text="函數")
         tree.column("#0", width=220)
-        tree.column("func", width=360)
-        tree.pack(fill="both", expand=True, padx=8, pady=8)
+        tree.column("func", width=360, stretch=True)
+        _lib_scroll = ttk.Scrollbar(win, orient="vertical",
+                                    command=tree.yview)
+        tree.configure(yscrollcommand=_lib_scroll.set)
+        _lib_scroll.pack(side="right", fill="y", pady=8)
+        tree.pack(fill="both", expand=True, padx=(8, 0), pady=8)
         if os.path.isdir(lib_dir):
             for name in sorted(os.listdir(lib_dir)):
                 if not name.lower().endswith(".qml"):
@@ -1823,7 +1924,7 @@ class MainWindow:
                 ("help", 3, "第一次寫腳本", self.show_help)):
             tile = tk.Frame(tiles, bg=self.c_tile, width=190, height=196,
                             cursor="hand2")
-            tile.pack(side="left", padx=28)
+            tile.pack(side="left", padx=28, expand=True, fill="x")  # Step15B 最大化伸展
             tile.pack_propagate(False)
             img = self._icon(icon, scale=scale)
             img_label = tk.Label(tile, image=img,
@@ -1859,13 +1960,19 @@ class MainWindow:
                                         selectmode="browse", height=6,
                                         style="Recent.Treeview")
         self.recent_list.column("#0", width=30, stretch=False, anchor="center")
-        self.recent_list.column("desc", width=420, anchor="w")
-        self.recent_list.pack(fill="both", expand=True, pady=4)
-        self.recent_list.bind("<Double-1>", self._open_recent)
+        self.recent_list.column("desc", width=420, stretch=True, anchor="w")
+        _recent_scroll = ttk.Scrollbar(left, orient="vertical",
+                                       command=self.recent_list.yview)
+        self.recent_list.configure(yscrollcommand=_recent_scroll.set)
+        # Step15B：不再顯示先 pack bottom，否則被清單+捲軸擠到右下角
         self.no_guide_var = tk.BooleanVar(
             value=not self.settings.get("show_guide", 1))
         ttk.Checkbutton(left, variable=self.no_guide_var, text="不再顯示",
-                        command=self._on_no_guide).pack(anchor="w", pady=4)
+                        command=self._on_no_guide).pack(
+                            side="bottom", anchor="w", pady=4)
+        self.recent_list.pack(side="left", fill="both", expand=True, pady=4)
+        _recent_scroll.pack(side="right", fill="y", pady=4)
+        self.recent_list.bind("<Double-1>", self._open_recent)
         # 右側吉祥物：原版藍機器人圖（缺檔退回文字）
         mascot = tk.Frame(bottom, bg="white")
         mascot.pack(side="right", anchor="se", padx=10)
@@ -2029,17 +2136,13 @@ class MainWindow:
                     cats.append(rel)
         return cats
 
-    DEFAULT_CATEGORIES = ("未分類", "自動備份", "基本命令", "插件命令",
-                          "腳本技巧", "網頁", "網絡遊戲")
-
     def _build_categories(self):
+        # Step15：分類由 QMScript 資料夾結構決定（未分類=根目錄），
+        # 代碼不寫死分類清單；空 QMScript 只剩未分類。
         self.category_tree.delete(*self.category_tree.get_children())
-        for name in self.DEFAULT_CATEGORIES:
-            iid = "cat:root" if name == ROOT_CATEGORY else "cat:" + name
-            self.category_tree.insert("", "end", iid=iid, text=name)
+        self.category_tree.insert("", "end", iid="cat:root",
+                                  text=ROOT_CATEGORY)
         for rel in self._categories():
-            if rel in self.DEFAULT_CATEGORIES:
-                continue
             parent = ""
             parts = rel.split(os.sep)
             for i, part in enumerate(parts):
@@ -2158,23 +2261,9 @@ class MainWindow:
                 return keyword in desc.lower() or \
                     keyword in os.path.basename(path).lower()
             paths = [p for p in paths if _match(p)]
-        # Step14G：未排序時範例照影片4列序（EXAMPLE_SCRIPTS 順序），
-        # 其餘腳本接在後面依路徑序（推定）；表頭排序後依該欄排序。
-        order = {}
-        for cat, items in EXAMPLE_SCRIPTS.items():
-            for idx, (desc, _vk, _mod) in enumerate(items):
-                order[(cat, desc)] = idx
-
-        def _default_key(path):
-            rel = os.path.relpath(path, self.script_dir)
-            parts = rel.split(os.sep)
-            cat = parts[0] if len(parts) > 1 else ROOT_CATEGORY
-            qs = self.scripts.get(path)
-            desc = (getattr(qs, "description", "") if qs else "") or \
-                os.path.splitext(os.path.basename(path))[0]
-            return (order.get((cat, desc), 10000), path)
-
-        paths.sort(key=_default_key)
+        # Step15：未排序時依路徑序（代碼不寫死範例列序）；
+        # 表頭排序後依該欄排序。
+        paths.sort()
         if self._sort_column:
             paths.sort(key=lambda p: self._sort_key(p),
                        reverse=self._sort_reverse)
@@ -2302,6 +2391,14 @@ class MainWindow:
         self._update_prop_button()
         self._update_prop_panel()
 
+    def _on_script_select(self):
+        self._update_prop_button()
+        self._update_prop_panel()
+        count = len(self.script_list.selection())
+        if count > 1 and STRING_MESSAGES.get(62247):
+            # STRING 62247 您選擇了%d個項目
+            self._set_status(STRING_MESSAGES[62247] % count)
+
     def selected_path(self):
         if not hasattr(self, "script_list"):
             return None
@@ -2363,8 +2460,6 @@ class MainWindow:
         """分類清單（MENU 156 子選單）：未分類＋各分類資料夾。"""
         choices = [(ROOT_CATEGORY, self.script_dir)]
         for rel in self._categories():
-            if rel in self.DEFAULT_CATEGORIES:
-                continue
             choices.append((rel, os.path.join(self.script_dir, rel)))
         return choices
 
@@ -2495,7 +2590,10 @@ class MainWindow:
             return
         target = filedialog.asksaveasfilename(
             title="導出腳本", defaultextension=".Q",
-            filetypes=[("按鍵精靈腳本", "*.Q"), ("所有檔案", "*.*")],
+            # STRING 62136 腳本檔案(*.Q)|*.Q||
+            filetypes=(tk_filetypes(62136) if tk_filetypes else
+                       [("腳本檔案(*.Q)", "*.Q")]) +
+                      [("所有檔案", "*.*")],
             initialfile=os.path.basename(path), parent=self.root)
         if not target:
             return
@@ -2546,6 +2644,7 @@ class MainWindow:
         win.title("分享腳本源碼")
         win.configure(bg=COLOR_BG)
         win.geometry("690x610")
+        win.minsize(520, 420)  # Step15B
         win.transient(self.root)
         if qm_icons is not None:
             qm_icons.set_window_icon(win, "app")
@@ -2554,7 +2653,13 @@ class MainWindow:
         text = tk.Text(win, font=FONT, wrap="none",
                        bg="white", relief="sunken", borderwidth=1)
         text.insert("1.0", source)
-        text.pack(fill="both", expand=True, padx=10, pady=4)
+        _share_ys = ttk.Scrollbar(win, orient="vertical", command=text.yview)
+        _share_xs = ttk.Scrollbar(win, orient="horizontal", command=text.xview)
+        text.configure(yscrollcommand=_share_ys.set,
+                       xscrollcommand=_share_xs.set)
+        _share_xs.pack(side="bottom", fill="x", padx=10)
+        _share_ys.pack(side="right", fill="y", pady=4)
+        text.pack(fill="both", expand=True, padx=(10, 0), pady=4)
         bar = tk.Frame(win, bg=COLOR_BG)
         bar.pack(fill="x", padx=10, pady=8)
 
@@ -2619,7 +2724,10 @@ class MainWindow:
         win = tk.Toplevel(self.root)
         win.title("對比腳本")
         win.configure(bg="white")
-        win.geometry("1100x580")
+        # Step15B 1100 寬超出 1057 視窗/小螢幕，收斂至螢幕內
+        win.geometry("%dx%d" % (min(1100, self.root.winfo_screenwidth() - 40),
+                                min(580, self.root.winfo_screenheight() - 60)))
+        win.minsize(760, 420)
         win.transient(self.root)
         if qm_icons is not None:
             qm_icons.set_window_icon(win, "app")
@@ -2628,7 +2736,7 @@ class MainWindow:
         tk.Label(top, text=os.path.basename(path), font=FONT_BOLD,
                  bg="white").pack(side="left")
         tk.Label(top, text="  對比  ", font=FONT, bg="white").pack(side="left")
-        combo = ttk.Combobox(top, state="readonly", font=FONT, width=44,
+        combo = ttk.Combobox(top, state="readonly", font=FONT, width=32,
                              values=[os.path.relpath(p, self.script_dir)
                                      for p in others])
         combo.current(0)
@@ -2640,7 +2748,7 @@ class MainWindow:
             frame = tk.Frame(body, bg="white")
             frame.pack(side=side, fill="both", expand=True,
                        padx=(0, 4) if side == "left" else (4, 0))
-            txt = tk.Text(frame, font=FONT, wrap="none", bg="white", width=54,
+            txt = tk.Text(frame, font=FONT, wrap="none", bg="white", width=40,
                           relief="sunken", borderwidth=1)
             txt.pack(side="left", fill="both", expand=True)
             scroll = ttk.Scrollbar(frame, orient="vertical",
@@ -2721,7 +2829,7 @@ class MainWindow:
             messagebox.showinfo("備份所有腳本", "目前沒有腳本可備份。",
                                 parent=self.root)
             return
-        backup_dir = self.settings.get("backup_dir") or BASE_DIR
+        backup_dir = self.settings.get("backup_dir") or app_base_dir()
         target = filedialog.asksaveasfilename(
             title="備份所有腳本", defaultextension=".zip",
             filetypes=[("壓縮檔", "*.zip"), ("所有檔案", "*.*")],
@@ -2734,6 +2842,7 @@ class MainWindow:
         win.title("備份腳本")
         win.configure(bg=COLOR_BG)
         win.geometry("420x360")
+        win.minsize(360, 300)  # Step15B
         win.transient(self.root)
         if qm_icons is not None:
             qm_icons.set_window_icon(win, "app")
@@ -2980,10 +3089,8 @@ class MainWindow:
                 qs.general["RunOnce"] = 1
             except Exception:
                 pass
-        # Step14G（chang 要求）：範例分類新建腳本預設 Enable=0 不勾選、
-        # 不註冊熱鍵，避免誤啟動；使用者可自行勾選有效。
-        if self.current_category in EXAMPLE_CATEGORIES:
-            qs.general["Enable"] = 0
+        # Step15：新建腳本 Enable 依 new_script 預設；外部範例 .Q
+        # 預設不勾選由檔案內 Enable=0 決定，不寫死分類名。
         try:
             save_q(qs, path)
             qs.path = path
@@ -3003,12 +3110,87 @@ class MainWindow:
                     pass
 
     def import_scripts(self):
-        """導入腳本（DIALOG 192）：讀取剪貼板/讀取腳本檔案/瀏覽按鍵網/
-        腳本內容/導入檔案名/導入腳本/取消。"""
+        """導入腳本（Step15 chang 要求）：直接跳檔案開啟對話框，
+        篩選 *.Q 腳本檔、可多選，選完複製到當前分類並刷新清單。
+        原 DIALOG 192 嚮導改名 import_scripts_wizard 保留（文件選單
+        「導入腳本（貼上內容）…」），不擋直接選檔路徑。
+        回傳實際導入的目標路徑清單（取消選檔回傳 []）。"""
+        paths = filedialog.askopenfilenames(
+            title="導入腳本",
+            filetypes=[("按鍵精靈腳本 (*.Q)", "*.Q *.q"),
+                       ("加密腳本 (*.Qe)", "*.Qe *.qe"),
+                       ("所有檔案", "*.*")],
+            parent=self.root)
+        if not paths:
+            return []
+        return self._import_script_files(list(paths))
+
+    def _import_script_files(self, paths):
+        """把選定的 .Q/.Qe 檔複製到當前分類資料夾，刷新並回報。
+        同名衝突沿用 DIALOG 192 的終止/重試（換名）/忽略（覆蓋）；
+        已在當前分類內的同一檔案略過；非腳本檔略過並計數。"""
+        folder = self._category_folder()
+        os.makedirs(folder, exist_ok=True)
+        imported, skipped, failed = [], [], []
+        for path in paths:
+            name = os.path.basename(path)
+            if not name.lower().endswith((".q", ".qe")):
+                skipped.append(name)
+                continue
+            target = os.path.join(folder, name)
+            try:
+                if os.path.abspath(path) == os.path.abspath(target):
+                    skipped.append(name)
+                    continue
+            except OSError:
+                pass
+            if os.path.exists(target):
+                choice = self._ask_import_exists(self.root)
+                if choice == "abort":
+                    skipped.append(name)
+                    continue
+                if choice == "retry":
+                    stem, ext = os.path.splitext(name)
+                    target = self._unique_path(folder, stem, ext)
+            try:
+                shutil.copyfile(path, target)
+                imported.append(target)
+            except OSError as exc:
+                failed.append("%s（%s）" % (name, exc))
+        if imported:
+            self.show_page("scripts")
+            self.refresh()
+            # 選取第一支導入腳本，讓使用者立刻看到落點
+            for iid, row_path in getattr(self, "_row_paths", {}).items():
+                if row_path == imported[0]:
+                    self.script_list.selection_set(iid)
+                    self.script_list.see(iid)
+                    break
+        category = self.current_category
+        message = "已導入 %d 個腳本到「%s」" % (len(imported), category)
+        if skipped:
+            message += "；略過 %d 個（%s）" % (
+                len(skipped), "、".join(skipped[:3]))
+        if failed:
+            message += "；失敗 %d 個（%s）" % (
+                len(failed), "、".join(failed[:3]))
+        self._set_status(message + "。")
+        if failed:
+            messagebox.showerror("導入腳本", message + "。", parent=self.root)
+        return imported
+
+    def import_scripts_wizard(self):
+        """導入腳本嚮導（DIALOG 192，保留整合）：讀取剪貼板/讀取腳本檔案/
+        瀏覽按鍵網/腳本內容/導入檔案名/導入腳本/取消。
+        Step15 起主「導入」鈕直接選檔（import_scripts），本嚮導由
+        文件選單「導入腳本（貼上內容）…」開啟，不擋路。"""
         win = tk.Toplevel(self.root)
         win.title("導入腳本")
         win.configure(bg=COLOR_BG)
-        win.geometry("740x690")
+        # Step15B 690 高在 762 螢幕含標題列溢出，收斂並設最小
+        win.geometry("%dx%d" % (min(740, self.root.winfo_screenwidth() - 40),
+                                min(690, self.root.winfo_screenheight() - 60)))
+        win.minsize(620, 520)
         win.transient(self.root)
         if qm_icons is not None:
             qm_icons.set_window_icon(win, "app")
@@ -3036,7 +3218,7 @@ class MainWindow:
         name_var = tk.StringVar(value="導入的腳本")
         name_entry = ttk.Entry(name_row, textvariable=name_var, font=FONT,
                                width=36)
-        name_entry.pack(side="left", padx=6)
+        name_entry.pack(side="left", fill="x", expand=True, padx=6)  # Step15B 伸展
         tk.Label(name_row, text=".Q", font=FONT, bg=COLOR_BG).pack(side="left")
         bar = tk.Frame(win, bg=COLOR_BG)
         bar.pack(fill="x", padx=10, pady=10)
@@ -3413,7 +3595,9 @@ class MainWindow:
             return
         target = filedialog.asksaveasfilename(
             title="製作加密腳本", defaultextension=".Qe",
-            filetypes=[("加密腳本", "*.Qe"), ("所有檔案", "*.*")],
+            # STRING 62337 加密腳本檔案(*.QME)；本復刻副檔名 .Qe 降級
+            filetypes=[("加密腳本檔案(*.QME)", "*.Qe"),
+                       ("所有檔案", "*.*")],
             initialfile=os.path.splitext(os.path.basename(path))[0] + ".Qe",
             parent=self.root)
         if not target:
@@ -3693,6 +3877,7 @@ class MainWindow:
         win.title("腳本工作管理員")
         win.configure(bg="white")
         win.geometry("640x340")
+        win.minsize(520, 300)  # Step15B
         win.transient(self.root)
         columns = ("name", "state", "started", "elapsed")
         tree = ttk.Treeview(win, columns=columns, show="headings", height=6,
@@ -3904,7 +4089,7 @@ class MainWindow:
                     pass
             out_zip = filedialog.asksaveasfilename(
                 parent=self.root, title="請選擇您要生成的小精靈的路徑",
-                initialdir=BASE_DIR, initialfile=stem + "_小精靈.zip",
+                initialdir=app_base_dir(), initialfile=stem + "_小精靈.zip",
                 defaultextension=".zip",
                 filetypes=[("zip 壓縮檔", "*.zip"), ("所有檔案", "*.*")])
             if not out_zip:
@@ -3919,7 +4104,7 @@ class MainWindow:
         else:
             choice = ask_package(
                 self.root, default_name=stem,
-                default_out=os.path.join(BASE_DIR, stem + "_小精靈.zip"))
+                default_out=os.path.join(app_base_dir(), stem + "_小精靈.zip"))
         if choice is None:
             return
         try:
@@ -3984,7 +4169,7 @@ class MainWindow:
             tools = []  # 使用者已刪除全部工具，不復活預設
         elif qmacro_external_tools is not None:
             tools = qmacro_external_tools(
-                data, exe_dir=BASE_DIR, windows_dir=windir,
+                data, exe_dir=app_base_dir(), windows_dir=windir,
                 system_dir=system_dir)
         else:
             tools = [("記事本", "notepad.exe"), ("計算器", "calc.exe"),
@@ -4118,7 +4303,7 @@ class MainWindow:
                                            "pythonw.exe")
                     exe = pythonw if os.path.isfile(pythonw) else sys.executable
                     command = '"%s" "%s"' % (
-                        exe, os.path.join(BASE_DIR, "按鍵精靈9.py"))
+                        exe, os.path.join(resource_base_dir(), "按鍵精靈9.py"))
                     winreg.SetValueEx(key, "按鍵精靈9Python復刻", 0,
                                       winreg.REG_SZ, command)
                 else:
@@ -4140,7 +4325,8 @@ class MainWindow:
         win = tk.Toplevel(self.root)
         win.title("按鍵精靈 - 設置")
         win.configure(bg=COLOR_BG)
-        win.geometry("1020x680")
+        win.geometry("1040x680")  # Step15B 原1020<內容req1033,右欄被裁
+        win.minsize(840, 600)     # Step15B 小視窗底部鈕/說明不被裁
         win.transient(self.root)
         if qm_icons is not None:
             qm_icons.set_window_icon(win, "tools")
@@ -4195,8 +4381,9 @@ class MainWindow:
         ttk.Label(basic, text="腳本目錄：", font=FONT).grid(
             row=9, column=0, sticky="e", padx=12, pady=(14, 4))
         dir_var = tk.StringVar(value=self.script_dir)
+        basic.columnconfigure(1, weight=1)  # Step15B 路徑欄隨寬伸展
         ttk.Entry(basic, textvariable=dir_var, width=40, font=FONT).grid(
-            row=9, column=1, sticky="w", padx=4, pady=(14, 4))
+            row=9, column=1, sticky="ew", padx=4, pady=(14, 4))
         ttk.Button(basic, text="瀏覽…",
                    command=lambda: dir_var.set(
                        filedialog.askdirectory(title="選擇腳本目錄",
@@ -4248,7 +4435,8 @@ class MainWindow:
         ttk.Label(hotkeys, text="（普通=輪詢不佔用、增強=RegisterHotKey佔用、"
                                 "軟體=低階hook；硬體需驅動、共用方式無證據，"
                                 "兩者降級增強模式。）",
-                  font=FONT_SMALL, foreground="#666666").grid(
+                  font=FONT_SMALL, foreground="#666666",
+                  wraplength=560, justify="left").grid(  # Step15B 換行不撐寬欄
                       row=7, column=1, sticky="w", padx=4, pady=2)
         ttk.Label(hotkeys, text="全局熱鍵", font=FONT_BOLD).grid(
             row=8, column=0, sticky="w", padx=12, pady=(14, 4))
@@ -4294,7 +4482,8 @@ class MainWindow:
                   font=FONT).grid(row=4, column=1, sticky="w", padx=4, pady=4)
         ttk.Button(backup, text="路徑選擇...",
                    command=lambda: backup_dir_var.set(
-                       filedialog.askdirectory(title="備份到資料夾",
+                       filedialog.askdirectory(
+                           title=STRING_MESSAGES.get(62241, "請選擇資料夾"),
                                                parent=win)
                        or backup_dir_var.get())).grid(
                            row=4, column=2, padx=4, pady=4)
@@ -4318,13 +4507,16 @@ class MainWindow:
         ttk.Label(fmt, text="普通視圖代碼顏色", font=FONT).grid(
             row=1, column=1, sticky="w", padx=4, pady=4)
         # 顏色分類照 STRING 62244；點選分類後選色，右側「示例」預覽
-        color_categories = (
-            ("語句錯誤", "color_error"), ("注釋", "color_comment"),
-            ("自定義變數", "color_uservar"), ("調用/滑鼠/鍵盤", "color_call"),
-            ("標準文本", "color_text"), ("腳本停止/VBS執行塊", "color_stop"),
-            ("判斷", "color_condition"), ("跳轉", "color_jump"),
-            ("標記", "color_label"), ("循環", "color_loop"),
-            ("其它控制", "color_control"), ("副程式/函數", "color_sub"))
+        _color_keys = ("color_error", "color_comment", "color_uservar",
+                       "color_call", "color_text", "color_stop",
+                       "color_condition", "color_jump", "color_label",
+                       "color_loop", "color_control", "color_sub")
+        # STRING 62244 十二分類原文（qm_help 表）
+        color_categories = tuple(zip(
+            SENTENCE_COLOR_CATEGORIES or
+            ("語句錯誤", "注釋", "自定義變數", "調用/滑鼠/鍵盤",
+             "標準文本", "腳本停止/VBS執行塊", "判斷", "跳轉", "標記",
+             "循環", "其它控制", "副程式/函數"), _color_keys))
         color_vars = {key: tk.StringVar(value=str(s.get(key, "#000000")))
                       for _label, key in color_categories}
         color_box = tk.Listbox(fmt, height=6, width=24, font=FONT,
@@ -4450,10 +4642,26 @@ class MainWindow:
         ttk.Checkbutton(fmt, variable=strip_blank_var,
                         text="自動縮進時去除空行").grid(
                             row=7, column=1, sticky="w", padx=4, pady=4)
-        ttk.Label(fmt, text="（本頁設定保存至 qmacro_py.ini，"
+        # Step15C qmacro.ini 額外鍵 UI（區段推定見 qm_help）
+        recompose_open_var = tk.BooleanVar(
+            value=bool(s.get("script_line_recompose_open")))
+        ttk.Checkbutton(fmt, variable=recompose_open_var,
+                        text="開啟腳本行重組（ScriptLineRecomposeOpen）").grid(
+                            row=8, column=1, columnspan=3, sticky="w", padx=4, pady=4)  # Step15B
+        blank_tips_var = tk.BooleanVar(
+            value=bool(s.get("blank_line_auto_del_tips", 1)))
+        ttk.Checkbutton(fmt, variable=blank_tips_var,
+                        text="自動縮進去除空行時顯示提示（只顯示一次）").grid(
+                            row=9, column=1, columnspan=3, sticky="w", padx=4, pady=4)  # Step15B
+        system_log_var = tk.BooleanVar(value=bool(s.get("system_log")))
+        ttk.Checkbutton(fmt, variable=system_log_var,
+                        text="記錄系統日誌 qmacro.log（General\\SystemLog）").grid(
+                            row=10, column=1, columnspan=3, sticky="w", padx=4, pady=4)  # Step15B
+        ttk.Label(fmt, text="（本頁設定保存至 qmacro_py.ini 與 qmacro.ini 原版鍵，"
                             "編輯器開啟時讀取套用；自動保存由主視窗計時。）",
-                  font=FONT_SMALL, foreground="#666666").grid(
-                      row=8, column=1, sticky="w", padx=4, pady=10)
+                  font=FONT_SMALL, foreground="#666666",
+                  wraplength=540, justify="left").grid(  # Step15B 換行不撐寬欄
+                      row=11, column=1, columnspan=3, sticky="w", padx=4, pady=10)  # Step15B
 
         # ---- 軟體更新（DIALOG 238：檢查升級/手動升級）
         update = ttk.Frame(notebook)
@@ -4471,7 +4679,12 @@ class MainWindow:
         ttk.Label(update, text="您可以立即檢查更新，升級到最新版本。",
                   font=FONT).grid(row=4, column=1, sticky="w", padx=4, pady=4)
         ttk.Button(update, text="檢查更新",
-                   command=lambda: webbrowser.open(OFFICIAL_URL)).grid(
+                   # DIALOG 1000 提醒更新..（不連線，確定開官網）
+                   command=lambda: (show_update_reminder(
+                       win, on_confirm=lambda: webbrowser.open(
+                           OFFICIAL_URL))
+                       if show_update_reminder is not None
+                       else webbrowser.open(OFFICIAL_URL))).grid(
                        row=5, column=1, sticky="w", padx=4, pady=6)
         link_row = ttk.Frame(update)
         link_row.grid(row=6, column=1, sticky="w", padx=4, pady=4)
@@ -4529,6 +4742,11 @@ class MainWindow:
             s["export_annotation"] = 1 if annotation_var.get() else 0
             s["editor_autocomplete"] = 1 if autocomplete_var.get() else 0
             s["editor_strip_blank"] = 1 if strip_blank_var.get() else 0
+            s["script_line_recompose_open"] = \
+                1 if recompose_open_var.get() else 0
+            s["blank_line_auto_del_tips"] = \
+                1 if blank_tips_var.get() else 0
+            s["system_log"] = 1 if system_log_var.get() else 0
             s["auto_check_upgrade"] = 1 if upgrade_var.get() else 0
             autostart = 1 if autostart_var.get() else 0
             if autostart != int(s.get("autostart", 0) or 0):
@@ -4555,8 +4773,8 @@ class MainWindow:
             if theme_changed:
                 self._apply_theme_colors(new_theme)
                 self._rebuild_ui()
-            # STRING 62086 您的設置已保存
-            self._set_status("您的設置已保存（全部中止熱鍵 %s）。"
+            # STRING 62299 設置成功 + 62086 您的設置已保存
+            self._set_status("設置成功：您的設置已保存（全部中止熱鍵 %s）。"
                              % hotkey_display(s["all_stop_hotkey"],
                                               s["all_stop_hotkey_mod"]))
             if int(mode_var.get()) != old_hotkey_mode:
@@ -4571,7 +4789,7 @@ class MainWindow:
         def reset_defaults():
             # DIALOG 237 預設值：恢復全部控件預設（按確定後保存）。
             # Step14 補齊舊版漏重置：腳本目錄/主題/熱鍵擷取/顏色/字體。
-            dir_var.set(os.path.join(BASE_DIR, "QMScript"))
+            dir_var.set(default_script_dir())
             theme_var.set(THEMES["blue"]["label"])
             stop_capture.set(123, 0)
             all_stop_capture.set(0, 0)  # 原版主畫面空白
@@ -4705,6 +4923,7 @@ class MainWindow:
         win.title(wizard.get("steps", ("導入工具嚮導",))[0])
         win.configure(bg=COLOR_BG)
         win.geometry("640x460")
+        win.minsize(520, 380)  # Step15B
         win.transient(self.root)
         if qm_icons is not None:
             qm_icons.set_window_icon(win, "app")
@@ -4761,7 +4980,7 @@ class MainWindow:
             started = time.time()
             ok = fail = 0
             log_lines = []
-            lib_dir = os.path.join(BASE_DIR, "lib")
+            lib_dir = os.path.join(resource_base_dir(), "lib")
             for path in list(files):
                 if not os.path.isfile(path):
                     fail += 1
@@ -4805,7 +5024,7 @@ class MainWindow:
                     log_lines.append((1, "fail", "%s（%s）" % (path, exc)))
             elapsed = int((time.time() - started) * 1000)
             log_path = os.path.join(
-                BASE_DIR, wizard.get("log_file", "Import.log"))
+                app_base_dir(), wizard.get("log_file", "Import.log"))
             if format_import_log is not None:
                 try:
                     with open(log_path, "ab") as fh:

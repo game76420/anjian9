@@ -46,7 +46,7 @@ def skip(name, reason):
 
 
 class FakeBackend:
-    """照 INTERFACE.md backend 介面的假後端，含假螢幕。"""
+    """照 README 附錄 INTERFACE backend 介面的假後端，含假螢幕。"""
 
     supports_sim = True    # Step13N H/S：接受 sim 參數並記錄
 
@@ -3002,7 +3002,7 @@ TracePrint Plugin.Web.Save("http://127.0.0.1:9/x","x.html")
     try:
         import pathlib as _pl
         _root=_pl.Path(__file__).parent
-        check("Step14清單4存在", (_root/"反編譯修正清單4.md").exists(), "")
+        check("Step15清單5在README", "反編譯修正清單5" in (_root/"README.md").read_text(encoding="utf-8"), "")
         check("Step14範例Enable全0", not any("Enable=1" in f.read_bytes().decode("cp950","ignore") for f in (_root/"QMScript").rglob("*.Q")), "")
         check("Step14 lib十庫", len(list((_root/"lib").glob("*.qml")))>=10, "")
         check("Step14 build.bat全英文", all(b<128 for b in (_root/"build.bat").read_bytes()), "")

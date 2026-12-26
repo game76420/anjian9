@@ -3009,7 +3009,7 @@ PLUGIN_UI = (
          "合併RGB為（$1，$2，$3）的顏色"),
         ("ColorToHSL", "把顏色RGB值轉化為色調、飽和度、亮度(16進制顏色,H,S,L)[H<10進制>,S<10進制>,L<10進制>]",
          "分解顏色$1的HSL值，保存到變量（$2，$3，$4）中"),
-        ("CountColor", "區域搜索顏色數量(左,上,右,下,16進制顏色值,相似度)[顏色數量]",
+        ("CountColor", "區域搜索顏色數量(左，上，右，下，16進制顏色值，相似度)[顏色數量]",
          "統計顏色為$5的點的數量，指定區域（左：$1，上：$2，右：$3，下：$4），相似度$6"),
         ("FindMutiColor", "區域多點找色(屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,起點16進制顏色值,符合偏移點顏色組(相對第1點位置偏移X坐標|相對第1點位置偏移Y坐標|16進制顏色),相似度)[左上角第1點顏色位置坐標]",
          "查找顏色為$5的點的坐標，從指定區域（左：$1，上：$2，右：$3，下：$4）左上往右下，多點特徵串$6，相似度$7"),
@@ -3094,9 +3094,9 @@ PLUGIN_UI = (
         ("Top", "把窗口總放在最前面(窗口句柄,置頂/取消)", "將窗口$1置頂，設置屬性為$2"),
         ("Size", "改變窗口大小(窗口句柄,寬,高)", "設置窗口$1大小為（$2，$3）"),
         ("GetText", "得到窗口標題(窗口句柄)[標題]", "得到窗口$1的標題"),
-        ("GetClass", "得到窗口類名(窗口句柄)[類名]", "得到窗口$1的類名"),
-        ("IsWindow", "判斷窗口是否存在(窗口句柄)[不存在0,存在1]", "判斷窗口$1是否存在"),
-        ("GetExePath", "得到窗口程序路徑(窗口句柄)[程序路徑]", "得到窗口$1的路徑"),
+        ("GetClass", "得到窗口類名(窗口句柄) [類名]", "得到窗口$1的類名"),
+        ("IsWindow", "判斷窗口是否存在(窗口句柄) [不存在0,存在1]", "判斷窗口$1是否存在"),
+        ("GetExePath", "得到窗口程序路徑(窗口句柄) [程序路徑]", "得到窗口$1的路徑"),
         ("GetClientRect", "得到窗口客戶區大小(窗口句柄)[客戶區大小]", "得到窗口$1客戶區的大小"),
         ("GetWindowRect", "得到窗口邊框大小(窗口句柄)[邊框大小]",
          "得到窗口$1的邊框大小（包括標題欄高度）"),
@@ -3457,6 +3457,16 @@ _REGION_METHODS = {
 }
 
 
+# Step15C plugin DLL 字串別名（Web.dll 靜態字串 GoBack/GoForward/
+# NewTab/GotoTab/CloseTab；與 Web.ini 方法 Back/Forward/TabNew/
+# TabGoto/TabClose 對映為推定，ini 無此五名、命令樹不新增節點）
+PLUGIN_METHOD_ALIASES = {
+    "web": {"goback": "Back", "goforward": "Forward",
+            "newtab": "TabNew", "gototab": "TabGoto",
+            "closetab": "TabClose"},
+}
+
+
 def call_plugin(engine, name, method, refs):
     """執行 Plugin.<name>.<method>(...)；refs 為 Ref 清單（.value 可讀寫）。
 
@@ -3464,6 +3474,9 @@ def call_plugin(engine, name, method, refs):
     參數不足補佔位不 IndexError、超大座標不配置巨量記憶體、
     檔案不存在等 OSError 統一轉 PluginError，不讓 Python 例外穿透。
     """
+    method = PLUGIN_METHOD_ALIASES.get(
+        str(name).strip().lower(), {}).get(
+            str(method).strip().lower(), method)
     handler = _PLUGINS.get(str(name).strip().lower())
     if handler is None:
         raise PluginError(
