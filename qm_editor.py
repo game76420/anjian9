@@ -55,6 +55,7 @@ import threading
 import time
 
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, messagebox, filedialog, simpledialog
 
 from qm_tools import (FONT, FONT_SMALL, FONT_BOLD, CODE_FONT, COLOR_BG,
@@ -752,6 +753,7 @@ class EditorWindow(tk.Toplevel):
         self.bookmarks = set()
         self._folded = {}            # 起始行 -> 結束行（已折疊）
         self._break_line = None      # 目前斷點暫停行
+        self._normal_rows = []       # 普通檢視顯示列 -> 物理行號
         self._break_release = threading.Event()
         self._completion_win = None
         self._completion_items = []  # [(插入文字, 顯示文字)]
@@ -861,26 +863,48 @@ class EditorWindow(tk.Toplevel):
         """套用字體/普通視圖顏色到編輯控件（DIALOG 238）。"""
         settings = self.editor_settings
         font = self._code_font
-        bold = (font[0], font[1], "bold")
-        # raw/normal_compare: raw bold ~12pt, normal bold pitch24;
-        # ini family still wins, size floor 12 (推定)
-        code_font = (font[0], max(font[1], 12), "bold")
-        for widget in (self.code, self.gutter):
-            try:
-                widget.configure(font=code_font)
-            except Exception:
-                pass
+        # 字級量測（chang 證據圖 PIL，2026-12-26）：
+        # 普通檢視全形格 20px/半形 10px（延時 200 毫秒寬 130、
+        # 〈滑鼠〉移動到 (282, 230) 寬 240）、字高 18-19、pitch
+        # 23.7；行號字高 11、單字寬 8、雙字寬 17-19、左緣對齊。
+        # 原始檔案等寬字元 10px（Delay 200 寬 90、MoveTo 282, 230
+        # 寬 150）、字高 13-17、pitch 21.25；行號字高 11-12、
+        # 單字寬 10、雙字寬 20、右緣對齊。
+        # Tk 正字級=pt，隨 tk scaling/DPI 變（chang Windows 截圖
+        # 舊版普通字寬僅 98、原始字寬 67，明顯偏小）；負字級=px，
+        # 跨平台固定像素。故預設用像素字級：普通 -20、普通行號
+        # -15、原始粗體 -18（Windows Consolas 字元寬約 9.9）、
+        # 原始行號 -17。ini 自訂字級 >11 時等比放大（推定）。
+        # Linux 無正黑體/Consolas，fallback Noto/DejaVu 度量不同：
+        # Noto -20 linespace 28（pitch 偏大）、DejaVu -18 字元
+        # 11px（寬 +10%），屬字體限制，Windows 待 chang 實機確認。
+        scale = max(1.0, settings["font_size"] / 11.0)
+        def px(base):
+            return -max(8, int(round(base * scale)))
+        family = settings["font_family"]
+        normal_family = FONT[0] if family == CODE_FONT[0] else family
+        code_font = (family, px(18), "bold")
+        raw_gutter_font = (family, px(17))
+        normal_font = (normal_family, px(20))
+        normal_gutter_font = (normal_family, px(15))
+        self._editor_fonts = {
+            "code": code_font, "raw_gutter": raw_gutter_font,
+            "normal": normal_font, "normal_gutter": normal_gutter_font}
         try:
-            self.output.configure(font=(font[0], max(font[1], 12)))
+            self.code.configure(font=code_font, spacing1=0, spacing3=0)
+            self.gutter.configure(font=raw_gutter_font)
+            self._align_gutter_pitch(self.code, self.gutter,
+                                     baseline_drop=1)
+            self.normal.configure(font=normal_font,
+                                  spacing1=0, spacing3=0)
+            self.normal_gutter.configure(font=normal_gutter_font)
+            self._align_gutter_pitch(self.normal, self.normal_gutter,
+                                     baseline_drop=5)
+            # 普通行號欄寬 63px 由 holder 固定（見 _build_normal_tab）
         except Exception:
             pass
         try:
-            family = settings["font_family"]
-            if family == CODE_FONT[0]:
-                family = FONT[0]
-            normal_font = (family, max(settings["font_size"], 15))
-            self.normal.configure(font=normal_font)
-            self.normal_gutter.configure(font=normal_font)  # 同字體,pitch不漂移
+            self.output.configure(font=(font[0], max(font[1], 12)))
         except Exception:
             pass
         for tag, color in settings["normal_colors"].items():
@@ -888,13 +912,58 @@ class EditorWindow(tk.Toplevel):
                 self.normal.tag_configure(tag, foreground=color)
             except Exception:
                 pass
-        for gutter in (self.gutter, self.normal_gutter):
-            for tag in ("bp", "bm"):
+        for gutter, gfont in (
+                (self.gutter, raw_gutter_font),
+                (self.normal_gutter, normal_gutter_font)):
+            for tag in ("bp", "bm", "foldmark"):
                 try:
-                    gutter.tag_configure(tag, font=bold)
+                    gutter.tag_configure(
+                        tag, font=(gfont[0], gfont[1], "bold"))
                 except Exception:
                     pass
         self._apply_annotations()
+
+    def _align_gutter_pitch(self, text_widget, gutter, baseline_drop):
+        """行號欄 pitch/基線對齊文字欄。
+
+        原版行號字較小但每列 pitch 與文字完全一致（普通 23.7、
+        原始 21.25，逐列量測無漂移）；Tk Text 行高=字體
+        linespace+spacing1+spacing3，舊版行號與文字 spacing/
+        字級不同造成逐列漂移（chang 截圖行號 pitch 18 vs 文字
+        24、原始欄 spacing 差 2/列）。以 spacing 補足行號欄
+        行高差，並讓行號基線比文字基線高 baseline_drop px
+        （普通量測行號底比文字底高 5、原始高約 1）。
+        行高以 dlineinfo 實測為準（tkfont metrics 與 Text 實際
+        行高可差 1px，實測 Noto -20 metrics 27 vs pitch 28）；
+        控件未顯示時先以 metrics 估，顯示後由 refresh 再校正。
+        """
+        try:
+            text_line = text_widget.dlineinfo("1.0")
+            gutter_line = gutter.dlineinfo("1.0")
+        except tk.TclError:
+            text_line = gutter_line = None
+        if text_line and gutter_line:
+            pitch = text_line[3]
+            gutter_base = gutter_line[3] - int(gutter.cget("spacing1")) \
+                - int(gutter.cget("spacing3"))
+            gutter_baseline = gutter_line[4] \
+                - int(gutter.cget("spacing1"))
+            text_baseline = text_line[4]
+        else:
+            text_font = tkfont.Font(font=text_widget.cget("font"))
+            gutter_font = tkfont.Font(font=gutter.cget("font"))
+            pitch = text_font.metrics("linespace")
+            gutter_base = gutter_font.metrics("linespace")
+            gutter_baseline = gutter_font.metrics("ascent")
+            text_baseline = text_font.metrics("ascent")
+        extra = max(0, pitch - gutter_base)
+        spacing1 = text_baseline - baseline_drop - gutter_baseline
+        spacing1 = max(0, min(extra, spacing1))
+        if int(gutter.cget("spacing1")) != spacing1 or \
+                int(gutter.cget("spacing3")) != extra - spacing1:
+            gutter.configure(spacing1=spacing1,
+                             spacing3=extra - spacing1)
+        return pitch
 
     def reload_editor_settings(self):
         """重讀 qmacro_py.ini 並套用（主視窗改設置後可呼叫）。"""
@@ -3699,9 +3768,11 @@ class EditorWindow(tk.Toplevel):
         # _on_modified 的 debounce 保留不變。
         self._refresh_normal()
         # 焦點已隨游標下移到插入內容之後；捲到焦點行確保可見
-        total = len(self.get_code().splitlines())
+        total = len(self._physical_lines())
         if total:
-            self.normal.see("%d.0" % min(self._insert_focus_line(), total))
+            row = min(self._display_row_for(self._insert_focus_line()),
+                      len(self._normal_rows or [1]))
+            self.normal.see("%d.0" % row)
             self.after_idle(self._draw_insert_focus)
         self.status.configure(text="已插入：%s" % text.strip().splitlines()[0])
 
@@ -4517,17 +4588,30 @@ class EditorWindow(tk.Toplevel):
     def _build_code_tab(self, parent):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
-        self.gutter = tk.Text(frame, width=6, font=(CODE_FONT[0], 12, "bold"), bg="#ffffff",  # gutter w~62
-                              fg="#008284", relief="flat", state="disabled",  # raw_compare gutter teal (0,130,132)
-                              wrap="none", cursor="hand2")
-        self.gutter.pack(side="left", fill="y")
+        # 原始行號：右緣對齊、teal #008284、字高 11-12（量測
+        # editor_raw_compare_chang.png）；欄寬含折疊/斷點記號欄
+        gutter_holder = tk.Frame(frame, width=64, bg="white")
+        gutter_holder.pack(side="left", fill="y")
+        gutter_holder.pack_propagate(False)
+        self.gutter = tk.Text(gutter_holder, width=6,
+                              font=(CODE_FONT[0], -17),
+                              bg="#ffffff", fg="#008284", relief="flat",
+                              borderwidth=0, padx=1, pady=1,
+                              state="disabled", wrap="none",
+                              cursor="hand2")
+        self.gutter.pack(fill="both", expand=True)
+        # 原版行號右側點線分隔（量測約在行號右緣外 2px）；Tk 無
+        # 點線欄框，以 1px 淺灰實線近似（推定/限制）
+        tk.Frame(frame, bg="#b8d8d8", width=1).pack(
+            side="left", fill="y")
         yscroll = self._thin_scrollbar(frame, orient="vertical")
         yscroll.pack(side="right", fill="y")
         xscroll = self._thin_scrollbar(parent, orient="horizontal")
         # Step16：before=frame 先保留高度，否則 expand frame 佔滿擠掉橫捲軸
         xscroll.pack(side="bottom", fill="x", before=frame)
-        self.code = tk.Text(frame, font=(CODE_FONT[0], 12, "bold"), bg="white", wrap="none", padx=8,
-                            spacing1=1, spacing3=1,  # raw_compare bold, pitch ~21
+        self.code = tk.Text(frame, font=(CODE_FONT[0], -18, "bold"),
+                            bg="white", wrap="none", padx=10, pady=1,  # 行號右緣->文字約23px(量測)
+                            spacing1=0, spacing3=0,  # pitch=linespace,行號欄spacing補齊
                             relief="flat", borderwidth=0, undo=True,
                             yscrollcommand=self._on_code_scroll,
                             xscrollcommand=xscroll.set)
@@ -4547,9 +4631,9 @@ class EditorWindow(tk.Toplevel):
         self.code.tag_configure("current_line", background="#fff8d6")
         self.code.tag_configure("break_line", background="#ffd6d6")
         self.gutter.tag_configure("bp", foreground="#d40000",
-                                  font=(CODE_FONT[0], CODE_FONT[1], "bold"))
+                                  font=(CODE_FONT[0], -17, "bold"))
         self.gutter.tag_configure("bm", foreground="#1450c8",
-                                  font=(CODE_FONT[0], CODE_FONT[1], "bold"))
+                                  font=(CODE_FONT[0], -17, "bold"))
         self.gutter.tag_configure("foldmark", foreground="#14804a")
         self.gutter.bind("<Button-1>", self._on_gutter_click)
         self.gutter.bind("<Button-3>", self._on_gutter_menu)
@@ -4586,16 +4670,28 @@ class EditorWindow(tk.Toplevel):
     def _build_normal_tab(self, parent):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
-        self.normal_gutter = tk.Text(frame, width=5, font=("微軟正黑體", 15),  # 與普通檢視同字體同spacing,pitch一致
-                                     bg="white", fg="#808080", relief="flat",  # video6 行號白底灰字
+        # 普通行號：左緣對齊（量測單/雙字左緣同 x、右緣不齊）、
+        # 灰字、字高 11、欄寬 63、行號左內縮 15（editor_lineno14
+        # /focus_line 量測）；pitch 由 _align_gutter_pitch 補齊
+        gutter_holder = tk.Frame(frame, width=63, bg="white")
+        gutter_holder.pack(side="left", fill="y")
+        gutter_holder.pack_propagate(False)
+        self.normal_gutter = tk.Text(gutter_holder, width=4,
+                                     font=("微軟正黑體", -15),
+                                     bg="white", fg="#b0b0b0",  # 量測行號核心灰約200,抗鋸齒後接近
+                                     relief="flat", borderwidth=0,
+                                     padx=14, pady=1,
                                      state="disabled", wrap="none",
                                      spacing1=0, spacing3=0,
                                      cursor="hand2")
-        self.normal_gutter.pack(side="left", fill="y")
+        self.normal_gutter.pack(fill="both", expand=True)
+        tk.Frame(frame, bg="#404040", width=1).pack(
+            side="left", fill="y")  # 原版行號欄右緣直線
         yscroll = self._thin_scrollbar(frame, orient="vertical")
         yscroll.pack(side="right", fill="y")
-        self.normal = tk.Text(frame, font=("微軟正黑體", 15), bg="white",  # compare2 常規字重/字高19-20
-                              padx=16, spacing1=0, spacing3=0,  # pitch 24  # video6 文字內縮/行距24
+        self.normal = tk.Text(frame, font=("微軟正黑體", -20),
+                              bg="white", padx=20, pady=1,
+                              spacing1=0, spacing3=0,  # 全形20px/文字距分隔線22
                               wrap="none", relief="flat", borderwidth=0,
                               state="disabled",
                               yscrollcommand=lambda f, l: (
@@ -4624,7 +4720,7 @@ class EditorWindow(tk.Toplevel):
         # 位置」）。舊版點選行只設游標、普通檢視無任何指示，
         # 使用者看不到插入會落在哪。
         self.normal.tag_configure("insert_focus", background="#e6e6e6")
-        self._focus_rule = tk.Frame(self.normal, bg="#4d4d4d", height=1)
+        self._focus_rule = tk.Frame(self.normal, bg="#262626", height=1)  # 量測黑線核心26
         self._focus_chevron = tk.Label(
             self.normal, text=">", font=(FONT_SMALL[0], 10, "bold"),
             bg="white", fg="#404040", padx=0, pady=0)
@@ -4633,10 +4729,10 @@ class EditorWindow(tk.Toplevel):
                              self._draw_insert_focus), add="+")
         self.normal_gutter.tag_configure(
             "bp", foreground="#d40000",
-            font=(CODE_FONT[0], CODE_FONT[1], "bold"))
+            font=("微軟正黑體", -15, "bold"))
         self.normal_gutter.tag_configure(
             "bm", foreground="#1450c8",
-            font=(CODE_FONT[0], CODE_FONT[1], "bold"))
+            font=("微軟正黑體", -15, "bold"))
         self.normal_gutter.tag_configure("foldmark", foreground="#14804a")
         self.normal_gutter.bind("<Button-1>", self._on_gutter_click)
         self.normal_gutter.bind("<Button-3>", self._on_gutter_menu)
@@ -4661,6 +4757,15 @@ class EditorWindow(tk.Toplevel):
             self.normal.bind(_seq, lambda _e: "break")
             self.normal_gutter.bind(_seq, lambda _e: "break", add="+")
         self.normal.bind("<Delete>", self._normal_delete_key)
+        # 上下鍵逐行移動焦點（chang 影片：灰底+黑線+三角跟隨；
+        # 邊界夾在首/末顯示列為推定，無影片證據不做捲繞/越界）
+        self.normal.bind("<Up>", lambda _e: self._normal_move_focus(-1))
+        self.normal.bind("<Down>",
+                         lambda _e: self._normal_move_focus(1))
+        self.normal_gutter.bind(
+            "<Up>", lambda _e: self._normal_move_focus(-1), add="+")
+        self.normal_gutter.bind(
+            "<Down>", lambda _e: self._normal_move_focus(1), add="+")
         self._bind_wheel(self.normal, lambda u: (
             self.normal.yview_scroll(u, "units"),
             self.normal_gutter.yview_scroll(u, "units")))
@@ -4699,6 +4804,46 @@ class EditorWindow(tk.Toplevel):
                 self._icon_refs.append(img)
         return self._category_icon_cache[category]
 
+    def _physical_lines(self):
+        """原始碼物理行（含檔尾換行後的空行）。
+
+        splitlines() 會丟掉檔尾空行：13 行內容+中間空行+檔尾
+        換行時只剩 13 行，普通檢視標不到原版的 14（chang
+        editor_lineno14_chang.png）。故以 split("\n") 為準；
+        空腳本為 1 個空行。
+        """
+        return self.get_code().replace("\r\n", "\n").split("\n")
+
+    def _normal_display_rows(self, lines=None):
+        """普通檢視顯示列的物理行號清單。
+
+        證據（editor_lineno14/normal_compare2/focus_line）：
+        中間空行計入編號但不佔顯示列（行號 7 下一列直接 9、
+        pitch 連續無空列）；檔尾空行佔一列並編號（14 灰底）。
+        多個檔尾空行只顯示最後一列、純空白行同空行（推定）。
+        原始檔案則逐物理行顯示（含中間空行 8，raw_compare）。
+        """
+        if lines is None:
+            lines = self._physical_lines()
+        rows = [i for i, line in enumerate(lines, 1)
+                if line.strip() or i == len(lines)]
+        return rows or [1]
+
+    def _display_row_for(self, physical):
+        """物理行 -> 普通顯示列（空行對到下一顯示列）。"""
+        rows = getattr(self, "_normal_rows", None) or \
+            self._normal_display_rows()
+        for row, line in enumerate(rows, 1):
+            if line >= physical:
+                return row
+        return len(rows) + 1
+
+    def _physical_for_display(self, row):
+        rows = getattr(self, "_normal_rows", None) or \
+            self._normal_display_rows()
+        row = max(1, min(row, len(rows)))
+        return rows[row - 1]
+
     def _refresh_normal(self):
         if self._normal_job:
             try:
@@ -4706,43 +4851,53 @@ class EditorWindow(tk.Toplevel):
             except tk.TclError:
                 pass
             self._normal_job = None
-        lines = self.get_code().splitlines()
+        lines = self._physical_lines()
+        rows = self._normal_display_rows(lines)
+        self._normal_rows = rows
         self.normal.configure(state="normal")
         self.normal.delete("1.0", "end")
-        for index, line in enumerate(lines, 1):
-            indent = line[:len(line) - len(line.lstrip())].replace("\t", "    ")
+        for row, index in enumerate(rows, 1):
+            line = lines[index - 1]
+            indent = line[:len(line) - len(line.lstrip())].replace(
+                "\t", "    ")
             text, category = translate_line(line)
             self.normal.insert("end", indent + text, category)
-            if index < len(lines):
+            if row < len(rows):
                 self.normal.insert("end", "\n")
         self.normal.configure(state="disabled")
-        self._fill_gutter(self.normal_gutter, len(lines))
+        self._fill_gutter(self.normal_gutter, len(lines), labels=rows)
         self.normal.tag_remove("break_line", "1.0", "end")
-        if self._break_line:
-            self.normal.tag_add("break_line", "%d.0" % self._break_line,
-                                "%d.end" % self._break_line)
-        # 插入焦點灰底行（焦點在最後一行之後時無灰底、只有標記線）
+        if self._break_line in rows:
+            row = rows.index(self._break_line) + 1
+            self.normal.tag_add("break_line", "%d.0" % row,
+                                "%d.end" % row)
+        # 焦點選取灰底：灰底列=黑線列=插入焦點列（chang 影片：
+        # 點任一行該行灰底、黑線在該行上方、插入在該行之前；
+        # 焦點在檔尾空行 14 時灰底即 14 列）
         self.normal.tag_remove("insert_focus", "1.0", "end")
         focus = self._insert_focus_line()
-        if 1 <= focus <= len(lines):
+        row = self._display_row_for(focus)
+        if focus <= len(lines) and row <= len(rows):
             # 含換行字元使灰底延伸整行寬（原版截圖灰底橫貫）
             self.normal.tag_add(
-                "insert_focus", "%d.0" % focus,
-                "%d.0" % (focus + 1) if focus < len(lines) else "end")
+                "insert_focus", "%d.0" % row,
+                "%d.0" % (row + 1) if row < len(rows) else "end")
             self.normal.tag_raise("sel")
             self.normal.tag_raise("break_line")
-        self.after_idle(self._draw_insert_focus)
+        self.after_idle(lambda: (
+            self._align_gutter_pitch(self.normal, self.normal_gutter, 5),
+            self._draw_insert_focus()))
 
     def _insert_focus_line(self):
-        """插入焦點行號：插入出現在此行之前（1..行數+1）。
+        """插入焦點物理行號：插入出現在此行之前（1..行數+1）。
 
         以原始碼 insert 游標行號為準；插入後游標自然下移到
         插入內容之後，焦點隨之下移、連續插入依序排列。"""
         return int(self.code.index("insert").split(".")[0])
 
     def set_insert_focus(self, line):
-        """設定插入焦點到第 line 行之前（line=行數+1 為檔尾）。"""
-        total = len(self.get_code().splitlines())
+        """設定插入焦點到第 line 物理行之前（line=行數+1 檔尾後）。"""
+        total = len(self._physical_lines())
         line = max(1, min(line, total + 1))
         self.code.mark_set("insert", "%d.0" % line)
         self._refresh_normal()
@@ -4752,8 +4907,27 @@ class EditorWindow(tk.Toplevel):
             self.status.configure(text="插入位置：最後一行之後")
         return line
 
+    def _normal_move_focus(self, delta):
+        """上下鍵逐顯示列移動焦點（跳過折疊空行，邊界夾住）。
+
+        chang 影片證據：Up/Down 灰底+黑線+三角逐行跟隨。
+        第 1 列上/末列下不動為推定（無證據，不捲繞、不越界
+        到檔尾之後）。回傳 "break" 攔截 Text 預設游標移動。
+        """
+        rows = getattr(self, "_normal_rows", None) or \
+            self._normal_display_rows()
+        row = self._display_row_for(self._insert_focus_line())
+        row = max(1, min(len(rows), row + delta))
+        focus = self.set_insert_focus(rows[row - 1])
+        self.normal.see("%d.0" % row)
+        self.after_idle(self._draw_insert_focus)
+        total = len(self._physical_lines())
+        if total:
+            self._show_help_for_line(min(focus, total))
+        return "break"
+
     def _draw_insert_focus(self):
-        """畫焦點標記：行頂橫線＋左上「>」（原版截圖樣式）。"""
+        """畫焦點標記：選取列上方黑線＋左側小三角（原版樣式）。"""
         rule = getattr(self, "_focus_rule", None)
         chevron = getattr(self, "_focus_chevron", None)
         if rule is None or not rule.winfo_exists():
@@ -4762,15 +4936,16 @@ class EditorWindow(tk.Toplevel):
             rule.place_forget()
             chevron.place_forget()
             return
-        total = len(self.get_code().splitlines())
-        focus = max(1, min(self._insert_focus_line(), total + 1))
-        bbox = None
-        if focus <= max(total, 1):
-            bbox = self.normal.bbox("%d.0" % focus)
-            y_top = bbox[1] - 2 if bbox else 3  # 空腳本bbox=None畫行頂
-        elif total >= 1:
-            bbox = self.normal.bbox("%d.0" % total)
-            y_top = bbox[1] + bbox[3] + 3 if bbox else None
+        rows = getattr(self, "_normal_rows", None) or \
+            self._normal_display_rows()
+        focus = self._insert_focus_line()
+        row = self._display_row_for(focus)
+        if row <= len(rows):
+            bbox = self.normal.bbox("%d.0" % row)
+            y_top = bbox[1] - 2 if bbox else 3
+        elif rows:
+            bbox = self.normal.bbox("%d.0" % len(rows))
+            y_top = bbox[1] + bbox[3] + 1 if bbox else None
         else:
             y_top = 3
         if y_top is None or y_top < 0 or \
@@ -4778,24 +4953,27 @@ class EditorWindow(tk.Toplevel):
             rule.place_forget()
             chevron.place_forget()
             return
-        rule.place(x=8, y=y_top, relwidth=1.0, height=1)
+        rule.place(x=0, y=y_top, relwidth=1.0, height=1)  # 原版黑線自分隔線橫貫
         chevron.place(x=0, y=max(0, y_top - 7))
         rule.lift()
         chevron.lift()
 
     def _normal_line(self, event):
+        """點擊位置的物理行號（顯示列映射回物理行）。"""
         index = self.normal.index("@%d,%d" % (event.x, event.y))
-        return int(index.split(".")[0])
+        return self._physical_for_display(int(index.split(".")[0]))
 
     def _normal_click(self, event):
-        # 點選行間設定插入焦點：點行上半→焦點在該行之前，
-        # 下半→焦點在下一行之前（行與行之間的插入點指示）
+        # chang 影片：點任一行（不分上/下半）=選取該行灰底、
+        # 黑線在該行上方、三角在左、插入在該行之前。舊版
+        # 上半=行前/下半=行後與影片衝突，已改。
         line = self._normal_line(event)
-        bbox = self.normal.bbox("%d.0" % line)
-        if bbox and event.y > bbox[1] + bbox[3] / 2:
-            line += 1
         focus = self.set_insert_focus(line)
-        total = len(self.get_code().splitlines())
+        try:
+            self.normal.focus_set()  # 之後 Up/Down 逐行移動
+        except tk.TclError:
+            pass
+        total = len(self._physical_lines())
         if total:
             self._show_help_for_line(min(focus, total))
 
@@ -5231,32 +5409,54 @@ class EditorWindow(tk.Toplevel):
         return {start: end for start, end, _label
                 in outline_blocks(self.get_code()) if end > start}
 
-    def _gutter_line_text(self, index, fold_starts):
+    def _gutter_line_text(self, index, fold_starts, normal=False):
         fold = "▸" if index in self._folded else (
             "▾" if index in fold_starts else " ")
         mark = "●" if index in self.breakpoints else (
             "⚑" if index in self.bookmarks else " ")
-        return "%s%s %d" % (fold, mark, index)
+        if normal:
+            # 普通行號左緣對齊（量測）：數字在最左，記號在數字後，
+            # 不因位數/記號改變數字左緣
+            return "%d%s%s" % (index, fold, mark)
+        # 原始行號右緣對齊（量測）：記號欄固定寬＋3 位數字欄，
+        # 單/雙字右緣同 x、數字等寬（等寬字體）
+        return "%s%s%3d" % (fold, mark, index)
 
-    def _fill_gutter(self, gutter, total):
+    def _fill_gutter(self, gutter, total, labels=None):
+        """填行號欄。labels 給定時逐顯示列標物理行號（普通檢視
+        折疊空行：標籤可跳號如 7,9,...,14）；否則 1..total
+        逐物理行（原始檔案含空行）。"""
+        normal = gutter is getattr(self, "normal_gutter", None)
+        if labels is None:
+            labels = list(range(1, total + 1))
         fold_starts = self._fold_starts()
         gutter.configure(state="normal")
         gutter.delete("1.0", "end")
         gutter.insert("1.0", "\n".join(
-            self._gutter_line_text(i, fold_starts)
-            for i in range(1, total + 1)))
-        for index in range(1, total + 1):
+            self._gutter_line_text(i, fold_starts, normal=normal)
+            for i in labels))
+        for row, index in enumerate(labels, 1):
+            if normal:
+                fold_at = len(str(index))
+                mark_at = fold_at + 1
+            else:
+                fold_at, mark_at = 0, 1
             if index in fold_starts or index in self._folded:
-                gutter.tag_add("foldmark", "%d.0" % index, "%d.1" % index)
+                gutter.tag_add("foldmark", "%d.%d" % (row, fold_at),
+                               "%d.%d" % (row, fold_at + 1))
             if index in self.breakpoints:
-                gutter.tag_add("bp", "%d.1" % index, "%d.2" % index)
+                gutter.tag_add("bp", "%d.%d" % (row, mark_at),
+                               "%d.%d" % (row, mark_at + 1))
             elif index in self.bookmarks:
-                gutter.tag_add("bm", "%d.1" % index, "%d.2" % index)
+                gutter.tag_add("bm", "%d.%d" % (row, mark_at),
+                               "%d.%d" % (row, mark_at + 1))
         gutter.configure(state="disabled")
 
     def _refresh_gutter(self):
         lines = int(self.code.index("end-1c").split(".")[0])
         self._fill_gutter(self.gutter, lines)
+        self.after_idle(lambda: self._align_gutter_pitch(
+            self.code, self.gutter, 1))
         # 折疊的 elide 在 gutter 同步，避免行號錯位
         for start, end in list(self._folded.items()):
             for widget in (self.code, self.gutter):
@@ -5290,11 +5490,15 @@ class EditorWindow(tk.Toplevel):
     def _gutter_event_line(self, event):
         widget = event.widget
         index = widget.index("@%d,%d" % (event.x, event.y))
-        return int(index.split(".")[0])
+        row = int(index.split(".")[0])
+        if widget is getattr(self, "normal_gutter", None):
+            return self._physical_for_display(row)
+        return row
 
     def _on_gutter_click(self, event):
         line = self._gutter_event_line(event)
-        if event.x < 14 and (line in self._fold_starts()
+        if event.widget is not getattr(self, "normal_gutter", None) \
+                and event.x < 14 and (line in self._fold_starts()
                              or line in self._folded):
             self.toggle_fold(line)
         elif event.state & 0x0004:      # Ctrl+點擊：書籤
@@ -5614,7 +5818,7 @@ class EditorWindow(tk.Toplevel):
     def _build_right(self, parent):
         # video6 右欄：左 icon 條（文件/清單/分隔/藍箭頭/扳手+/扳手×，
         # 功能無影片證據，推定切分頁/刷新/編輯選取/清除選取）+標題列
-        strip = tk.Frame(parent, bg="#f0f0f0", width=38)  # PIL right strip w~38
+        strip = tk.Frame(parent, bg="#f0f0f0", width=43)  # editor_mouse PIL x1619-1662 w43
         strip.pack(side="left", fill="y")
         strip.pack_propagate(False)
         self._props_strip = strip
@@ -7500,7 +7704,10 @@ class EditorWindow(tk.Toplevel):
         self.code.mark_set("insert", "%d.0" % line)
         self.code.see("%d.0" % line)
         if self._view_mode == "normal":
-            self.normal.see("%d.0" % line)
+            self._refresh_normal()
+            row = min(self._display_row_for(line),
+                      len(self._normal_rows or [1]))
+            self.normal.see("%d.0" % row)
         else:
             self.code.focus_set()
         self.status.configure(text="第 %d 行" % line)

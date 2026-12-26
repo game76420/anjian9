@@ -1944,10 +1944,18 @@ class _FileObj(QMObject):
 
 
 class _Collection(QMObject):
-    """FSO Files/SubFolders 集合：Count、Item、For Each 迭代。"""
+    """FSO Files/SubFolders/Drives 集合：Count、Item、For Each 迭代。
 
-    def __init__(self, items):
+    清單12：SubFolders 集合帶 owner 路徑以支援 AddFolders
+    （command.xml 方法節點 vbs.vsmthAddFolders）/Add（FSO
+    Folders 集合標準方法名，推定別名）建立子資料夾；
+    原兩者皆報「物件沒有方法」。
+    """
+
+    def __init__(self, items, owner_path=None, engine=None):
         self.items = items
+        self.owner_path = owner_path
+        self.engine = engine
 
     def get_member(self, name, line=0):
         if name.lower() == "count":
@@ -1955,12 +1963,31 @@ class _Collection(QMObject):
         return super().get_member(name, line)
 
     def call_member(self, name, refs, line=0):
-        if name.lower() == "item":
+        n = name.lower()
+        if n == "item":
             key = _vals(refs)[0]
             for it in self.items:
-                if it.get_member("Name") == key:
+                # 清單12：Drives 集合 Item 以磁碟代號取元素
+                # （Drive 無 Name 屬性，原 Item("C") 直接報錯）
+                try:
+                    item_name = it.get_member("Name")
+                except QMError:
+                    item_name = it.get_member("DriveLetter")
+                if item_name == key or \
+                        str(item_name).lower() == str(key).lower().rstrip(":"):
                     return it
             raise QMError("集合中沒有：%s" % to_string(key), line)
+        if n in ("addfolders", "add") and self.owner_path is not None:
+            folder_name = to_string(_vals(refs)[0], line)
+            path = os.path.join(
+                self.owner_path,
+                folder_name.replace("\\", "/").strip("/"))
+            if os.path.isdir(path):
+                raise QMError("資料夾已存在：%s" % folder_name, line)
+            os.makedirs(path)
+            folder = _FolderObj(path, self.engine)
+            self.items.append(folder)
+            return folder
         return super().call_member(name, refs, line)
 
     def qm_iterate(self):
@@ -1998,7 +2025,9 @@ class _FolderObj(QMObject):
                     fp = os.path.join(self.path, fn)
                     if os.path.isdir(fp):
                         items.append(_FolderObj(fp, self.engine))
-            return _Collection(items)
+            # 清單12：帶 owner 路徑供 AddFolders/Add 建子資料夾
+            return _Collection(items, owner_path=self.path,
+                               engine=self.engine)
         if n == "size":
             total = 0
             for root, _dirs, files in os.walk(self.path):
@@ -2092,10 +2121,26 @@ class _DriveObj(QMObject):
             letter = self._letter()
             return (letter + ":\\") if letter else os.sep
         if n == "isready":
+            # 清單12：非 Windows 映射磁碟（base/C 等目錄未建）
+            # 原回 False，與 DriveExists 對任何代號回 True 矛盾，
+            # 腳本先查 IsReady 永遠跳過磁碟操作；映射磁碟視為
+            # 就緒（降級，與 DriveExists 既定作法一致）。
+            if os.name != "nt" and self._letter():
+                return True
             return os.path.exists(self.path)
         if n in ("totalsize", "freespace", "availablespace"):
+            # 清單12：映射磁碟目錄未建時原 shutil.disk_usage
+            # 直接洩漏 Python Errno 2（非 QMError、Err.Number
+            # 無法對映）；改以最近存在上層目錄查容量（映射
+            # 磁碟本就落在該檔案系統上，降級）。
             import shutil
-            usage = shutil.disk_usage(os.path.abspath(self.path))
+            path = os.path.abspath(self.path)
+            while not os.path.exists(path):
+                parent = os.path.dirname(path)
+                if parent == path:
+                    break
+                path = parent
+            usage = shutil.disk_usage(path)
             return usage.total if n == "totalsize" else usage.free
         if n == "rootfolder":
             return _FolderObj(os.path.splitdrive(os.path.abspath(self.path))[0]
@@ -2301,7 +2346,12 @@ class _FSO(QMObject):
                     if os.path.exists(letter + ":\\"):
                         drives.append(_DriveObj(letter + ":\\"))
             else:
-                drives.append(_DriveObj("/"))
+                # 清單12：非 Windows 原回 _DriveObj("/")，
+                # For Each Drives 的 DriveLetter 為空字串、
+                # Path 為 "/"，與 GetDrive("C:")/DriveExists
+                # 的映射磁碟不一致；改回映射 C 磁碟（降級，
+                # 單一磁碟與原 Count=1 相同）。
+                drives.append(_DriveObj(self._resolve("C:\\")))
             return _Collection(drives)
         return super().get_member(name, line)
 

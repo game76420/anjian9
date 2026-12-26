@@ -548,6 +548,169 @@ VBS_HELP = {
     "OnThreadExit": "格式：Sub OnThreadExit()\n解釋：執行緒停止時自動呼叫的事件子程序。",
 }
 
+# 清單12：標準 VBS 方法/屬性/運算符/常數 + 界面事件控件說明。
+# 證據：doc/command.xml「標準VBS命令」方法47（helpfile
+# vbs.vsmth*）/屬性39（vbs.vspro*）/運算符17（vbs.vsopr*）/
+# 常數13（vbs.vscon*，True/False 原已有 HELP 不重複）節點、
+# 「界面事件」Form+基本控件16 節點（insertinfo 事件範本，
+# GroupBox/Container/ProgressBar/BrowseBox 原 insertinfo 為空）。
+# 清單11 明列此四分類待逐節點核對：原 get_help 對這些名稱
+# 一律回空字串（或誤回同名插件方法說明，如 CopyFile/Size），
+# 編輯器命令樹點選只剩分類名。中文說明依 VBScript 標準語意
+# （原版 VBS 幫助為外部 HTML，證據包內無全文），屬推定用語；
+# 常數值與 qm_engine.CONSTANTS 逐項核對一致（測試驗證）。
+# 同名撞名者（插件方法/對像/函數）不覆蓋原說明，改附加於
+# 原說明之後（見 _LOOKUP 合併邏輯），兩種語境都看得到。
+VBS_METHOD_HELP = {
+    "Add": "方法：Add（Dictionary）\n格式：字典.Add 鍵,值\n解釋：新增鍵值對；鍵已存在會出錯（Err 457）。",
+    "AddFolders": "方法：AddFolders（Folders 集合）\n格式：Set 資料夾=父資料夾.SubFolders.AddFolders(名稱)\n解釋：在父資料夾下建立子資料夾並返回 Folder 物件。",
+    "BuildPath": "方法：BuildPath（FileSystemObject）\n格式：路徑=檔案系統.BuildPath(路徑,名稱)\n解釋：把名稱接到路徑後（自動補分隔符），返回完整路徑字串。",
+    "Clear": "方法：Clear（Err）\n格式：Err.Clear\n解釋：清除 Err 物件的錯誤資訊（Number 歸 0）。",
+    "Close": "方法：Close（TextStream）\n格式：串流.Close\n解釋：關閉已開啟的文字串流，寫入內容落盤。",
+    "Copy": "方法：Copy（File/Folder）\n格式：物件.Copy 目的路徑[,覆寫]\n解釋：複製檔案或資料夾到目的路徑；覆寫預設 True。",
+    "CopyFile": "方法：CopyFile（FileSystemObject）\n格式：檔案系統.CopyFile 來源,目的[,覆寫]\n解釋：複製檔案（來源可含萬用字元）；覆寫預設 True。",
+    "CopyFolder": "方法：CopyFolder（FileSystemObject）\n格式：檔案系統.CopyFolder 來源,目的[,覆寫]\n解釋：複製資料夾及其內容；覆寫預設 True。",
+    "CreateFolder": "方法：CreateFolder（FileSystemObject）\n格式：Set 資料夾=檔案系統.CreateFolder(路徑)\n解釋：建立資料夾並返回 Folder 物件；已存在會出錯（Err 58）。",
+    "CreateTextFile": "方法：CreateTextFile（FileSystemObject/Folder）\n格式：Set 串流=檔案系統.CreateTextFile(檔名[,覆寫])\n解釋：建立文字檔並返回可寫入的 TextStream；覆寫預設 True。",
+    "Delete": "方法：Delete（File/Folder）\n格式：物件.Delete [強制]\n解釋：刪除檔案或資料夾；強制=True 時連唯讀檔一併刪除。",
+    "DeleteFile": "方法：DeleteFile（FileSystemObject）\n格式：檔案系統.DeleteFile 路徑[,強制]\n解釋：刪除檔案（可含萬用字元）；檔案不存在會出錯（Err 53）。",
+    "DeleteFolder": "方法：DeleteFolder（FileSystemObject）\n格式：檔案系統.DeleteFolder 路徑[,強制]\n解釋：刪除資料夾及其內容；資料夾不存在會出錯（Err 76）。",
+    "DriveExists": "方法：DriveExists（FileSystemObject）\n格式：真假=檔案系統.DriveExists(磁碟機代號)\n解釋：判斷磁碟機是否存在，返回 True/False。",
+    "Execute": "方法：Execute（RegExp）\n格式：Set 結果集=正則.Execute(字串)\n解釋：以 Pattern 搜尋字串，返回 Matches 集合（Count/Item/Value）。",
+    "Exists": "方法：Exists（Dictionary）\n格式：真假=字典.Exists(鍵)\n解釋：判斷鍵是否存在於字典，返回 True/False。",
+    "FileExists": "方法：FileExists（FileSystemObject）\n格式：真假=檔案系統.FileExists(路徑)\n解釋：判斷檔案是否存在，返回 True/False。",
+    "FolderExists": "方法：FolderExists（FileSystemObject）\n格式：真假=檔案系統.FolderExists(路徑)\n解釋：判斷資料夾是否存在，返回 True/False。",
+    "GetAbsolutePathName": "方法：GetAbsolutePathName（FileSystemObject）\n格式：路徑=檔案系統.GetAbsolutePathName(相對路徑)\n解釋：把相對路徑轉為絕對路徑字串返回。",
+    "GetBaseName": "方法：GetBaseName（FileSystemObject）\n格式：名稱=檔案系統.GetBaseName(路徑)\n解釋：返回不含副檔名的檔案主名。",
+    "GetDrive": "方法：GetDrive（FileSystemObject）\n格式：Set 磁碟=檔案系統.GetDrive(磁碟機代號)\n解釋：返回指定磁碟機的 Drive 物件。",
+    "GetDriveName": "方法：GetDriveName（FileSystemObject）\n格式：代號=檔案系統.GetDriveName(路徑)\n解釋：返回路徑的磁碟機代號（如 \"C:\"）。",
+    "GetExtensionName": "方法：GetExtensionName（FileSystemObject）\n格式：副檔名=檔案系統.GetExtensionName(路徑)\n解釋：返回檔案副檔名（不含點）。",
+    "GetFile": "方法：GetFile（FileSystemObject）\n格式：Set 檔案=檔案系統.GetFile(路徑)\n解釋：返回 File 物件；檔案不存在會出錯（Err 53）。",
+    "GetFileName": "方法：GetFileName（FileSystemObject）\n格式：檔名=檔案系統.GetFileName(路徑)\n解釋：返回路徑最後一段的檔案（或資料夾）名稱。",
+    "GetFolder": "方法：GetFolder（FileSystemObject）\n格式：Set 資料夾=檔案系統.GetFolder(路徑)\n解釋：返回 Folder 物件；資料夾不存在會出錯（Err 76）。",
+    "GetParentFolderName": "方法：GetParentFolderName（FileSystemObject）\n格式：父路徑=檔案系統.GetParentFolderName(路徑)\n解釋：返回上一層資料夾的路徑字串。",
+    "GetSpecialFolder": "方法：GetSpecialFolder（FileSystemObject）\n格式：Set 資料夾=檔案系統.GetSpecialFolder(模式)\n解釋：返回特殊資料夾：0 WindowsFolder、1 SystemFolder、2 TemporaryFolder。",
+    "GetTempName": "方法：GetTempName（FileSystemObject）\n格式：檔名=檔案系統.GetTempName()\n解釋：返回隨機產生的暫存檔名（不實際建檔）。",
+    "Items": "方法：Items（Dictionary）\n格式：陣列=字典.Items\n解釋：返回字典所有值組成的陣列。",
+    "Keys": "方法：Keys（Dictionary）\n格式：陣列=字典.Keys\n解釋：返回字典所有鍵組成的陣列。",
+    "Move": "方法：Move（File/Folder）\n格式：物件.Move 目的路徑\n解釋：移動檔案或資料夾到目的路徑，物件路徑隨之更新。",
+    "MoveFile": "方法：MoveFile（FileSystemObject）\n格式：檔案系統.MoveFile 來源,目的\n解釋：移動檔案；目的已存在會出錯（Err 58）。",
+    "MoveFolder": "方法：MoveFolder（FileSystemObject）\n格式：檔案系統.MoveFolder 來源,目的\n解釋：移動資料夾及其內容。",
+    "OpenAsTextStream": "方法：OpenAsTextStream（File）\n格式：Set 串流=檔案.OpenAsTextStream([模式])\n解釋：以文字串流開啟檔案：1 讀（ForReading）、2 寫、8 附加。",
+    "OpenTextFile": "方法：OpenTextFile（FileSystemObject）\n格式：Set 串流=檔案系統.OpenTextFile(檔名[,模式[,建立]])\n解釋：開啟文字檔返回 TextStream：1 讀、2 寫、8 附加；建立=True 時不存在先建檔。",
+    "Raise": "方法：Raise（Err）\n格式：Err.Raise 編號[,來源[,說明[,說明檔[,內容編號]]]]\n解釋：主動引發執行期錯誤，配合 On Error 處理。",
+    "Read": "方法：Read（TextStream）\n格式：文字=串流.Read(字元數)\n解釋：由目前位置讀取指定字元數並返回。",
+    "ReadAll": "方法：ReadAll（TextStream）\n格式：文字=串流.ReadAll\n解釋：讀取串流剩餘全部內容並返回。",
+    "ReadLine": "方法：ReadLine（TextStream）\n格式：文字=串流.ReadLine\n解釋：讀取一整行（不含換行符）並返回。",
+    "Remove": "方法：Remove（Dictionary）\n格式：字典.Remove 鍵\n解釋：刪除指定鍵；鍵不存在會出錯。",
+    "RemoveAll": "方法：RemoveAll（Dictionary）\n格式：字典.RemoveAll\n解釋：清空字典全部鍵值對。",
+    "Skip": "方法：Skip（TextStream）\n格式：串流.Skip 字元數\n解釋：讀取時跳過指定字元數。",
+    "SkipLine": "方法：SkipLine（TextStream）\n格式：串流.SkipLine\n解釋：讀取時跳過一整行。",
+    "Write": "方法：Write（TextStream）\n格式：串流.Write 文字\n解釋：寫入文字（不加換行）。",
+    "WriteBlankLines": "方法：WriteBlankLines（TextStream）\n格式：串流.WriteBlankLines 行數\n解釋：寫入指定行數的空行。",
+    "WriteLine": "方法：WriteLine（TextStream）\n格式：串流.WriteLine [文字]\n解釋：寫入一行文字並加換行；省略文字只寫換行。",
+}
+
+VBS_PROPERTY_HELP = {
+    "Attributes": "屬性：Attributes（File/Folder）\n解釋：檔案屬性位元組合（FileAttributes 常數，如 1 唯讀、16 資料夾）；唯讀位元可寫。",
+    "AtEndOfLine": "屬性：AtEndOfLine（TextStream）\n解釋：讀取位置是否已到行尾，返回 True/False。",
+    "AtEndOfStream": "屬性：AtEndOfStream（TextStream）\n解釋：讀取位置是否已到串流結尾，返回 True/False。",
+    "AvailableSpace": "屬性：AvailableSpace（Drive）\n解釋：磁碟機可用空間（位元組，計入配額）。",
+    "Column": "屬性：Column（TextStream）\n解釋：目前讀寫位置的欄號（1 起算）。",
+    "CompareMode": "屬性：CompareMode（Dictionary）\n解釋：鍵比較方式：0 二進位（分大小寫）、1 文字（不分大小寫）；有資料後不可變更。",
+    "Count": "屬性：Count（Dictionary/集合）\n解釋：字典鍵值對個數，或 Files/SubFolders/Drives 集合元素個數。",
+    "DateCreated": "屬性：DateCreated（File/Folder）\n解釋：建立日期時間。",
+    "DateLastAccessed": "屬性：DateLastAccessed（File/Folder）\n解釋：最後存取日期時間。",
+    "DateLastModified": "屬性：DateLastModified（File/Folder）\n解釋：最後修改日期時間。",
+    "Description": "屬性：Description（Err）\n解釋：錯誤說明文字。",
+    "Drive": "屬性：Drive（File/Folder）\n解釋：檔案或資料夾所在磁碟機的 Drive 物件。",
+    "DriveLetter": "屬性：DriveLetter（Drive）\n解釋：磁碟機代號字母（如 \"C\"）。",
+    "Drives": "屬性：Drives（FileSystemObject）\n解釋：全部磁碟機組成的 Drives 集合（Count/For Each）。",
+    "DriveType": "屬性：DriveType（Drive）\n解釋：磁碟機類型（DriveType 常數：1 Removable、2 Fixed、3 Remote、4 CDRom、5 RamDisk）。",
+    "Files": "屬性：Files（Folder）\n解釋：資料夾內全部檔案組成的 Files 集合（Count/Item/For Each）。",
+    "FileSystem": "屬性：FileSystem（Drive）\n解釋：檔案系統名稱（如 NTFS/FAT32）。",
+    "FreeSpace": "屬性：FreeSpace（Drive）\n解釋：磁碟機剩餘空間（位元組）。",
+    "HelpContext": "屬性：HelpContext（Err）\n解釋：錯誤說明主題的內容編號。",
+    "HelpFile": "屬性：HelpFile（Err）\n解釋：錯誤說明檔路徑。",
+    "IsReady": "屬性：IsReady（Drive）\n解釋：磁碟機是否就緒（已插入媒體），返回 True/False。",
+    "IsRootFolder": "屬性：IsRootFolder（Folder）\n解釋：是否為根資料夾，返回 True/False。",
+    "Item": "屬性：Item（Dictionary/集合）\n格式：值=字典.Item(鍵)\n解釋：依鍵取得（或設定）字典值，讀不存在的鍵會自動新增 Empty；集合以名稱取元素。",
+    "Line": "屬性：Line（TextStream）\n解釋：目前讀寫位置的行號（1 起算）。",
+    "Name": "屬性：Name（File/Folder）\n解釋：檔案或資料夾名稱（不含路徑），可寫入改名。",
+    "Number": "屬性：Number（Err）\n解釋：錯誤編號（0 表示無錯誤）。",
+    "ParentFolder": "屬性：ParentFolder（File/Folder）\n解釋：上一層 Folder 物件；根資料夾返回 Nothing。",
+    "Path": "屬性：Path（File/Folder/Drive）\n解釋：完整路徑字串。",
+    "RootFolder": "屬性：RootFolder（Drive）\n解釋：磁碟機根資料夾的 Folder 物件。",
+    "SerialNumber": "屬性：SerialNumber（Drive）\n解釋：磁碟序號（十進制）。",
+    "ShareName": "屬性：ShareName（Drive）\n解釋：網路磁碟機的共用名稱，本機磁碟返回空字串。",
+    "ShortName": "屬性：ShortName（File/Folder）\n解釋：8.3 短檔名；非 Windows 無短名，返回原名稱（降級）。",
+    "ShortPath": "屬性：ShortPath（File/Folder）\n解釋：8.3 短路徑；非 Windows 無短名，返回原路徑（降級）。",
+    "Size": "屬性：Size（File/Folder）\n解釋：檔案大小（位元組）；資料夾為其內全部檔案總大小。",
+    "Source": "屬性：Source（Err）\n解釋：引發錯誤的物件或應用程式名稱。",
+    "SubFolders": "屬性：SubFolders（Folder）\n解釋：子資料夾組成的 Folders 集合（Count/Item/AddFolders/For Each）。",
+    "TotalSize": "屬性：TotalSize（Drive）\n解釋：磁碟機總容量（位元組）。",
+    "Type": "屬性：Type（File/Folder）\n解釋：檔案類型說明；資料夾返回「資料夾」。",
+    "VolumeName": "屬性：VolumeName（Drive）\n解釋：磁碟標籤名稱，可寫入設定。",
+}
+
+VBS_OPERATOR_HELP = {
+    "加法運算符": "運算符：加法 (+)\n格式：表達式1 + 表達式2\n解釋：兩數相加；日期加天數亦可。",
+    "And": "運算符：And\n格式：表達式1 And 表達式2\n解釋：邏輯與（兩者皆真才真）；數值時作位元 AND。不短路，兩邊都求值。",
+    "連接運算符": "運算符：連接 (&)\n格式：表達式1 & 表達式2\n解釋：把兩邊轉為字串後連接。",
+    "除法運算符": "運算符：除法 (/)\n格式：表達式1 / 表達式2\n解釋：浮點除法；除以零出錯（Err 11）。",
+    "Eqv": "運算符：Eqv\n格式：表達式1 Eqv 表達式2\n解釋：邏輯等價（兩者相同才真）；數值時作位元等價。",
+    "求冪運算符": "運算符：求冪 (^)\n格式：數值 ^ 指數\n解釋：乘冪運算，優先級最高。",
+    "Imp": "運算符：Imp\n格式：表達式1 Imp 表達式2\n解釋：邏輯蘊含（前真後假才假，其餘皆真）；數值時作位元蘊含。",
+    "整數除法運算符": "運算符：整數除法 (\\)\n格式：表達式1 \\ 表達式2\n解釋：整數除法，結果截斷為整數。",
+    "Is": "運算符：Is\n格式：物件1 Is 物件2\n解釋：判斷兩物件變量是否參照同一物件，返回 True/False。",
+    "Mod": "運算符：Mod\n格式：表達式1 Mod 表達式2\n解釋：取餘數，結果正負號同被除數。",
+    "乘法運算符": "運算符：乘法 (*)\n格式：表達式1 * 表達式2\n解釋：兩數相乘。",
+    "求負運算符": "運算符：求負 (-)\n格式：-表達式\n解釋：取負值（一元運算）。",
+    "Not": "運算符：Not\n格式：Not 表達式\n解釋：邏輯非；數值時作位元反轉。",
+    "Or": "運算符：Or\n格式：表達式1 Or 表達式2\n解釋：邏輯或（任一為真即真）；數值時作位元 OR。不短路，兩邊都求值。",
+    "運算符優先級": "運算符：優先級\n解釋：由高到低：^、求負、* 與 /、\\、Mod、+ 與 -、&、比較（= <> < > <= >= Is）、Not、And、Or、Xor、Eqv、Imp；同級由左至右，括號可改順序。",
+    "減法運算符": "運算符：減法 (-)\n格式：表達式1 - 表達式2\n解釋：兩數相減；日期相減得天數差。",
+    "Xor": "運算符：Xor\n格式：表達式1 Xor 表達式2\n解釋：邏輯互斥或（兩者不同才真）；數值時作位元 XOR。",
+}
+
+VBS_CONSTANT_HELP = {
+    "顏色常數": "常數：顏色常數\n解釋：vbBlack=0、vbRed=255、vbGreen=65280、vbYellow=65535、vbBlue=16711680、vbMagenta=16711935、vbCyan=16776960、vbWhite=16777215（BGR 排列）。",
+    "比較常數": "常數：比較常數\n解釋：vbBinaryCompare=0（二進位，分大小寫）、vbTextCompare=1（文字，不分大小寫）、vbDatabaseCompare=2；用於 InStr/StrComp/Filter 等。",
+    "日期和時間常數": "常數：日期和時間常數\n解釋：vbSunday=1、vbMonday=2、vbTuesday=3、vbWednesday=4、vbThursday=5、vbFriday=6、vbSaturday=7；vbUseSystem=0、vbUseSystemDayOfWeek=0、vbFirstJan1=1、vbFirstFourDays=2、vbFirstFullWeek=3；vbJanuary=1 至 vbDecember=12。",
+    "日期格式常數": "常數：日期格式常數\n解釋：vbGeneralDate=0、vbLongDate=1、vbShortDate=2、vbLongTime=3、vbShortTime=4；用於 FormatDateTime 第二參數。",
+    "DriveType": "常數：DriveType 常數\n解釋：Unknown=0、Removable=1、Fixed=2、Remote=3、CDRom=4、RamDisk=5；與 Drive.DriveType 屬性對照。",
+    "FileAttributes": "常數：FileAttributes 常數\n解釋：Normal=0、ReadOnly=1、Hidden=2、System=4、Volume=8、Directory=16、Archive=32、Alias=64、Compressed=2048；與 Attributes 屬性位元對照。",
+    "文件輸入/輸出常數": "常數：文件輸入/輸出常數\n解釋：ForReading=1（讀）、ForWriting=2（寫）、ForAppending=8（附加）；用於 OpenTextFile/OpenAsTextStream 模式。",
+    "其他常數": "常數：其他常數\n解釋：vbObjectError=-2147221504（自訂錯誤編號基準，Err.Raise vbObjectError+編號）；vbTrue=-1、vbFalse=0。",
+    "MsgBox": "常數：MsgBox 常數\n解釋：按鈕 vbOKOnly=0、vbOKCancel=1、vbAbortRetryIgnore=2、vbYesNoCancel=3、vbYesNo=4、vbRetryCancel=5；圖示 vbCritical=16、vbQuestion=32、vbExclamation=48、vbInformation=64；預設鈕 vbDefaultButton1=0、2=256、3=512、4=768；vbApplicationModal=0、vbSystemModal=4096、vbMsgBoxHelpButton=16384、vbMsgBoxSetForeground=65536、vbMsgBoxRight=524288、vbMsgBoxRtlReading=1048576；返回值 vbOK=1、vbCancel=2、vbAbort=3、vbRetry=4、vbIgnore=5、vbYes=6、vbNo=7。",
+    "SpecialFolder": "常數：SpecialFolder 常數\n解釋：WindowsFolder=0、SystemFolder=1、TemporaryFolder=2；用於 GetSpecialFolder 模式。",
+    "字符串常數": "常數：字符串常數\n解釋：vbCr（回車）、vbLf（換行）、vbCrLf（回車換行）、vbNewLine（平台換行）、vbTab（定位）、vbBack（退格）、vbFormFeed（換頁）、vbVerticalTab（垂直定位）、vbNullChar（空字元）、vbNullString（空字串指標）。",
+    "Tristate": "常數：Tristate 常數\n解釋：vbTristateTrue=-1、vbTristateFalse=0、vbTristateUseDefault=-2（亦可寫 TristateTrue/TristateFalse/TristateUseDefault）；用於 FormatNumber 等格式函數的開關參數。",
+    "VarType": "常數：VarType 常數\n解釋：vbEmpty=0、vbNull=1、vbInteger=2、vbLong=3、vbSingle=4、vbDouble=5、vbCurrency=6、vbDate=7、vbString=8、vbObject=9、vbError=10、vbBoolean=11、vbVariant=12、vbDataObject=13、vbDecimal=14、vbByte=17、vbArray=8192（與其他值相加表示陣列）；與 VarType 函數返回值對照。",
+}
+
+# 界面事件控件：command.xml 界面事件節點 insertinfo 事件範本；
+# whatsnew.txt 9.50 新增滑塊/進度條/列表框/熱鍵/瀏覽框控件。
+QUI_HELP = {
+    "Form": "控件：Form 窗體\n格式：Event Form1.Load\n解釋：自定義界面窗體；Load 事件於窗體載入時觸發。",
+    "Label": "控件：Label 標籤\n格式：Event Form1.Label1.Click\n解釋：顯示靜態文字；Click 事件於標籤被點擊時觸發。",
+    "InputBox": "控件：InputBox 輸入框\n格式：Event Form1.InputBox1.Change\n解釋：文字輸入框；Change 事件於文本內容被修改時觸發，Text 屬性讀寫內容。",
+    "Button": "控件：Button 按鈕\n格式：Event Form1.Button1.Click\n解釋：命令按鈕；Click 事件於按鈕被點擊時觸發。",
+    "OptionBox": "控件：OptionBox 單選框\n格式：Event Form1.OptionBox1.Click\n解釋：同組互斥的單選項；Click 事件於被點擊時觸發，Value 表示選中狀態。",
+    "CheckBox": "控件：CheckBox 多選框\n格式：Event Form1.CheckBox1.Click\n解釋：可獨立勾選的核取方塊；Click 事件於被點擊時觸發，Value 表示勾選狀態。",
+    "GroupBox": "控件：GroupBox 組合框\n解釋：分組框線容器，包住相關控件；command.xml 此節點無事件範本（insertinfo 為空）。",
+    "PictureBox": "控件：PictureBox 圖像\n格式：Event Form1.PictureBox1.Click\n解釋：顯示圖片；Click 事件於圖像被點擊時觸發。",
+    "ComboBox": "控件：ComboBox 下拉框\n格式：Event Form1.ComboBox1.SelectChange\n解釋：下拉選單；SelectChange 事件於下拉內容被選擇時觸發，ListIndex 為選中索引。",
+    "TabControl": "控件：TabControl 選項卡\n格式：Event Form1.TabControl1.SelectChange\n解釋：分頁選項卡容器；SelectChange 事件於選項被選擇時觸發。",
+    "Container": "控件：Container 容器\n解釋：容器控件，包住其他控件整體移動/顯示；command.xml 此節點無事件範本（insertinfo 為空）。",
+    "Timer": "控件：Timer 定時器\n格式：Event Form1.Timer1.Timer\n解釋：依定時週期（Interval 毫秒）觸發 Timer 事件。",
+    "Slider": "控件：Slider 滑塊\n格式：Event Form1.Slider1.Slide\n解釋：滑動調整數值（9.50 新增）；Slide 事件於滑塊位置被鼠標拖動時觸發，Value 為目前值。",
+    "ProgressBar": "控件：ProgressBar 進度條\n解釋：顯示進度（9.50 新增），Value 設定目前進度；command.xml 此節點無事件範本（insertinfo 為空）。",
+    "ListBox": "控件：ListBox 列表框\n格式：Event Form1.ListBox1.DblClick\n解釋：列表選項（9.50 新增）；DblClick 事件於內容被鼠標雙擊時觸發，ListIndex 為選中索引。",
+    "Hotkey": "控件：Hotkey 熱鍵\n格式：Event Form1.Hotkey1.Hotkey\n解釋：熱鍵擷取框（9.50 新增）；Hotkey 事件於熱鍵註冊成功並被按下時觸發。",
+    "BrowseBox": "控件：BrowseBox 瀏覽框\n解釋：檔案/資料夾路徑瀏覽選擇框（9.50 新增）；command.xml 此節點無事件範本（insertinfo 為空）。",
+}
+
 _LOOKUP = {}
 for _name, _text in (list(HELP.items()) + list(PLUGIN_HELP.items())
                      + list(VBS_HELP.items())):
@@ -566,6 +729,24 @@ for _method, _owners in _METHOD_OWNERS.items():
     if len(_owners) == 1 and _method not in _LOOKUP:
         _LOOKUP[_method] = PLUGIN_HELP[_owners[0]]
 del _METHOD_OWNERS
+# 清單12：方法/屬性/運算符/常數/界面控件裸名接線。與既有
+# 說明同名者（CopyFile 等插件方法、Drive 對像、Size 插件、
+# MsgBox/VarType 函數、InputBox 函數、DriveType 屬性與常數）
+# 不覆蓋原說明，附加於其後，命令樹點選兩種語境都看得到；
+# 原說明在前，確保既有查詢結果前段不變；合併須在清單7
+# 裸插件方法對映之後，否則插件裸名說明被擋下不出現。
+for _name, _text in (list(VBS_METHOD_HELP.items())
+                     + list(VBS_PROPERTY_HELP.items())
+                     + list(VBS_OPERATOR_HELP.items())
+                     + list(VBS_CONSTANT_HELP.items())
+                     + list(QUI_HELP.items())):
+    _key = _name.lower()
+    if _key in _LOOKUP:
+        if _text not in _LOOKUP[_key]:
+            _LOOKUP[_key] = _LOOKUP[_key] + "\n" + _text
+    else:
+        _LOOKUP[_key] = _text
+del _name, _text, _key
 
 
 def get_help(name):
@@ -591,8 +772,15 @@ def get_help(name):
 
 
 def all_commands():
-    """回傳所有有說明的命令名清單（排序後）。"""
-    return sorted(list(HELP) + list(PLUGIN_HELP) + list(VBS_HELP))
+    """回傳所有有說明的命令名清單（排序後，去重）。
+
+    清單12：含 VBS 方法/屬性/運算符/常數與界面控件名；
+    同名者（MsgBox/VarType/InputBox/DriveType 等）只列一次。
+    """
+    return sorted(set(HELP) | set(PLUGIN_HELP) | set(VBS_HELP)
+                  | set(VBS_METHOD_HELP) | set(VBS_PROPERTY_HELP)
+                  | set(VBS_OPERATOR_HELP) | set(VBS_CONSTANT_HELP)
+                  | set(QUI_HELP))
 
 
 # ---------------------------------------------------------------- 關於/升級說明

@@ -6287,3 +6287,168 @@ HELP，不重複計）。格式照各節點 insertinfo 參數名（如 Abs
   qm_tools.py、README.md；新增測試 evidence/test_list11.py。
   未改 qm_editor.py/qm_translate.py，版號不動，未打包、
   未動 GitHub。
+
+## 反編譯修正清單12（Step16，共139項）
+
+證據：`evidence/original/QuickMacroPortable/doc/command.xml`
+（標準VBS命令方法/屬性/運算符/常數節點 desc/helpfile、
+界面事件節點 insertinfo）、`doc/whatsnew.txt`（9.50 控件
+新增）、`evidence/decompile/main_dialogs.txt`（核對無新增
+對話框文字缺口）。不重複清單1–11（已 grep 核對：清單11
+明列「command.xml 方法/屬性/運算符/常數分類節點說明待逐
+節點核對」為本輪主攻；README 無既有方法/屬性幫助項）；
+每項皆實際改程式碼，推定明標。本清單未改 qm_editor.py/
+qm_translate.py（編輯器行號對齊另見下），版號
+不動，未打包、未動 GitHub。測試：`evidence/test_list12.py`
+PASS 415 / FAIL 0；迴歸 test_list7 PASS 160、test_list8
+PASS 55、test_list9 PASS 88、test_list10 PASS 160、
+test_list11 PASS 219（其中 InputBox/VarType/Drive 三項
+斷言因本輪說明附加更新為「原說明在前+附加」，原說明完整
+保留）。Windows 真機未驗證（Linux 邏輯驗證）。
+
+### A 標準 VBS 方法說明 qm_help.py（47項）
+
+原 `get_help()` 對 command.xml「方法」47 節點（helpfile
+vbs.vsmth*，無 insertinfo）一律回空字串，編輯器命令樹點選
+只剩分類名；其中 CopyFile/CreateFolder/DeleteFile/
+DeleteFolder/Move/MoveFile 六名更誤回同名插件方法說明
+（語境錯誤）。新增 `VBS_METHOD_HELP` 47 項並接線
+`get_help`/`all_commands`：撞名六項不覆蓋插件說明，附加
+於其後雙語境並列；Close/ReadLine/WriteLine 原因多插件
+同名無裸名說明，現回 TextStream 說明。格式含所屬物件與
+參數；中文說明依 VBScript 標準語意，原版 VBS 幫助為外部
+HTML、證據包內無全文，屬【推定】用語，不改執行行為
+（F 類引擎修正除外）。
+
+1. Dictionary 6：Add/Exists/Items/Keys/Remove/RemoveAll。
+2. FileSystemObject 24：BuildPath/CopyFile/CopyFolder/
+   CreateFolder/CreateTextFile/DeleteFile/DeleteFolder/
+   DriveExists/FileExists/FolderExists/GetAbsolutePathName/
+   GetBaseName/GetDrive/GetDriveName/GetExtensionName/
+   GetFile/GetFileName/GetFolder/GetParentFolderName/
+   GetSpecialFolder/GetTempName/MoveFile/MoveFolder/
+   OpenTextFile。
+3. TextStream 9：Close/Read/ReadAll/ReadLine/Skip/
+   SkipLine/Write/WriteBlankLines/WriteLine。
+4. File/Folder 4：Copy/Delete/Move/OpenAsTextStream。
+5. Err 2：Clear/Raise。
+6. Folders 集合 1：AddFolders（引擎行為見 F1）。
+7. RegExp 1：Execute。
+
+### B 標準 VBS 屬性說明 qm_help.py（39項）
+
+原同 A：command.xml「屬性」39 節點（helpfile vbs.vspro*）
+回空字串；Size 誤回 Window.Size 插件說明、Drive 只回
+Drive 對像說明。新增 `VBS_PROPERTY_HELP` 39 項接線，
+撞名附加不覆蓋。說明【推定】用語同 A；ShortName/
+ShortPath 明標非 Windows 降級（與引擎既有降級一致）。
+
+1. Drive 11：AvailableSpace/DriveLetter/DriveType/
+   FileSystem/FreeSpace/IsReady/RootFolder/SerialNumber/
+   ShareName/TotalSize/VolumeName。
+2. File/Folder 12：Attributes/DateCreated/
+   DateLastAccessed/DateLastModified/Drive/Name/
+   ParentFolder/Path/ShortName/ShortPath/Size/Type。
+3. TextStream 4：AtEndOfLine/AtEndOfStream/Column/Line。
+4. Dictionary 3：CompareMode/Count/Item。
+5. Err 5：Description/HelpContext/HelpFile/Number/Source。
+6. FileSystemObject 1：Drives。
+7. Folder 3：Files/IsRootFolder/SubFolders。
+
+### C 標準 VBS 運算符說明 qm_help.py（17項）
+
+原 command.xml「運算符」17 節點（helpfile vbs.vsopr*）回
+空字串。新增 `VBS_OPERATOR_HELP` 17 項（鍵照樹節點首詞：
+加法運算符/連接運算符/除法運算符/求冪運算符/整數除法
+運算符/乘法運算符/求負運算符/減法運算符/運算符優先級
++ And/Eqv/Imp/Is/Mod/Not/Or/Xor），含格式、邏輯/位元
+雙語意、And/Or 不短路、優先級全序。說明【推定】用語
+同 A；引擎運算行為探測（Eqv/Imp/Xor/Is/Mod/\\/優先級）
+與說明一致，無需改引擎。
+
+### D 標準 VBS 常數說明 qm_help.py（13項）
+
+原 command.xml「常數」13 分類節點（helpfile vbs.vscon*；
+True/False 原已有 HELP 不重複計）回空字串，MsgBox/
+VarType/DriveType 誤回函數/屬性說明。新增
+`VBS_CONSTANT_HELP` 13 項：顏色/比較/日期和時間/日期
+格式/DriveType/FileAttributes/文件輸入/輸出/其他/
+MsgBox/SpecialFolder/字符串/Tristate/VarType，逐項列
+常數名=值；數值與 qm_engine.CONSTANTS 逐項核對一致
+（測試以正則抽查各分類代表值），非【推定】數值。
+撞名附加不覆蓋同 A。
+
+### E 界面事件控件說明 qm_help.py（17項）
+
+原 command.xml「界面事件」Form+基本控件16 節點回空
+字串（InputBox 誤回 VBS 函數說明）。新增 `QUI_HELP`
+17 項：Form/Label/InputBox/Button/OptionBox/CheckBox/
+GroupBox/PictureBox/ComboBox/TabControl/Container/
+Timer/Slider/ProgressBar/ListBox/Hotkey/BrowseBox。
+事件格式照各節點 insertinfo 首行（測試逐項核對）；
+GroupBox/Container/ProgressBar/BrowseBox 原 insertinfo
+為空，明標無事件範本不編造；Slider/ProgressBar/ListBox/
+Hotkey/BrowseBox 標 9.50 新增（whatsnew.txt 證據）。
+控件用途說明【推定】用語。
+
+### F 引擎 FSO 集合/Drive 行為 qm_engine.py（6項）
+
+探測 A/B 方法屬性實際執行發現（證據：command.xml 方法/
+屬性節點 + VBScript FSO 標準語意）：
+
+1. SubFolders.AddFolders：原報「物件沒有方法：AddFolders」
+   （command.xml 明列此方法）；現建立子資料夾並返回
+   Folder，已存在 Err 58（與 CreateFolder 一致）。
+2. SubFolders.Add：原同上報錯；FSO Folders 集合標準
+   方法名【推定別名】，同 AddFolders 行為。
+3. Drive.TotalSize/FreeSpace/AvailableSpace：映射磁碟
+   目錄未建時原洩漏 Python Errno 2（非 QMError、
+   Err.Number 無法對映）；改以最近存在上層目錄查容量
+   （映射磁碟本落在該檔案系統，降級明標）。
+4. FSO.Drives（非 Windows）：原回 _DriveObj("/")，
+   For Each 的 DriveLetter 為空、Path 為 "/"，與
+   GetDrive("C:")/DriveExists 映射不一致；改回映射
+   C 磁碟（Count 仍 1，降級明標）。
+5. Drive.IsReady（非 Windows 映射磁碟）：原目錄未建回
+   False，與 DriveExists 對任何代號回 True 矛盾、腳本
+   先查 IsReady 永遠跳過；映射磁碟視為就緒（降級，
+   與 DriveExists 既定作法一致）。
+6. Drives.Item(代號)：原以 Name 比對、Drive 無 Name
+   屬性直接報錯；現以 DriveLetter 比對（"C"/"c:" 皆可，
+   集合 Item 名稱比對一併改不分大小寫【推定】）。
+
+### 未驗證/推定彙總
+
+- Windows 真機未驗證：編輯器幫助窗格實際顯示、FSO
+  Drive/集合行為皆 Linux 邏輯驗證；Windows 上 Drives/
+  IsReady/容量走真實磁碟路徑未實機確認。
+- 推定項：A/B/C/E 全部中文說明用語（command.xml 僅
+  節點/helpfile/insertinfo，VBS 幫助全文為外部 HTML
+  不在證據包內，說明依 VBScript 標準語意撰寫）；F2
+  Add 別名、F6 Item 不分大小寫；F3/F4/F5 非 Windows
+  映射磁碟降級（明標於程式註解與本清單）。
+- 無證據未改：command.xml「我的命令庫」Lib 53 葉節點
+  說明（lib/*.qml 註解待逐檔核對，留待後續清單）；
+  File.Type 回副檔名（原版回註冊類型說明、證據包無
+  對映表，不編造）；DriveExists 非 Windows 對任何代號
+  回 True（既定降級）；WHATSNEW 只顯示 9.51 段（既定
+  決策，whatsnew.txt 全文 442 行未全載）。
+- 本清單改動檔案：qm_help.py、qm_engine.py；新增測試
+  evidence/test_list12.py；evidence/test_list11.py 三項
+  斷言更新（說明附加）。未改 qm_editor.py/
+  qm_translate.py/README.md，版號不動，未打包、
+  未動 GitHub，專案未加無關檔案。
+
+### 編輯器行號/對齊/字級/焦點（同輪，證據截圖量測）
+
+證據：evidence/ui_ref/editor_lineno14_chang.png 等原版截圖
+逐像素量測。普通檢視行號 1-7,9-14：中間空行8計入編號
+但不佔顯示列，檔尾空行14佔列灰底、黑線在其上方；原始
+檔案逐物理行1..14空行佔列。普通行號左緣對齊、原始行號
+右緣對齊。像素字級普通-20/行號-15/原始粗體-18/行號-17，
+gutter pitch 實測補齊，點行=灰底+黑線在該行上方+左三角+
+插入該行之前，Up/Down逐列移動（邊界夾住為推定）。
+相似度35項量測34/35=97.1%（Linux Xvfb，容差約±10%，
+非像素相似度）；唯一未過普通pitch原版23.7 vs Linux 28
+（無正黑體字體限制，Windows預期約24推定未驗證）。
+改檔 qm_editor.py；測試 evidence/test_lineno_align.py 全PASS。
