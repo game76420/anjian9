@@ -1042,11 +1042,14 @@ class PickerWindow(tk.Toplevel):
     頁籤與欄位證據：picker DIALOG 285 放大鏡、293 顏色、376 找圖找色
     測試、289 圖像、292 句柄、290 滑鼠形狀、377 設置、296 置頂/偏移抓點；
     MENU 378 設置/幫助/關於。
-    建構：PickerWindow(parent, backend, on_insert=None)
+    建構：PickerWindow(parent, backend, on_insert=None, on_point=None)
     on_insert(code) 有給時「插入」按鈕把程式碼送回編輯器，否則複製到剪貼簿。
+    on_point(index, x, y, bgr, points) 抓點熱鍵存點後即時回呼，
+    編輯器據此回填座標/顏色欄位（原版流程：抓點存 qmacro.ini
+    [Position]，編輯器基本命令下拉選 P1..P10 再按插入→）。
     """
 
-    def __init__(self, parent, backend, on_insert=None):
+    def __init__(self, parent, backend, on_insert=None, on_point=None):
         super().__init__(parent)
         self.title("按鍵抓抓輔助工具2.41.11036")
         # 原版截圖：藍色外框、左淺藍欄、右白色內容
@@ -1054,6 +1057,7 @@ class PickerWindow(tk.Toplevel):
         _set_win_icon(self, "picker_app")
         self.backend = backend
         self.on_insert = on_insert
+        self.on_point = on_point
         self.following = True
         self._x = self._y = 0
         self._bgr = "000000"
@@ -1929,6 +1933,20 @@ class PickerWindow(tk.Toplevel):
                  text="把滑鼠移到目標點上，按下抓點熱鍵，"
                       "可以獲得這一點的坐標或者顏色").pack(
                           side="left", padx=12)
+        # 抓到座標直接插入（網友反應：抓到不能直接插入）：
+        # 選取的儲存點優先，無選取用目前滑鼠點；有編輯器回呼
+        # 直接插入 MoveTo，否則複製到剪貼簿。抓點熱鍵存點時
+        # 另經 on_point 即時回填編輯器欄位（見 _save_point）。
+        row = tk.Frame(tab, bg="white")
+        row.pack(fill="x", padx=8, pady=(0, 4))
+        self.insert_moveto_btn = tk.Button(
+            row, text="插入MoveTo到編輯器" if self.on_insert is not None
+            else "複製MoveTo座標", font=FONT,
+            command=self._insert_moveto_point)
+        self.insert_moveto_btn.pack(side="left")
+        tk.Label(row, font=FONT_SMALL, bg="white", fg="#555555",
+                 text="抓點自動回填欄位").pack(
+                     side="left", padx=8)
         # 原版放大鏡底部只有「清空」＋綠字說明（DIALOG 285）；保留功能
         # （加入/刪除/複製）改放儲存點清單右鍵選單，不佔版面高度。
         def points_menu(event):
@@ -1941,6 +1959,10 @@ class PickerWindow(tk.Toplevel):
                                ("複製 FindColor", self._copy_findcolor)):
                 menu.add_command(label=text, command=func)
             if self.on_insert is not None:
+                menu.add_command(label="插入 MoveTo 到編輯器",
+                                 command=self._insert_moveto_point)
+                menu.add_command(label="回填編輯器座標欄位",
+                                 command=self._refill_selected_point)
                 menu.add_command(label="插入 FindColor 到編輯器",
                                  command=self._insert_findcolor)
             menu.add_separator()
@@ -2120,6 +2142,57 @@ class PickerWindow(tk.Toplevel):
                      % (index, point["x"], point["y"]))
         else:
             self.status.configure(text="加入到“點%d”" % index)
+        # 即時回填編輯器欄位（滑鼠移到/如果點/顏色），插入→
+        # 按鈕隨即可用，不必手抄座標（原版靠 [Position] 共用，
+        # 本復刻版編輯器欄位原先從未讀取抓點，插入被預設值封鎖）
+        if self.on_point is not None:
+            try:
+                self.on_point(index, point["x"], point["y"],
+                              point["bgr"], self.saved_points_list())
+                self.status.configure(
+                    text="加入到“點%d”，已回填編輯器欄位，可按插入→"
+                         % index)
+            except Exception:
+                pass   # 編輯器已關閉等：點已存 ini，不擋抓點
+
+    def saved_points_list(self):
+        """已抓儲存點 [(序號1起, x, y, bgr), ...]（供編輯器下拉）。"""
+        return [(i + 1, int(p["x"]), int(p["y"]),
+                 str(p["bgr"]).zfill(6)[-6:])
+                for i, p in enumerate(self._saved_points) if p]
+
+    def _refill_selected_point(self):
+        """把選取的儲存點（無選取用目前點）回填編輯器欄位。"""
+        point = self._selected_point()
+        if point is None:
+            point = {"x": int(self._x), "y": int(self._y),
+                     "bgr": self._bgr.zfill(6)[-6:]}
+            index = 1
+        else:
+            sel = self.points_list.selection()
+            index = int(sel[0]) + 1 if sel else 1
+        if self.on_point is not None:
+            self.on_point(index, int(point["x"]), int(point["y"]),
+                          str(point["bgr"]).zfill(6)[-6:],
+                          self.saved_points_list())
+            self.status.configure(
+                text="已回填編輯器欄位：P%d X=%d Y=%d，可按插入→"
+                     % (index, point["x"], point["y"]))
+
+    def _insert_moveto_point(self):
+        """插入 MoveTo：選取的儲存點優先，無選取用目前滑鼠點。"""
+        point = self._selected_point()
+        if point is None:
+            x, y = int(self._x), int(self._y)
+        else:
+            x, y = int(point["x"]), int(point["y"])
+        code = "MoveTo %d,%d\n" % (x, y)
+        if self.on_insert is not None:
+            self.on_insert(code)
+            self.status.configure(
+                text="已插入 MoveTo %d,%d 到編輯器。" % (x, y))
+        else:
+            self._copy(code.strip(), "坐標")
 
     def _fill_points(self):
         # 原版固定10列：未抓點顯示 0,0 FFFFFF，熱鍵 CTRL+ALT+1..0

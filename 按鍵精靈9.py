@@ -12,6 +12,7 @@ import configparser
 import difflib
 import zipfile
 import os
+import queue
 import re  # Step16B 登錄帳號驗證（STRING 62303）
 import shutil
 import subprocess
@@ -357,6 +358,13 @@ class MainWindow:
         self.bridge = UiBridge(root, trace_cb=self._trace)
         self.hotkeys = None
         self._hotkey_actions = {}  # id -> (action, path)
+        # 熱鍵監聽執行緒 -> 主執行緒（tk 非執行緒安全，同 qm_runner 作法；
+        # 原直接在監聽執行緒呼叫 root.after，Windows 上可能靜默不觸發）
+        self._hotkey_queue = queue.Queue()
+        self._hotkey_poll_id = self.root.after(50, self._poll_hotkeys)
+        # F10 是 Windows 選單啟動鍵：主視窗聚焦時攔截，避免只啟動選單
+        # 卻無任何回饋（見 _on_f10_key）
+        self.root.bind("<F10>", self._on_f10_key)
         self._rail_items = {}      # key -> (frame, canvas, label)
         self._task_win = None
         self._recent_paths = []
@@ -4244,7 +4252,91 @@ class MainWindow:
             self.hotkeys = None
 
     def _on_hotkey(self, hotkey_id):
-        self.root.after(0, lambda: self._handle_hotkey(hotkey_id))
+        # 在監聽執行緒被呼叫，只入列；實際處理在主執行緒 _poll_hotkeys
+        self._hotkey_queue.put(hotkey_id)
+
+    def _poll_hotkeys(self):
+        try:
+            while True:
+                self._handle_hotkey(self._hotkey_queue.get_nowait())
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        if not getattr(self, "_closing", False):
+            try:
+                self._hotkey_poll_id = self.root.after(
+                    50, self._poll_hotkeys)
+            except tk.TclError:
+                pass
+
+    def _on_f10_key(self, event=None):
+        """主視窗聚焦時按 F10（原版預設啟動熱鍵 BeginHotkey=121）。
+
+        證據：範例 .Q BeginHotkey=121、DIALOG 182「啟動[F10]」；
+        Enable=0（未勾選「有效」）者 _register_hotkeys 不註冊、熱鍵
+        失效。出廠範例全 Enable=0（chang 要求防誤啟動），故無有效
+        腳本時 F10 原本完全沒反應、使用者無從得知原因。此處攔截
+        Windows 選單鍵並給狀態提示（不擅自啟動未勾選腳本）；
+        有有效 F10 腳本時由全域監聽啟動，非 Windows/監聽不可用時
+        改由本處理直接啟動，避免聚焦時仍沒反應。
+        """
+        state = getattr(event, "state", 0) or 0
+        if state & 0x0001 or state & 0x0004 or state & 0x0008 \
+                or state & 0x20000:      # Shift/Ctrl/Alt 組合不處理
+            return None
+        try:
+            if self.root.grab_current() is not None:
+                return None              # 模態對話框/熱鍵擷取中
+        except tk.TclError:
+            pass
+        enabled, disabled = [], []
+        for path, qs in self.scripts.items():
+            if qs is None:
+                continue
+            general = getattr(qs, "general", {}) or {}
+            try:
+                vk = int(general.get("BeginHotkey", 121) or 0)
+                mod = int(general.get("BeginHotkeyMod", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if vk != 121 or mod != 0:
+                continue
+            if str(general.get("Enable", 1)) in ("0", "False"):
+                disabled.append(path)
+            else:
+                enabled.append(path)
+        if enabled:
+            listener = self.hotkeys
+            if listener is None or not getattr(listener, "is_windows",
+                                               False):
+                for path in enabled:
+                    if path in self.running:
+                        qs = self.scripts.get(path)
+                        if qs is not None and self._run_once(qs):
+                            self._set_status(
+                                "禁止重複運行：%s 已在運行中，不重複啟動。"
+                                % os.path.basename(path))
+                        else:
+                            self.stop_script(path)
+                    else:
+                        self.run_script(path)
+            return "break"
+        selected = self.selected_path()
+        if selected in disabled:
+            self._set_status(
+                "「%s」尚未勾選「有效」，按 F10 不會啟動；"
+                "請先勾選有效欄再按 F10。"
+                % os.path.splitext(os.path.basename(selected))[0])
+        elif disabled:
+            self._set_status(
+                "目前沒有勾選「有效」的腳本，按 F10 不會啟動；"
+                "請先勾選要啟動腳本的有效欄再按 F10。")
+        else:
+            self._set_status(
+                "目前沒有啟動熱鍵為 F10 的有效腳本；"
+                "可在腳本屬性設定啟動熱鍵並勾選「有效」。")
+        return "break"
 
     def _handle_hotkey(self, hotkey_id):
         action, path = self._hotkey_actions.get(hotkey_id, (None, None))
@@ -5570,6 +5662,12 @@ class MainWindow:
                 pass
             self._autosave_after_id = None
         # 熱鍵先停，避免關閉過程中又被熱鍵啟動腳本
+        if getattr(self, "_hotkey_poll_id", None):
+            try:
+                self.root.after_cancel(self._hotkey_poll_id)
+            except tk.TclError:
+                pass
+            self._hotkey_poll_id = None
         extra_threads = []
         if self.hotkeys is not None:
             if listener_threads is not None:

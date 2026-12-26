@@ -202,6 +202,12 @@ def decode_text(data):
         return data
     if data.startswith(b"\xef\xbb\xbf"):
         return data.decode("utf-8-sig", errors="replace")
+    # 清單8：UTF-16 BOM（記事本另存 Unicode 的 .Q/.qml）原未處理，
+    # 整檔變 NUL 夾雜亂碼；LE/BE 皆認。
+    if data.startswith(b"\xff\xfe"):
+        return data.decode("utf-16-le", errors="replace").lstrip("\ufeff")
+    if data.startswith(b"\xfe\xff"):
+        return data.decode("utf-16-be", errors="replace").lstrip("\ufeff")
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -732,6 +738,20 @@ def parse_uservars(code):
         if not m:
             continue
         name, rest = m.group(1), m.group(2).strip()
+        # 清單8：尾端 ' 註釋（VBS 註釋寫法）原被吞進預設值/說明，
+        # 如 UserVar x=5 "說明" ' 註釋 預設變字串；引號外 ' 起切除。
+        _in_q, _cut = False, -1
+        for _i, _ch in enumerate(rest):
+            if _in_q:
+                if _ch == '"':
+                    _in_q = False
+            elif _ch == '"':
+                _in_q = True
+            elif _ch == "'":
+                _cut = _i
+                break
+        if _cut >= 0:
+            rest = rest[:_cut].strip()
         desc = ""
         kind = "value"
         options = []

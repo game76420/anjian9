@@ -820,6 +820,11 @@ class EditorWindow(tk.Toplevel):
         self.bind("<Destroy>", self._on_destroy)
         # 調試熱鍵 F5（STRING 32997「調試當前腳本（熱鍵：F5）」）
         self.bind("<F5>", lambda _e: self.debug_run())
+        # DIALOG 182 調試列「啟動[F10]」「中止[F12]」：原未綁定，
+        # 編輯器聚焦按 F10 只觸發 Windows 選單鍵、沒反應；return
+        # "break" 攔截選單啟動。F12 同列標籤一併綁定。
+        self.bind("<F10>", lambda _e: (self.debug_run(), "break")[1])
+        self.bind("<F12>", lambda _e: (self.stop_run(), "break")[1])
         # Step14K D26：單步/步過熱鍵讀 qmacro.ini [SysHokey]
         # （StepIn=ScrollLock、StepOver=Shift+ScrollLock 預設）；
         # 非 ScrollLock 的自訂 vk 本版視窗內綁定不支援，鈕標籤照顯示。
@@ -2000,6 +2005,24 @@ class EditorWindow(tk.Toplevel):
         basic = ttk.Frame(notebook)
         notebook.add(basic, text="基本命令")
         self._build_basic_commands(basic)
+        # 原版流程：抓抓存點在 qmacro.ini [Position]，編輯器
+        # 「滑鼠移到/如果點」下拉即 P1..P10 儲存點，選了按插入→。
+        # 先前欄位寫死預設 P1 且封鎖插入、從未讀取抓點，抓到
+        # 座標也插不進去；開啟編輯器先載入既有儲存點回填。
+        self._picker_points = []
+        try:
+            _ini = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "qmacro.ini")
+            _saved = PickerWindow._read_saved_points(_ini)
+            self._apply_picker_points(
+                [(i + 1, int(p["x"]), int(p["y"]),
+                  str(p["bgr"]).zfill(6)[-6:])
+                 for i, p in enumerate(_saved) if p])
+        except Exception:
+            pass
+        for _combo in (self._ms_point, self._ctl_point):
+            _combo.bind("<<ComboboxSelected>>",
+                        self._point_combo_selected, add="+")
         all_tab = ttk.Frame(notebook)
         notebook.add(all_tab, text="全部命令")
         notebook.bind("<<NotebookTabChanged>>", lambda _e:
@@ -7639,8 +7662,72 @@ class EditorWindow(tk.Toplevel):
         menu.tk_popup(event.x_root, event.y_root)
         return "break"
 
+    def _apply_picker_points(self, points, current=None):
+        """抓抓儲存點回填基本命令欄位，解除預設值插入封鎖。
+
+        points=[(序號,x,y,bgr)] 填入滑鼠移到/如果點/顏色下拉；
+        current=(序號,x,y,bgr) 為剛抓到的點，直接設為欄位值，
+        「插入→」隨即可插入 MoveTo / IfColor。
+        """
+        points = list(points or [])
+        if current is not None and all(
+                p[0] != current[0] for p in points):
+            points.append(current)
+            points.sort(key=lambda p: p[0])
+        self._picker_points = points
+        if not points:
+            return
+        self._ms_point.configure(values=[
+            "P%d：X=%d Y=%d" % (i, x, y) for i, x, y, _b in points])
+        self._ctl_point.configure(values=[
+            "P%d：X=%d Y=%d" % (i, x, y) for i, x, y, _b in points])
+        self._ctl_color.configure(values=[
+            "P%d：%s" % (i, b) for i, _x, _y, b in points])
+        chosen = current
+        if chosen is None and getattr(self, "_ms_point_preset", False):
+            chosen = points[0]   # ini 既有儲存點：選 P1 並解除封鎖
+        if chosen is None:
+            return
+        index, x, y, bgr = chosen
+        self._ms_point.set("P%d：X=%d Y=%d" % (index, x, y))
+        self._ms_point_preset = False
+        self._ctl_point.set("P%d：X=%d Y=%d" % (index, x, y))
+        self._ctl_preset = False
+        self._ctl_color_var.set("P%d：%s" % (index, bgr))
+        if hasattr(self, "_gp_x"):
+            self._gp_x.set(str(x))
+            self._gp_y.set(str(y))
+        if hasattr(self, "_fc_color"):
+            self._fc_color.set(bgr)   # _left_entry 回傳 StringVar
+
+    def _picker_point_captured(self, index, x, y, bgr, points=None):
+        """抓抓抓點熱鍵存點後即時回呼：回填欄位並提示可插入。"""
+        self._apply_picker_points(
+            points, current=(int(index), int(x), int(y),
+                             str(bgr).zfill(6)[-6:]))
+        self.status.configure(
+            text="抓抓已回填 P%d：X=%d Y=%d，滑鼠命令按「插入→」"
+                 "即可插入 MoveTo %d,%d" % (index, x, y, x, y))
+
+    def _point_combo_selected(self, event=None):
+        """下拉選 P_n 時同步滑鼠/控制/顏色欄位到同一儲存點。"""
+        widget = getattr(event, "widget", None)
+        match = re.match(r"P(\d+)：", widget.get() if widget else "")
+        if not match:
+            return
+        for point in getattr(self, "_picker_points", []):
+            if point[0] == int(match.group(1)):
+                self._apply_picker_points(self._picker_points,
+                                          current=point)
+                return
+
     def open_picker(self):
-        PickerWindow(self, self.backend, on_insert=self.insert_code)
+        win = PickerWindow(self, self.backend,
+                           on_insert=self.insert_code,
+                           on_point=self._picker_point_captured)
+        # 開啟即把既有儲存點填入下拉（抓新點再即時回填）
+        self._apply_picker_points(win.saved_points_list())
+        return win
 
     def open_recorder(self):
         win = RecorderWindow(self, self.backend, on_done=self.insert_code)

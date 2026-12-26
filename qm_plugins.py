@@ -954,10 +954,13 @@ def _file_plugin(engine, method, refs):
         shutil.move(src, dst)
         return 1
     if m == "deletefile":
+        # 清單8：檔案不存在回 0（推定，比照 IsFileExit 0/1 慣例），
+        # 原無條件回 1，腳本無法分辨刪到沒有。
         path = _resolve(engine, v[0])
         if os.path.isfile(path):
             os.remove(path)
-        return 1
+            return 1
+        return 0
     if m == "createfolder":
         if not _str(v[0]).strip():
             raise PluginError("File.CreateFolder（建立文件夾）需要創建"
@@ -965,10 +968,12 @@ def _file_plugin(engine, method, refs):
         os.makedirs(_resolve(engine, v[0]), exist_ok=True)
         return 1
     if m == "deletefolder":
+        # 清單8：同 DeleteFile，資料夾不存在回 0（推定）。
         path = _resolve(engine, v[0])
         if os.path.isdir(path):
             shutil.rmtree(path, ignore_errors=True)
-        return 1
+            return 1
+        return 0
     if m == "readini":  # ReadINI(小節, 鍵, 路徑)
         section, key, path = _str(v[0]), _str(v[1]), _resolve(engine, v[2])
         if not os.path.isfile(path):

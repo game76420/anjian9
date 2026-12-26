@@ -305,7 +305,9 @@ class Backend:
             scan = self._user32.MapVirtualKeyW(vk, 0)
             if scan:
                 return int(scan)
-        return _VK_SCAN.get(vk, vk)
+        # 清單8：查無掃描碼回 0（MapVirtualKey 失敗回 0），
+        # 原回傳 vk 本身冒充掃描碼，KeyDown 會送錯碼。
+        return _VK_SCAN.get(vk, 0)
 
     # ---------- 滑鼠 ----------
     def mouse_move(self, x, y, sim=0):
@@ -988,8 +990,9 @@ class Backend:
         self._record("window_close", int(hwnd or 0))
         if self.is_windows:
             return 1 if self._user32.PostMessageW(int(hwnd), 0x0010, 0, 0) else 0
-        self.fake_windows.pop(int(hwnd or 0), None)
-        return 1
+        # 清單8：句柄 0/不存在回 0（比照 Active/Max/Min 等），
+        # 原無條件回 1 假裝關閉成功。
+        return 1 if self.fake_windows.pop(int(hwnd or 0), None) else 0
 
     def window_close_ex(self, hwnd):
         """完全關閉窗口（證據：Window.ini「完全關閉窗口(窗口句柄)」、
@@ -1006,8 +1009,7 @@ class Backend:
                 if pid.value:
                     return self.process_terminate(pid.value)
             return 1
-        self.fake_windows.pop(int(hwnd or 0), None)
-        return 1
+        return 1 if self.fake_windows.pop(int(hwnd or 0), None) else 0
 
     def window_max(self, hwnd):
         return self._show_window(hwnd, 3, "window_max")      # SW_MAXIMIZE
@@ -1174,24 +1176,38 @@ class Backend:
         """後台發送文字到窗口（WM_CHAR 逐字）。"""
         text = str(text)
         self._record("window_send_string", int(hwnd or 0), text)
+        if not int(hwnd or 0):
+            return 0  # 清單8：句柄 0 回 0（PostMessage(0) 必失敗）
         if self.is_windows:
+            ok = 1
             for ch in text:
-                self._user32.PostMessageW(int(hwnd), 0x0102, ord(ch), 0)  # WM_CHAR
-        return 1
+                if not self._user32.PostMessageW(int(hwnd), 0x0102,
+                                                 ord(ch), 0):
+                    ok = 0
+            return ok
+        return 1 if self._fake(hwnd) else 0
 
     def window_send_key(self, hwnd, vk, action="press"):
         """後台按鍵：action='down'/'up'/'press'（WM_KEYDOWN/WM_KEYUP）。"""
         vk = int(vk)
         self._record("window_send_key", int(hwnd or 0), vk, action)
+        if not int(hwnd or 0):
+            return 0  # 清單8：句柄 0 回 0（同上）
         if self.is_windows:
             scan = self._user32.MapVirtualKeyW(vk, 0)
+            ok = 1
             if action in ("down", "press"):
                 lparam = 1 | (scan << 16)
-                self._user32.PostMessageW(int(hwnd), 0x0100, vk, lparam)
+                if not self._user32.PostMessageW(int(hwnd), 0x0100,
+                                                 vk, lparam):
+                    ok = 0
             if action in ("up", "press"):
                 lparam = 1 | (scan << 16) | (1 << 30) | (1 << 31)
-                self._user32.PostMessageW(int(hwnd), 0x0101, vk, lparam)
-        return 1
+                if not self._user32.PostMessageW(int(hwnd), 0x0101,
+                                                 vk, lparam):
+                    ok = 0
+            return ok
+        return 1 if self._fake(hwnd) else 0
 
     def bkgnd_click(self, hwnd, x, y, button="left", double=False):
         """後台點擊窗口客戶區座標（x,y)（WM_LBUTTONDOWN/UP 等訊息）。"""
@@ -1336,9 +1352,14 @@ class Backend:
             user32.CloseClipboard()
 
     def beep(self, freq=800, dur=200):
-        self._record("beep", int(freq), int(dur))
+        freq, dur = int(freq), int(dur)
+        self._record("beep", freq, dur)
+        # 清單8：Beep 頻率須 37~32767Hz、時長不可負（Win32 Beep
+        # 規格），原負值/0 也回 1 假裝成功；無效回 0（推定）。
+        if not (37 <= freq <= 32767) or dur < 0:
+            return 0
         if self.is_windows:
-            self._kernel32.Beep(int(freq), int(dur))
+            return 1 if self._kernel32.Beep(freq, dur) else 0
         return 1
 
     def run_app(self, path):

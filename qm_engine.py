@@ -90,7 +90,21 @@ def _err_number_for(exc):
              ("找不到", 53), ("需要物件", 424), ("沒有方法", 438),
              ("沒有屬性", 438), ("型別不符", 13), ("不是數字", 13),
              ("不可轉成", 13), ("無法辨識的日期", 13),
-             ("參數過多", 5), ("缺少參數", 5), ("需要 %d", 5))
+             ("參數過多", 5), ("缺少參數", 5), ("需要 %d", 5),
+             # 清單8：VBScript Err.Number 細分（原一律 1）：
+             # 5 無效程序呼叫（Sqr/Log/字串長度等參數域錯誤）、
+             # 457 Dictionary 重複鍵、32811 Dictionary 無此鍵（推定）、
+             # 5017 RegExp 樣式錯誤（推定）、58 檔案已存在、53 檔案不存在
+             ("不可為負數", 5), ("必須大於 0", 5), ("起始位置須", 5),
+             ("參數須為", 5), ("長度不可", 5), ("格式錯誤", 5),
+             ("已有相同的鍵", 457), ("Dictionary 沒有鍵", 32811),
+             ("RegExp 樣式錯誤", 5017), ("檔案已存在", 58),
+             ("檔案不存在", 53), ("資料夾不存在", 76),
+             ("資料夾已存在", 58), ("陣列維度不存在", 9),
+             ("不可變更", 5), ("模式須為", 5), ("不認識的時間間隔", 5),
+             ("須為 1 或 2", 5), ("需要文字模式", 5),
+             ("需要二進位模式", 5), ("尚未 Open", 5),
+             ("已關閉", 52), ("只能改變最後一維", 5))
     for needle, number in table:
         if needle in msg:
             return number
@@ -117,6 +131,39 @@ class _Null:
 
 EMPTY = _Empty()
 NULL = _Null()
+
+
+class _Missing:
+    """清單8：Optional 參數未傳入標記。IsMissing(明確傳 Empty)=False、
+    IsMissing(未傳)=True；原兩者皆存 EMPTY 無法分辨。其他語境同 Empty。"""
+    def __bool__(self):
+        return False
+
+    def __repr__(self):
+        return "Empty"
+
+
+MISSING = _Missing()
+
+
+class _TypedInt(int):
+    """清單8：CByte/CInt/CLng 回傳值保留 Variant 子型別，
+    VarType/TypeName 依 VBScript 標準（Byte17/Integer2/Long3）；
+    原一律回 Python int，VarType(CByte(1)) 誤回 3、TypeName 誤回 Long。"""
+    def __new__(cls, value, vartype, typename):
+        obj = int.__new__(cls, value)
+        obj.qm_vartype = vartype
+        obj.qm_typename = typename
+        return obj
+
+
+class _TypedFloat(float):
+    """清單8：CSng/CCur/CDbl 子型別（Single4/Currency6/Double5）。"""
+    def __new__(cls, value, vartype, typename):
+        obj = float.__new__(cls, value)
+        obj.qm_vartype = vartype
+        obj.qm_typename = typename
+        return obj
 Empty = EMPTY
 Null = NULL
 
@@ -199,7 +246,7 @@ def to_number(v, line=0):
         return -1 if v else 0
     if isinstance(v, (int, float)):
         return v
-    if v is EMPTY:
+    if v is EMPTY or v is MISSING:
         return 0
     if v is NULL:
         raise QMError("Null 值不可轉成數字", line)
@@ -253,7 +300,11 @@ def to_string(v, line=0):
     """Variant → 字串（VBScript 語意）。"""
     if isinstance(v, str):
         return v
-    if v is EMPTY:
+    if isinstance(v, (bytes, bytearray)):
+        # 清單8：XMLHTTP.responseBody / ADO 二進位讀取的 bytes
+        # 轉字串原報「物件不可轉成字串」；以 decode_text 解碼。
+        return decode_text(bytes(v))
+    if v is EMPTY or v is MISSING:
         return ""
     if v is NULL:
         raise QMError("Null 值不可轉成字串", line)
@@ -278,7 +329,7 @@ def to_string(v, line=0):
 def truthy(v, line=0):
     if isinstance(v, bool):
         return v
-    if v is EMPTY or v is NULL:
+    if v is EMPTY or v is MISSING or v is NULL:
         return False
     if isinstance(v, (int, float)):
         return v != 0
@@ -1497,7 +1548,12 @@ def _parse_date(text, line=0):
         return text
     if isinstance(text, datetime.date):
         return datetime.datetime(text.year, text.month, text.day)
-    if isinstance(text, (int, float)) and not isinstance(text, bool):
+    if isinstance(text, bool):
+        # 清單8：CDate(True/False) 依 Variant 數值 -1/0 轉日期序號
+        # （1899/12/29、1899/12/30）；原 str(True) 報無法辨識。
+        return datetime.datetime(1899, 12, 30) + \
+            datetime.timedelta(days=-1 if text else 0)
+    if isinstance(text, (int, float)):
         return datetime.datetime(1899, 12, 30) + datetime.timedelta(days=text)
     s = str(text).strip()
     for fmt in ("%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d",
@@ -1506,10 +1562,15 @@ def _parse_date(text, line=0):
                 # 清單7：CDate 英文月名格式（VBScript CDate 可辨識
                 # "29-Feb-2020"/"Feb 29, 2020"，原報無法辨識；推定）
                 "%d-%b-%Y", "%d %b %Y", "%b %d, %Y", "%B %d, %Y",
+                # 清單8：AM/PM 12 小時制（VBScript CDate/TimeValue
+                # 可辨識 "1:02 PM"；原報無法辨識，推定）
+                "%Y/%m/%d %I:%M:%S %p", "%Y/%m/%d %I:%M %p",
+                "%Y-%m-%d %I:%M:%S %p", "%Y-%m-%d %I:%M %p",
+                "%I:%M:%S %p", "%I:%M %p",
                 "%Y%m%d"):
         try:
             dt = datetime.datetime.strptime(s, fmt)
-            if fmt.startswith("%H"):
+            if fmt.startswith(("%H", "%I")):
                 today = datetime.date.today()
                 dt = dt.replace(year=today.year, month=today.month, day=today.day)
             return dt
@@ -1594,9 +1655,14 @@ class _Dictionary(QMObject):
         return super().call_member(name, refs, line)
 
     def default_call(self, refs, line=0):
+        # 清單8：d(key) 預設 Item 讀不存在鍵同 Item 會自動新增
+        # （值 Empty、Count+1）；原只回 Empty 不建鍵，與 d.Item(key) 不一致。
         vals = _vals(refs)
         entry = self._data.get(self._key(vals[0]))
-        return entry[1] if entry else EMPTY
+        if entry is None:
+            self._data[self._key(vals[0])] = (vals[0], EMPTY)
+            return EMPTY
+        return entry[1]
 
     def set_item(self, key, value):
         self._data[self._key(key)] = (key, value)
@@ -1716,11 +1782,19 @@ class _TextStream(QMObject):
         n = name.lower()
         vals = _vals(refs)
         if n == "readall":
+            if self._closed or self._text is None:
+                raise QMError("檔案已關閉或非讀取模式，不可讀取", line)
             out = self._text[self._pos:]
             self._pos = len(self._text)
             return out
         if n == "read":
             count = int(to_number(vals[0], line))
+            if count < 0:
+                # 清單8：TextStream.Read/Skip 負數為無效呼叫
+                # （原切片默默回怪結果）。
+                raise QMError("TextStream.Read 長度不可為負數", line)
+            if self._closed or self._text is None:
+                raise QMError("檔案已關閉或非讀取模式，不可讀取", line)
             out = self._text[self._pos:self._pos + count]
             self._pos += len(out)
             self._line += out.count("\n")
@@ -1744,6 +1818,8 @@ class _TextStream(QMObject):
             return out.rstrip("\r")
         if n == "skip":
             count = int(to_number(vals[0], line))
+            if count < 0:
+                raise QMError("TextStream.Skip 長度不可為負數", line)
             self._line += self._text[self._pos:self._pos + count].count("\n")
             self._pos = min(len(self._text), self._pos + count)
             return EMPTY
@@ -1760,7 +1836,11 @@ class _TextStream(QMObject):
             elif n == "writeline":
                 chunk = (to_string(vals[0], line) if vals else "") + "\r\n"
             else:
-                chunk = "\r\n" * _bankers_int(vals[0], line)
+                lines = _bankers_int(vals[0], line)
+                if lines < 0:
+                    raise QMError(
+                        "TextStream.WriteBlankLines 行數不可為負數", line)
+                chunk = "\r\n" * lines
             self._write_chunk(chunk)
             self._line += chunk.count("\n")
             return EMPTY
@@ -1799,13 +1879,42 @@ class _FileObj(QMObject):
         if n == "datelastaccessed":
             return datetime.datetime.fromtimestamp(st.st_atime) if st else EMPTY
         if n == "attributes":
+            # 清單8：File.Attributes 唯讀位元（1=ReadOnly）依實際
+            # 檔案權限；原一律 0。其他位元非 Windows 無對應回 0（降級）。
+            if st and not (st.st_mode & 0o222):
+                return 1
             return 0
         if n == "type":
             return os.path.splitext(self.path)[1]
+        if n == "drive":
+            return _DriveObj(self.path)
+        if n == "shortname":
+            # 非 Windows 無 8.3 短名，推定回原檔名（降級明標）
+            return os.path.basename(self.path)
+        if n == "shortpath":
+            return self.path
         if n == "parentfolder":
             return _FolderObj(os.path.dirname(os.path.abspath(self.path)),
                               self.engine)
         return super().get_member(name, line)
+
+    def set_member(self, name, value, line=0):
+        if name.lower() == "attributes":
+            # 清單8：File.Attributes 可寫 ReadOnly 位元（chmod 對映）；
+            # 原報屬性不可寫入。
+            attrs = int(to_number(value, line))
+            mode = os.stat(self.path).st_mode
+            if attrs & 1:
+                os.chmod(self.path, mode & ~0o222)
+            else:
+                os.chmod(self.path, mode | 0o200)
+            return
+        super().set_member(name, value, line)
+
+    def qm_default_string(self):
+        # 清單8：File 預設屬性為 Path，字串語境回路徑
+        # （原報物件不可轉成字串，如 TracePrint fso.GetFile(...)）。
+        return self.path
 
     def call_member(self, name, refs, line=0):
         n = name.lower()
@@ -1904,13 +2013,30 @@ class _FolderObj(QMObject):
             ts = {"datecreated": st.st_ctime, "datelastmodified": st.st_mtime,
                   "datelastaccessed": st.st_atime}[n]
             return datetime.datetime.fromtimestamp(ts)
+        if n == "drive":
+            return _DriveObj(self.path)
+        if n == "shortname":
+            return os.path.basename(os.path.abspath(self.path))
+        if n == "shortpath":
+            return self.path
+        if n == "attributes":
+            return 16        # Directory 位元（FileAttributes 常數）
+        if n == "type":
+            return "資料夾"
         if n == "parentfolder":
-            return _FolderObj(os.path.dirname(os.path.abspath(self.path)),
-                              self.engine)
+            parent = os.path.dirname(os.path.abspath(self.path))
+            if parent == os.path.abspath(self.path):
+                # 清單8：根目錄 ParentFolder 為 Nothing（FSO 語意）；
+                # 原回根目錄本身，向上走迴圈永不結束。
+                return None
+            return _FolderObj(parent, self.engine)
         if n == "isrootfolder":
             return os.path.dirname(os.path.abspath(self.path)) == \
                 os.path.abspath(self.path)
         return super().get_member(name, line)
+
+    def qm_default_string(self):
+        return self.path
 
     def call_member(self, name, refs, line=0):
         n = name.lower()
@@ -1946,13 +2072,25 @@ class _DriveObj(QMObject):
     qm_type_name = "Drive"
     def __init__(self, path):
         self.path = path
+        self._volume = ""
+
+    def _letter(self):
+        # 清單8：映射磁碟路徑（.../C/...）DriveLetter 回 C；
+        # 原 splitdrive 在 Linux 回空字串。
+        m = re.search(r"(?:^|/)([A-Za-z])(?:/|$)",
+                      os.path.abspath(self.path).replace("\\", "/"))
+        drive = os.path.splitdrive(os.path.abspath(self.path))[0]
+        if drive:
+            return drive.rstrip(":").upper()
+        return m.group(1).upper() if m else ""
 
     def get_member(self, name, line=0):
         n = name.lower()
         if n == "driveletter":
-            return os.path.splitdrive(os.path.abspath(self.path))[0].rstrip(":")
+            return self._letter()
         if n == "path":
-            return os.path.splitdrive(os.path.abspath(self.path))[0] + "\\"
+            letter = self._letter()
+            return (letter + ":\\") if letter else os.sep
         if n == "isready":
             return os.path.exists(self.path)
         if n in ("totalsize", "freespace", "availablespace"):
@@ -1963,8 +2101,29 @@ class _DriveObj(QMObject):
             return _FolderObj(os.path.splitdrive(os.path.abspath(self.path))[0]
                               + os.sep)
         if n == "volumename":
+            return self._volume
+        if n == "drivetype":
+            # DriveType 常數 Fixed=2（清單7 常數表）；非 Windows
+            # 無法分辨 Removable/CDRom，推定 Fixed（降級明標）。
+            return 2
+        if n == "filesystem":
+            return "NTFS" if os.name == "nt" else ""
+        if n == "serialnumber":
+            return 0
+        if n == "sharename":
             return ""
         return super().get_member(name, line)
+
+    def set_member(self, name, value, line=0):
+        if name.lower() == "volumename":
+            # 清單8：Drive.VolumeName 可寫（FSO 語意）；原不可寫。
+            # 非 Windows 只存於物件（降級，不改真實磁碟標籤）。
+            self._volume = to_string(value, line)
+            return
+        super().set_member(name, value, line)
+
+    def qm_default_string(self):
+        return self.get_member("path")
 
 
 class _FSO(QMObject):
@@ -1991,6 +2150,11 @@ class _FSO(QMObject):
             return _TextStream(r(0), 2, create=True)
         if n == "opentextfile":
             mode = _bankers_int(_arg(refs, 1, 1), line)
+            if mode not in (1, 2, 8):
+                # 清單8：OpenTextFile mode 只收 1讀/2寫/8附加
+                # （ForReading/ForWriting/ForAppending）；原其他值
+                # 被當附加模式默默開檔。
+                raise QMError("OpenTextFile 模式須為 1、2 或 8", line)
             create = truthy(_arg(refs, 2, False), line)
             # Step14E：create=True 時先建檔再開（論壇格式.Q:55
             # OpenTextFile(fSourceName, ForReading, True)）；原實作
@@ -2011,22 +2175,38 @@ class _FSO(QMObject):
                 return True      # 磁碟機映射目錄視為存在
             return os.path.exists(r(0))
         if n == "createfolder":
-            os.makedirs(r(0), exist_ok=True)
+            if os.path.isdir(r(0)):
+                # 清單8：FSO CreateFolder 已存在為錯誤 58
+                # （原 exist_ok 默默成功，與 FSO 語意不符）。
+                raise QMError("資料夾已存在：%s" % s(0), line)
+            os.makedirs(r(0))
             return _FolderObj(r(0), self.engine)
         if n == "deletefile":
-            for path in _glob_paths(r(0)):
+            paths = _glob_paths(r(0))
+            if not paths or not os.path.exists(paths[0]):
+                # 清單8：FSO DeleteFile/DeleteFolder 目標不存在
+                # 為錯誤 53/76（原 ignore_errors 默默成功）。
+                raise QMError("檔案不存在：%s" % s(0), line)
+            for path in paths:
                 os.remove(path)
             return EMPTY
         if n == "deletefolder":
             import shutil
-            shutil.rmtree(r(0), ignore_errors=True)
+            if not os.path.isdir(r(0)):
+                raise QMError("資料夾不存在：%s" % s(0), line)
+            shutil.rmtree(r(0))
             return EMPTY
         if n == "copyfile":
             import shutil
+            overwrite = truthy(_arg(refs, 2, True), line)
             for path in _glob_paths(r(0)):
                 dest = r(1)
                 if os.path.isdir(dest):
                     dest = os.path.join(dest, os.path.basename(path))
+                if not overwrite and os.path.exists(dest):
+                    # 清單8：CopyFile overwrite=False 且目標存在
+                    # 為錯誤 58（原忽略第三參數一律覆寫）。
+                    raise QMError("檔案已存在：%s" % dest, line)
                 folder = os.path.dirname(os.path.abspath(dest))
                 os.makedirs(folder, exist_ok=True)
                 shutil.copyfile(path, dest)
@@ -2040,6 +2220,10 @@ class _FSO(QMObject):
             dest = r(1)
             if os.path.isdir(dest):
                 dest = os.path.join(dest, os.path.basename(r(0)))
+            if os.path.exists(dest):
+                # 清單8：FSO MoveFile 目標已存在為錯誤 58
+                # （原 shutil.move 默默覆寫）。
+                raise QMError("檔案已存在：%s" % dest, line)
             shutil.move(r(0), dest)
             return EMPTY
         if n == "movefolder":
@@ -2047,8 +2231,14 @@ class _FSO(QMObject):
             shutil.move(r(0), r(1))
             return EMPTY
         if n == "getfile":
+            if not os.path.isfile(r(0)):
+                # 清單8：GetFile/GetFolder 不存在為錯誤 53/76
+                # （原回假物件，Size=0、日期 Empty 掩蓋錯誤）。
+                raise QMError("檔案不存在：%s" % s(0), line)
             return _FileObj(r(0), self.engine)
         if n == "getfolder":
+            if not os.path.isdir(r(0)):
+                raise QMError("資料夾不存在：%s" % s(0), line)
             return _FolderObj(r(0), self.engine)
         if n == "getdrive":
             return _DriveObj(r(0))
@@ -2088,8 +2278,12 @@ class _FSO(QMObject):
                 return _FolderObj(self._resolve(os.path.join(
                     os.environ.get("WINDIR", "C:\\Windows"), "System32")),
                     self.engine)
-            import tempfile
-            return _FolderObj(tempfile.gettempdir(), self.engine)
+            if kind == 2:
+                import tempfile
+                return _FolderObj(tempfile.gettempdir(), self.engine)
+            # 清單8：GetSpecialFolder 只收 0 Windows/1 System/
+            # 2 Temporary（SpecialFolder 常數）；原其他值一律回暫存。
+            raise QMError("GetSpecialFolder 模式須為 0、1 或 2", line)
         if n == "gettempname":
             import tempfile
             fd, path = tempfile.mkstemp(prefix="rad", suffix=".tmp")
@@ -2228,7 +2422,9 @@ class _WshShell(QMObject):
             "allusersdesktop": os.path.join(
                 os.environ.get("PUBLIC", "C:\\Users\\Public"), "Desktop"),
         }
-        return table.get(name.lower().replace(" ", ""), home)
+        # 清單8：SpecialFolders 未知名稱回空字串（推定 WSH 語意）；
+        # 原回 home 目錄，腳本拼路徑會寫到錯誤位置。
+        return table.get(name.lower().replace(" ", ""), "")
 
     def _translate_cmd(self, cmd):
         """Step14E：非 Windows 上翻譯 WshShell.Run 的 cmd 指令。
@@ -2271,7 +2467,10 @@ class _WshShell(QMObject):
         if n == "specialfolders":
             return self._special(to_string(vals[0], line))
         if n == "environment":
-            return os.environ.get(to_string(vals[0], line), "")
+            # 清單8：Shell.Environment("Process") 回環境變數集合
+            # （再以 env("PATH") 取值，WSH 語意）；原把 "Process"
+            # 當變數名回空字串，Set env=... 報需要物件。
+            return self.get_member("environment", line)
         if n == "run":
             cmd = to_string(vals[0], line)
             wait = truthy(_arg(refs, 2, False), line)
@@ -2522,7 +2721,12 @@ class _AdoStream(QMObject):
     def set_member(self, name, value, line=0):
         n = name.lower()
         if n == "type":
-            self._type = int(to_number(value, line))
+            type_ = int(to_number(value, line))
+            if type_ not in (1, 2):
+                # 清單8：ADODB.Stream Type 只收 1二進位/2文字
+                # （adTypeBinary/adTypeText）；原任意值接受。
+                raise QMError("ADODB.Stream Type 須為 1 或 2", line)
+            self._type = type_
             return
         if n == "charset":
             self._charset = to_string(value, line)
@@ -2548,6 +2752,9 @@ class _AdoStream(QMObject):
             return EMPTY
         if n == "writetext":
             self._require_open(line)
+            if self._type != 2:
+                raise QMError("ADODB.Stream WriteText 需要文字模式"
+                              "（Type=2）", line)
             data = self._encode(to_string(vals[0], line)
                                  if vals else "")
             if _arg(refs, 1, 0) == 1:      # adWriteLine
@@ -2563,12 +2770,27 @@ class _AdoStream(QMObject):
             text = self._decode(bytes(self._data[self._pos:]))
             num = _arg(refs, 0, -1)
             num = -1 if num is EMPTY else int(to_number(num, line))
+            if num == -2:
+                # 清單8：ReadText(adReadLine=-2) 只讀一行；
+                # 原 -2 被當讀全部。
+                text = text.split("\n", 1)[0].rstrip("\r")
+                self._pos += len(self._encode(text)) + \
+                    (2 if self._data[self._pos + len(
+                        self._encode(text)):self._pos + len(
+                        self._encode(text)) + 2] == b"\r\n" else 1)
+                self._pos = min(self._pos, len(self._data))
+                return text
             if num >= 0:
                 text = text[:num]
             self._pos += len(self._encode(text))
             return text
         if n == "write":
             self._require_open(line)
+            if self._type != 1:
+                # 清單8：Write/WriteText 模式不符為錯誤（ADODB 語意）；
+                # 原兩者皆可混用。
+                raise QMError("ADODB.Stream Write 需要二進位模式"
+                              "（Type=1）", line)
             raw = vals[0] if vals else b""
             data = raw if isinstance(raw, (bytes, bytearray)) else \
                 self._encode(to_string(raw, line))
@@ -2615,6 +2837,10 @@ class _AdoStream(QMObject):
             except OSError as e:
                 raise QMError("ADODB.Stream SaveToFile 失敗：%s" % e, line)
             return EMPTY
+        if n == "flush":
+            # 清單8：ADODB.Stream.Flush 方法（原報沒有方法）
+            self._require_open(line)
+            return EMPTY
         if n == "seteos":
             del self._data[self._pos:]
             return EMPTY
@@ -2656,11 +2882,15 @@ class _Match(QMObject):
                     return super().get_member(m, line)
 
                 def default_call(self, refs, line=0):
-                    return subs[int(to_number(_vals(refs)[0], line))]
+                    idx = int(to_number(_vals(refs)[0], line))
+                    if not 0 <= idx < len(subs):
+                        raise QMError(
+                            "陣列索引超出範圍：SubMatches(%d)" % idx, line)
+                    return subs[idx]
 
                 def call_member(self, m, refs, line=0):
                     if m.lower() == "item":
-                        return subs[int(to_number(_vals(refs)[0], line))]
+                        return self.default_call(refs, line)
                     return super().call_member(m, refs, line)
             return _Subs()
         return super().get_member(name, line)
@@ -2690,11 +2920,16 @@ class _Matches(QMObject):
         return super().get_member(name, line)
 
     def default_call(self, refs, line=0):
-        return self._matches[int(to_number(_vals(refs)[0], line))]
+        idx = int(to_number(_vals(refs)[0], line))
+        if not 0 <= idx < len(self._matches):
+            # 清單8：Matches 索引超出範圍報索引錯誤（原洩漏 Python
+            # IndexError 英文訊息）。
+            raise QMError("陣列索引超出範圍：Matches(%d)" % idx, line)
+        return self._matches[idx]
 
     def call_member(self, name, refs, line=0):
         if name.lower() == "item":
-            return self._matches[int(to_number(_vals(refs)[0], line))]
+            return self.default_call(refs, line)
         return super().call_member(name, refs, line)
 
     def qm_iterate(self):
@@ -2762,8 +2997,12 @@ class _RegExp(QMObject):
         if n == "replace":
             text = to_string(vals[0], line)
             repl = to_string(vals[1], line)
+            # 清單8：VBScript RegExp.Replace 的 $$ 表示字面 $；
+            # 原轉換後 Python re 仍輸出 $$。先以佔位符保護。
+            repl = repl.replace("$$", "\x00")
             repl = re.sub(r"\$(\d+)", r"\\g<\1>", repl)
             repl = repl.replace("$&", r"\g<0>")
+            repl = repl.replace("\x00", "$")
             return rx.sub(repl, text, count=0 if self.global_ else 1)
         return super().call_member(name, refs, line)
 
@@ -2775,6 +3014,8 @@ class _ErrObject(QMObject):
         self.number = 0
         self.description = ""
         self.source = ""
+        self.helpfile = ""
+        self.helpcontext = 0
 
     def get_member(self, name, line=0):
         n = name.lower()
@@ -2785,9 +3026,9 @@ class _ErrObject(QMObject):
         if n == "source":
             return self.source
         if n == "helpfile":
-            return ""
+            return self.helpfile
         if n == "helpcontext":
-            return 0
+            return self.helpcontext
         return super().get_member(name, line)
 
     def set_member(self, name, value, line=0):
@@ -2798,6 +3039,11 @@ class _ErrObject(QMObject):
             self.description = to_string(value, line)
         elif n == "source":
             self.source = to_string(value, line)
+        elif n == "helpfile":
+            # 清單8：Err.HelpFile/HelpContext 可寫（原唯讀回空/0）
+            self.helpfile = to_string(value, line)
+        elif n == "helpcontext":
+            self.helpcontext = int(to_number(value, line))
         else:
             super().set_member(name, value, line)
 
@@ -2808,6 +3054,8 @@ class _ErrObject(QMObject):
             self.number = 0
             self.description = ""
             self.source = ""
+            self.helpfile = ""
+            self.helpcontext = 0
             return EMPTY
         if n == "raise":
             self.number = int(to_number(vals[0], line)) if vals else 0
@@ -2817,6 +3065,12 @@ class _ErrObject(QMObject):
                 if len(vals) > 1 and vals[1] is not EMPTY else ""
             self.description = to_string(_arg(refs, 2, ""), line) \
                 if len(vals) > 2 and vals[2] is not EMPTY else ""
+            # 清單8：Err.Raise 第 4/5 參數 helpfile/helpcontext
+            # 原丟棄，Err.HelpFile 永遠空字串。
+            self.helpfile = to_string(_arg(refs, 3, ""), line) \
+                if len(vals) > 3 and vals[3] is not EMPTY else ""
+            self.helpcontext = int(to_number(_arg(refs, 4, 0), line)) \
+                if len(vals) > 4 and vals[4] is not EMPTY else 0
             raise QMError(self.description or ("錯誤 %d" % self.number), line,
                           err_number=self.number, err_source=self.source)
         return super().call_member(name, refs, line)
@@ -4034,8 +4288,19 @@ class QMEngine:
                 if isinstance(old, (_DynamicArray, _ErasedArray)):
                     new = _DynamicArray(new)
                 if preserve and isinstance(old, list):
-                    # 多維 Preserve：逐維複製重疊範圍（VBScript 只允許
-                    # 改最後一維；此處寬容複製，UBound 以新形狀為準）
+                    # 清單8：ReDim Preserve 只允許改最後一維大小，
+                    # 其他維度改變為 VBScript 錯誤（原寬容複製默默接受）。
+                    def _shape(v):
+                        dims = []
+                        while isinstance(v, list):
+                            dims.append(len(v))
+                            v = v[0] if v else None
+                        return dims
+                    old_shape, new_shape = _shape(old), _shape(new)
+                    if len(old_shape) != len(new_shape) or \
+                            old_shape[:-1] != new_shape[:-1]:
+                        raise QMError(
+                            "ReDim Preserve 只能改變最後一維大小", line)
                     def _preserve_copy(o, n):
                         for i in range(min(len(o), len(n))):
                             if isinstance(o[i], list) and \
@@ -4239,9 +4504,8 @@ class QMEngine:
             frame = self._frame()
             frame.on_error = stmt[2]
             frame.on_error_label = stmt[3].lower() if stmt[3] else None
-            if stmt[2] == "off":
-                self.err.number = 0
-                self.err.description = ""
+            # 清單8：On Error GoTo 0 只停用錯誤處理，不清除 Err
+            # （VBScript 語意）；原順手清零，後續讀 Err.Number 誤得 0。
             return
         if kind == "with":
             frame = self._frame()
@@ -4766,7 +5030,7 @@ class QMEngine:
             elif default is not None:
                 frame.locals[pkey] = self._eval(default)
             elif optional:
-                frame.locals[pkey] = EMPTY
+                frame.locals[pkey] = MISSING
             else:
                 raise QMError("呼叫 %s 時缺少參數：%s" % (key, pname), line)
         ctx.frames.append(frame)
@@ -5348,6 +5612,8 @@ def _b_lenb(eng, refs, line):
     value = _arg(refs, 0)
     if value is EMPTY or value is NULL:
         return 0
+    if isinstance(value, (bytes, bytearray)):
+        return len(value)  # 清單8：responseBody 等 bytes 的位元組數
     return len(_utf16_bytes(to_string(value, line)))
 
 
@@ -5463,9 +5729,13 @@ def _b_instr(eng, refs, line):
         compare = 1 if getattr(eng, "_compare_text", False) else 0
     if compare == 1:
         hay, needle = hay.lower(), needle.lower()
+    if start < 0:
+        # 清單8：InStr start 須 >=1（VBScript 無效呼叫 Err 5）；
+        # 原 max(0,start) 默默當 1。
+        raise QMError("InStr 起始位置須大於等於 1", line)
     if needle == "":
         return start + 1
-    idx = hay.find(needle, max(0, start))
+    idx = hay.find(needle, start)
     return idx + 1 if idx >= 0 else 0
 
 
@@ -5478,6 +5748,10 @@ def _b_instrrev(eng, refs, line):
         compare = 1 if getattr(eng, "_compare_text", False) else 0
     if compare == 1:
         hay, needle = hay.lower(), needle.lower()
+    if start == 0 or start < -1:
+        # 清單8：InStrRev start 為 -1（由尾端）或 >=1；0/其他負值
+        # 為無效呼叫（原默默當由尾端）。
+        raise QMError("InStrRev 起始位置須為 -1 或大於等於 1", line)
     if start > 0:
         hay = hay[:start + len(needle) - 1]
     idx = hay.rfind(needle)
@@ -5555,6 +5829,10 @@ def _b_strcomp(eng, refs, line):
     compare = _int(refs, 2, line, -1)
     if compare == -1:
         compare = 1 if getattr(eng, "_compare_text", False) else 0
+    if compare not in (0, 1):
+        # 清單8：StrComp compare 只收 vbBinaryCompare/vbTextCompare；
+        # 其他值（如 vbDatabaseCompare=2）原默默當二進位（推定 Err 5）。
+        raise QMError("StrComp 比較模式須為 0 或 1", line)
     if compare == 1:
         a, b = a.lower(), b.lower()
     return (a > b) - (a < b)
@@ -5641,8 +5919,19 @@ def _b_ubound(eng, refs, line):
 
 @_builtin("LBound")
 def _b_lbound(eng, refs, line):
-    if not isinstance(_arg(refs, 0), list):
+    # 清單8：LBound 維度不存在/Erase 後應報錯同 UBound；
+    # 原不驗維度一律回 0。
+    if isinstance(_arg(refs, 0), _ErasedArray):
+        raise QMError("陣列索引超出範圍：陣列已 Erase 釋放", line)
+    arr = _arg(refs, 0)
+    if not isinstance(arr, list):
         raise QMError("LBound 參數必須是陣列", line)
+    dim = _int(refs, 1, line, 1)
+    cur = arr
+    for _ in range(dim - 1):
+        if not cur or not isinstance(cur[0], list):
+            raise QMError("陣列維度不存在", line)
+        cur = cur[0]
     return 0
 
 
@@ -5655,6 +5944,9 @@ def _b_isarray(eng, refs, line):
 # ---- 型別轉換與判斷
 @_builtin("CBool")
 def _b_cbool(eng, refs, line):
+    if isinstance(_arg(refs, 0), str) and _arg(refs, 0).strip() == "":
+        # 清單8：CBool("") 為型別不符 Err 13；原 truthy 回 False。
+        raise QMError("型別不符：空字串不可轉成布林", line)
     if _arg(refs, 0) is NULL:
         raise QMError("型別不符：Null 不可轉成布林（Invalid use of Null）",
                       line)
@@ -5666,7 +5958,7 @@ def _b_cbyte(eng, refs, line):
     value = _bankers_int(_arg(refs, 0), line)
     if not 0 <= value <= 255:
         raise QMError("CByte 超出範圍 0~255", line)
-    return value
+    return _TypedInt(value, 17, "Byte")
 
 
 @_builtin("CInt")
@@ -5674,7 +5966,7 @@ def _b_cint(eng, refs, line):
     value = _bankers_int(_arg(refs, 0), line)
     if not -32768 <= value <= 32767:
         raise QMError("CInt 溢位：超出 -32768~32767", line)
-    return value
+    return _TypedInt(value, 2, "Integer")
 
 
 @_builtin("CLng")
@@ -5682,7 +5974,7 @@ def _b_clng(eng, refs, line):
     value = _bankers_int(_arg(refs, 0), line)
     if not -2147483648 <= value <= 2147483647:
         raise QMError("CLng 溢位：超出 Long 範圍", line)
-    return value
+    return _TypedInt(value, 3, "Long")
 
 
 @_builtin("CSng")
@@ -5690,12 +5982,20 @@ def _b_csng(eng, refs, line):
     value = float(_num(refs, 0, line))
     if abs(value) > 3.4028235e38:
         raise QMError("CSng 溢位：超出 Single 範圍", line)
-    return struct.unpack("f", struct.pack("f", value))[0]
+    return _TypedFloat(struct.unpack("f", struct.pack("f", value))[0],
+                       4, "Single")
 
 
-@_builtin("CDbl", "CCur")
+@_builtin("CDbl")
 def _b_cdbl(eng, refs, line):
-    return float(_num(refs, 0, line))
+    return _TypedFloat(float(_num(refs, 0, line)), 5, "Double")
+
+
+@_builtin("CCur")
+def _b_ccur(eng, refs, line):
+    # 清單8：CCur 與 CDbl 分開，保留 Currency 子型別（VarType 6）；
+    # 原共用回 Double，VarType(CCur(1)) 誤回 5。
+    return _TypedFloat(float(_num(refs, 0, line)), 6, "Currency")
 
 
 @_builtin("CStr")
@@ -5721,7 +6021,7 @@ def _b_rgb(eng, refs, line):
 
 @_builtin("IsEmpty")
 def _b_isempty(eng, refs, line):
-    return _arg(refs, 0) is EMPTY
+    return _arg(refs, 0) is EMPTY or _arg(refs, 0) is MISSING
 
 
 @_builtin("IsNull")
@@ -5733,6 +6033,10 @@ def _b_isnull(eng, refs, line):
 def _b_isnumeric(eng, refs, line):
     value = _arg(refs, 0)
     if isinstance(value, bool):
+        return False
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        # 清單8：IsNumeric(Date)=False（日期 Variant 非數字）；
+        # 原 to_number(日期序號) 成功誤回 True。
         return False
     if isinstance(value, (int, float)):
         return True
@@ -5748,6 +6052,10 @@ def _b_isdate(eng, refs, line):
     value = _arg(refs, 0)
     if isinstance(value, (datetime.datetime, datetime.date)):
         return True
+    if not isinstance(value, str):
+        # 清單8：IsDate(數字/布林/Empty/Null)=False；原 _parse_date
+        # 把數字當日期序號誤回 True（CDate(序號) 本身仍支援）。
+        return False
     try:
         _parse_date(value, line)
         return True
@@ -5764,7 +6072,7 @@ def _b_isobject(eng, refs, line):
 
 @_builtin("IsMissing")
 def _b_ismissing(eng, refs, line):
-    return _arg(refs, 0) is EMPTY
+    return _arg(refs, 0) is MISSING
 
 
 @_builtin("TypeName")
@@ -5778,6 +6086,8 @@ def _b_typename(eng, refs, line):
         return "Nothing"
     if isinstance(value, bool):
         return "Boolean"
+    if hasattr(value, "qm_typename"):
+        return value.qm_typename
     if isinstance(value, int):
         return "Long"
     if isinstance(value, float):
@@ -5808,6 +6118,8 @@ def _b_vartype(eng, refs, line):
         return 9        # Step15D：VarType(Nothing)=vbObject，原回 12
     if isinstance(value, bool):
         return 11
+    if hasattr(value, "qm_vartype"):
+        return value.qm_vartype
     if isinstance(value, int):
         return 3
     if isinstance(value, float):
@@ -5893,7 +6205,11 @@ def _b_dateserial(eng, refs, line):
     year = _bankers_int(_arg(refs, 0), line)
     month = _bankers_int(_arg(refs, 1), line)
     day = _bankers_int(_arg(refs, 2), line)
-    if 0 <= year <= 99:
+    if 0 <= year <= 29:
+        # 清單8：VBScript DateSerial 兩位年 0-29=2000-2029、
+        # 30-99=1930-1999；原一律 +1900，DateSerial(29,1,1) 誤得 1929。
+        year += 2000
+    elif 30 <= year <= 99:
         year += 1900
     total_months = year * 12 + (month - 1)
     y, m = divmod(total_months, 12)
@@ -6136,7 +6452,11 @@ def _b_formatdatetime(eng, refs, line):
         return "%d:%02d:%02d" % (dt.hour, dt.minute, dt.second)
     if fmt == 4:
         return "%d:%02d" % (dt.hour, dt.minute)
-    return to_string(dt, line)
+    if fmt == 0:
+        return to_string(dt, line)
+    # 清單8：FormatDateTime 格式只收 0-4（vbGeneralDate..vbShortTime）；
+    # 其他值原默默當一般格式。
+    raise QMError("FormatDateTime 格式參數須為 0~4", line)
 
 
 # ---- 其他 VBS
@@ -6257,6 +6577,180 @@ def _b_sebuild(eng, refs, line):
 @_builtin("LoadPicture")
 def _b_loadpicture(eng, refs, line):
     return _str(refs, 0, line)
+
+
+class _XmlHttp(QMObject):
+    """清單8：Microsoft.XMLHTTP / MSXML2.XMLHTTP 內建實作。
+
+    證據：lib/網絡.qml 獲得網頁源文件（Open "Get"/Send/ResponseBody）、
+    獲取網絡時間（Open "Put"/Send/ResponseText）。原 CreateObject
+    報不支援，命令庫網絡函數整支不可用。以 urllib 同步實作
+    Open/Send/Abort/setRequestHeader/getResponseHeader/
+    getAllResponseHeaders 與 readyState/status/statusText/
+    responseText/responseBody（非同步 async=True 降級同步，明標）。
+    """
+    qm_type_name = "XMLHTTPRequest"
+
+    def __init__(self, engine=None):
+        self.engine = engine
+        self._method = ""
+        self._url = ""
+        self._headers = {}
+        self._ready = 0
+        self._status = 0
+        self._status_text = ""
+        self._body = b""
+        self._resp_headers = {}
+
+    def get_member(self, name, line=0):
+        n = name.lower()
+        if n == "readystate":
+            return self._ready
+        if n == "status":
+            return self._status
+        if n == "statustext":
+            return self._status_text
+        if n == "responsetext":
+            return decode_text(self._body)
+        if n == "responsebody":
+            return self._body
+        if n == "responsexml":
+            return None
+        return super().get_member(name, line)
+
+    def call_member(self, name, refs, line=0):
+        n = name.lower()
+        vals = _vals(refs)
+        if n == "open":
+            self._method = to_string(vals[0], line).upper() \
+                if vals else "GET"
+            self._url = to_string(vals[1], line) if len(vals) > 1 else ""
+            self._ready = 1
+            self._status = 0
+            self._body = b""
+            self._resp_headers = {}
+            return EMPTY
+        if n == "setrequestheader":
+            self._headers[to_string(vals[0], line)] = \
+                to_string(vals[1], line)
+            return EMPTY
+        if n == "getresponseheader":
+            key = to_string(vals[0], line).lower()
+            return self._resp_headers.get(key, "")
+        if n == "getallresponseheaders":
+            return "\r\n".join("%s: %s" % kv
+                                 for kv in self._resp_headers.items())
+        if n == "abort":
+            self._ready = 0
+            return EMPTY
+        if n == "send":
+            if not self._url:
+                raise QMError("XMLHTTP 尚未 Open", line)
+            import urllib.request
+            import urllib.error
+            data = None
+            if vals and vals[0] is not EMPTY:
+                raw = vals[0]
+                data = raw if isinstance(raw, (bytes, bytearray)) \
+                    else to_string(raw, line).encode("utf-8")
+            req = urllib.request.Request(
+                self._url, data=data, method=self._method,
+                headers=self._headers)
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    self._status = resp.status
+                    self._status_text = resp.reason or ""
+                    self._body = resp.read()
+                    self._resp_headers = {
+                        k.lower(): v for k, v in resp.headers.items()}
+            except urllib.error.HTTPError as e:
+                self._status = e.code
+                self._status_text = e.reason or ""
+                self._body = e.read() if hasattr(e, "read") else b""
+                self._resp_headers = {
+                    k.lower(): v for k, v in (e.headers or {}).items()}
+            except Exception as e:
+                raise QMError("XMLHTTP Send 失敗：%s" % e, line)
+            self._ready = 4
+            return EMPTY
+        return super().call_member(name, refs, line)
+
+
+class _CdoMessage(QMObject):
+    """清單8：CDO.Message 降級物件（lib/網絡.qml 發送郵件）。
+
+    屬性（From/To/Subject/TextBody/HTMLBody/Configuration）可存取，
+    Send 明確報降級錯誤（無 SMTP 伺服器設定不假裝寄出）；
+    原 CreateObject 直接報不支援，連屬性設定都走不到。
+    """
+    qm_type_name = "Message"
+
+    def __init__(self):
+        self.props = {}
+
+    def get_member(self, name, line=0):
+        n = name.lower()
+        if n == "configuration":
+            outer = self
+
+            class _Cfg(QMObject):
+                def call_member(self, m, refs, line=0):
+                    if m.lower() == "fields":
+                        outer.props.setdefault("fields", {})
+                        return _CdoField(outer.props["fields"],
+                                         to_string(_vals(refs)[0], line))
+                    return super().call_member(m, refs, line)
+
+                def get_member(self, m, line=0):
+                    if m.lower() == "fields":
+                        class _Fields(QMObject):
+                            def call_member(self, mm, refs, line=0):
+                                if mm.lower() == "update":
+                                    return EMPTY
+                                return super().call_member(mm, refs, line)
+
+                            def default_call(self, refs, line=0):
+                                outer.props.setdefault("fields", {})
+                                return _CdoField(outer.props["fields"],
+                                                 to_string(_vals(refs)[0],
+                                                           line))
+                        return _Fields()
+                    return super().get_member(m, line)
+            return _Cfg()
+        if n in self.props:
+            return self.props[n]
+        return ""
+
+    def set_member(self, name, value, line=0):
+        self.props[name.lower()] = value
+
+    def call_member(self, name, refs, line=0):
+        n = name.lower()
+        if n == "addattachment":
+            self.props.setdefault("attachments", []).append(
+                to_string(_vals(refs)[0], line))
+            return EMPTY
+        if n == "send":
+            raise QMError("CDO.Message Send：此環境無 SMTP 伺服器"
+                          "設定，無法寄出郵件（降級明說）", line)
+        return super().call_member(name, refs, line)
+
+
+class _CdoField(QMObject):
+    def __init__(self, store, key):
+        self.store = store
+        self.key = key
+
+    def get_member(self, name, line=0):
+        if name.lower() == "value":
+            return self.store.get(self.key, "")
+        return super().get_member(name, line)
+
+    def set_member(self, name, value, line=0):
+        if name.lower() == "value":
+            self.store[self.key] = value
+            return
+        super().set_member(name, value, line)
 
 
 class _WmiService(QMObject):
@@ -6387,6 +6881,11 @@ def _engine_create_object(self, progid, line=0):
         return _RegExp()
     if key == "adodb.stream":
         return _AdoStream(self)
+    if key in ("microsoft.xmlhttp", "msxml2.xmlhttp",
+               "msxml2.serverxmlhttp"):
+        return _XmlHttp(self)
+    if key == "cdo.message":
+        return _CdoMessage()
     if key == "wscript.network":
         import socket
 
@@ -7192,7 +7691,11 @@ _NULL_PROPAGATE = set(
     "rtrim space string strreverse replace strcomp split rgb year month "
     "day hour minute second weekday dateserial timeserial datevalue "
     "timevalue dateadd datediff datepart monthname weekdayname "
-    "formatnumber formatpercent formatcurrency formatdatetime".split())
+    "formatnumber formatpercent formatcurrency formatdatetime "
+    # 清單8：CByte/CInt/CLng/CSng/CDbl/CCur/CDate(Null)=Null
+    # （原報 Null 不可轉數字）；Byte 版字串函數同理傳播。
+    "cbyte cint clng csng cdbl ccur cdate "
+    "lenb leftb rightb midb instrb ascb chrb".split())
 
 # 不帶括號也可用的函數（x = WaitKey、x = Date 等）
 _BARE_FUNCTIONS = {"waitkey", "getlastkey", "waitclick", "getlastclick",

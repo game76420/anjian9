@@ -361,7 +361,10 @@ def move_script_entry(entries, index, delta):
     if delta == 9:
         return [], 0
     if not (0 <= index < len(entries)):
-        return entries, index
+        # 清單8：序號越界原原樣回傳，呼叫端拿去選取會選到不存在
+        # 的列；夾回有效範圍（空清單回 0）。
+        return entries, (min(max(index, 0), len(entries) - 1)
+                         if entries else 0)
     if delta == 0:
         entries.pop(index)
         return entries, min(index, len(entries) - 1) if entries else 0

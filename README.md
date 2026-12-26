@@ -5599,3 +5599,177 @@ Step12C普通視圖翻譯矩陣（清單6已知衝突）、Step14清單4存在�
 - qm_editor.py 未改（左欄佈局另一執行者施工中）；本清單改動
   檔案：qm_engine.py、qm_script.py、qm_translate.py、qm_help.py、
   qm_designer.py、qm_tools.py、qm_win32.py、README.md。
+
+## 反編譯修正清單8（Step16，共117項）
+
+證據來源：`evidence/original/QuickMacroPortable/doc/command.xml`
+（標準VBS命令：函數/方法/對像/屬性分類）、`doc/command.ini`
+（[UserVar] 等區段）、`plugin/*.ini`（Window/File 簽名）、
+`lib/網絡.qml` 與範例 .Q 實際用法（Microsoft.XMLHTTP、
+Adodb.Stream、CDO.Message）。原版行為以 VBScript/FSO/WSH/ADO
+標準語意為準（command.xml 明列這些對像/函數）；無直接證據者
+逐項標「推定/降級」。不重複清單1–7。測試：
+`evidence/test_list8.py` PASS 55 / FAIL 0（117 項全覆蓋，
+XMLHTTP 以本機 http.server 驗證）；回歸
+`evidence/test_list7.py` PASS 160 / FAIL 0。
+Windows 真機未驗證（Linux Mock 環境）。
+
+### A VBScript 核心（qm_engine.py，38項）
+1. CByte(Null) 回 Null（原報錯）。
+2. CInt(Null) 回 Null。
+3. CLng(Null) 回 Null。
+4. CSng(Null) 回 Null。
+5. CDbl(Null) 回 Null。
+6. CCur(Null) 回 Null。
+7. CDate(Null) 回 Null。
+8. LenB(Null) 回 Null。
+9. LeftB(Null,n) 回 Null。
+10. RightB(Null,n) 回 Null。
+11. MidB(Null,n) 回 Null。
+12. InStrB(Null,n) 回 Null。
+13. AscB(Null) 回 Null。
+14. ChrB(Null) 回 Null。
+15. IsNumeric(Date) 回 False（原 True）。
+16. IsDate(數字/布林/Empty/Null) 回 False（原數字回 True；
+    CDate(數字序號) 仍支援）。
+17. CBool("") 型別不符錯誤 Err 13（原 False）。
+18. DateSerial 兩位數年：0–29→2000–2029、30–99→1930–1999
+    （原 29→1929）。
+19. CDate/TimeValue 支援 AM/PM（如 "1:02 PM"→13 時）【推定】。
+20. CByte 子型別保留：VarType 17、TypeName "Byte"（原 3/Long）。
+21. CInt 子型別保留：VarType 2、TypeName "Integer"。
+22. CLng 子型別保留：VarType 3、TypeName "Long"。
+23. CSng 子型別保留：VarType 4、TypeName "Single"。
+24. CDbl 子型別保留：VarType 5、TypeName "Double"。
+25. CCur 自 CDbl 拆出：VarType 6、TypeName "Currency"。
+26. InStr 起始位置 <1 報 Err 5（原回 1）。
+27. InStrRev 起始 0 或 <-1 報 Err 5（-1 仍合法）。
+28. StrComp compare=2（vbDatabaseCompare）報 Err 5【推定】，
+    原默默當二進位比較。
+29. LBound 維度驗證比照 UBound（原 LBound(Array(1,2),2) 回 0，
+    現 Err 9）。
+30. FormatDateTime 格式超出 0–4 報 Err 5（原默默用一般格式）。
+31. IsMissing 分辨省略 Optional 與顯式 Empty（原皆 True；
+    現省略 True、顯式 Empty False）。
+32. On Error GoTo 0 不再清除 Err（原 Err.Number 歸 0）。
+33. ReDim Preserve 只能改最後一維（原可改非最後一維），
+    違者 Err 5。
+34. RegExp.Replace "$$" 產生字面 "$"（原輸出 "$$"）。
+35. Matches 索引超出範圍報 Err 9 明確訊息（原洩漏 Python 式錯誤）。
+36. SubMatches 索引超出範圍報 Err 9 明確訊息。
+37. Dictionary 預設呼叫 d("missing") 建鍵（同 d.Item，
+    原回 Empty 不建鍵）。
+38. CDate(True/False) 以日期序號 -1/0 轉換。
+
+### B Err 物件（qm_engine.py，10項）
+39. Sqr(-1) 等參數域錯誤 Err.Number=5（原一律 1）。
+40. Dictionary 重複鍵 Err.Number=457。
+41. Dictionary Remove 不存在鍵 Err.Number=32811【推定】。
+42. RegExp 樣式錯誤 Err.Number=5017【推定】。
+43. Err.Raise 第4參數 HelpFile 被保存（原遺失）。
+44. Err.Raise 第5參數 HelpContext 被保存（原遺失）。
+45. Err.HelpFile/HelpContext 可寫（原唯讀回空/0）。
+46. Err.Clear 重置 HelpFile/HelpContext。
+47. 檔案已存在類錯誤 Err.Number=58。
+48. 資料夾不存在類錯誤 Err.Number=76。
+
+### C FSO/TextStream/File/Folder/Drive（qm_engine.py，35項）
+49. TextStream.Read 負數長度報 Err 5。
+50. TextStream.Read 已關閉/非讀取模式報錯（Err 52【推定】）。
+51. TextStream.Skip 負數報 Err 5。
+52. TextStream.WriteBlankLines 負數報 Err 5。
+53. TextStream.ReadAll 已關閉/非讀取模式報錯。
+54. File.Attributes 唯讀位元依實際權限（原一律 0）。
+55. File.Attributes 可寫 ReadOnly 位元（chmod 對映）。
+56. File.Drive 屬性補齊（原無）。
+57. File.ShortName 補齊【降級：非 Windows 回原檔名】。
+58. File.ShortPath 補齊【降級：非 Windows 回原路徑】。
+59. File 預設字串為 Path（原字串語境報錯，如
+    TracePrint fso.GetFile(...)）。
+60. Folder.Drive 屬性補齊。
+61. Folder.ShortName 補齊【降級同上】。
+62. Folder.ShortPath 補齊【降級同上】。
+63. Folder.Attributes=16（Directory）。
+64. Folder.Type="資料夾"。
+65. 根目錄 Folder.ParentFolder 回 Nothing。
+66. Folder 預設字串為 Path（原 TracePrint
+    fso.GetSpecialFolder(2) 報錯）。
+67. GetDrive("c:") DriveLetter="C"（原 Linux Mock 為空）。
+68. Drive.Path 含磁碟代號（如 "C:\\"）。
+69. Drive.DriveType=2（Fixed）【推定/降級】。
+70. Drive.FileSystem 屬性補齊（非 Windows 回空，降級）。
+71. Drive.SerialNumber 屬性補齊（回 0，降級）。
+72. Drive.ShareName 屬性補齊（回 ""）。
+73. Drive.VolumeName 可寫【降級：僅物件內保存】。
+74. Drive 預設字串為 Path（串接不再報錯）。
+75. FSO.OpenTextFile 模式只收 1/2/8（原非法模式當附加寫入）。
+76. FSO.CreateFolder 已存在報 Err 58（原默默成功）。
+77. FSO.DeleteFile 不存在報 Err 53（原默默成功）。
+78. FSO.DeleteFolder 不存在報 Err 76（原默默成功）。
+79. FSO.CopyFile overwrite=False 且目的存在報 Err 58。
+80. FSO.MoveFile 目的存在報 Err 58（原覆寫）。
+81. FSO.GetFile 不存在報 Err 53（原回假物件）。
+82. FSO.GetFolder 不存在報 Err 76（原回假物件）。
+83. FSO.GetSpecialFolder 只收 0/1/2（原 9 回暫存資料夾）。
+
+### D WSH/ADO/XMLHTTP/CDO（qm_engine.py，19項）
+84. WScript.Shell.Environment("Process") 回環境集合物件
+    （原回空字串，Set env=... 失敗）。
+85. Shell.SpecialFolders(未知名稱) 回 ""【推定】（原回家目錄）。
+86. Adodb.Stream Type 只收 1/2（原任意值接受）。
+87. ADO WriteText 須文字模式（原二進位模式也接受）。
+88. ADO Write 須二進位模式（原文字模式也接受）。
+89. ADO ReadText(-2) 只讀一行（原讀全部）。
+90. ADO Flush 方法補齊（原報沒有方法）。
+91. Microsoft.XMLHTTP/MSXML2.XMLHTTP CreateObject 支援
+    Open/Send（證據 lib/網絡.qml；原報不支援，
+    命令庫網絡函數整支不可用）。
+92. XMLHTTP responseText。
+93. XMLHTTP responseBody（bytes）且 LenB 可量位元組數。
+94. XMLHTTP status/statusText/readyState。
+95. XMLHTTP setRequestHeader 與 Send(body)（PUT 實測）。
+96. XMLHTTP getResponseHeader。
+97. XMLHTTP getAllResponseHeaders。
+98. XMLHTTP Abort（readyState 歸 0）。非同步 async=True
+    降級同步執行【降級明標】。
+99. CDO.Message CreateObject 與 From/To/Subject/TextBody
+    等屬性存取（證據 lib/網絡.qml 發送郵件；原報不支援）。
+100. CDO Configuration.Fields(name).Value 與 Fields.Update。
+101. CDO Send 明確報降級錯誤（無 SMTP 設定不假裝寄出）。
+102. bytes（responseBody/ADO 二進位）轉字串以 decode_text
+    解碼（原報「物件不可轉成字串」）。
+
+### E 插件/後端/腳本格式（15項）
+103. Plugin.Window.Close(0) 回 0（qm_win32.py；原回 1 假成功，
+    比照 Active/Max 等）。
+104. Plugin.Window.CloseEx(0) 回 0。
+105. Plugin.Window.SendString(0,...) 回 0。
+106. Plugin.Window.SendKeyPress(0,...) 回 0。
+107. Plugin.Window.SendKeyDown(0,...) 回 0。
+108. Plugin.Window.SendKeyUp(0,...) 回 0。
+109. Plugin.File.DeleteFile 不存在回 0【推定】
+    （qm_plugins.py；原回 1）。
+110. Plugin.File.DeleteFolder 不存在回 0【推定】。
+111. Backend.scan_code 未知 VK 回 0（qm_win32.py；
+    原回 VK 本身冒充掃描碼，MapVirtualKey 失敗回 0）。
+112. Backend.beep 頻率 37–32767Hz/時長非負驗證，
+    無效回 0【推定】（原負值回 1）。
+113. UserVar 尾端 ' 註釋不再吞進預設值/說明（qm_script.py；
+    證據 command.ini [UserVar]）。
+114. decode_text 支援 UTF-16LE BOM（原整檔 NUL 亂碼）。
+115. decode_text 支援 UTF-16BE BOM。
+116. qm_shield.pid_alive 負 pid 回 False（原 os.kill(-1,0)
+    查程序群組回 True，看門狗誤判主程序存活）。
+117. qm_runner.move_script_entry 序號越界夾回有效範圍
+    （原原樣回傳，呼叫端選到不存在的列）。
+
+### 未驗證/推定彙總
+- Windows 真機未驗證：FSO/Drive 屬性、Window 句柄回傳、
+  Beep、XMLHTTP 皆 Linux Mock/本機伺服器驗證。
+- 推定項：19、28、41、42、50、69、85、109、110、112。
+- 降級項：57、58、61、62、70、71、73、98（async 同步）、101。
+- 本清單改動檔案：qm_engine.py、qm_plugins.py、qm_script.py、
+  qm_win32.py、qm_runner.py、qm_shield.py、README.md；
+  新增測試 evidence/test_list8.py。未改 qm_editor.py/
+  qm_designer.py/qm_tools.py/按鍵精靈9.py（A/B 施工中），
+  版號不動。

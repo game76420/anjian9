@@ -296,6 +296,10 @@ def pid_alive(pid):
         pid = int(pid)
     except (TypeError, ValueError):
         return False
+    # 清單8：pid<=0 原 os.kill(-1,0) 查的是程序群組而回 True，
+    # 看門狗會誤判主程序存活不重啟；負值/0 一律不存在。
+    if pid <= 0:
+        return False
     if pid == os.getpid():
         return True
     if sys.platform.startswith("win"):
