@@ -59,7 +59,7 @@ from qm_tools import (FONT, FONT_SMALL, FONT_BOLD, CODE_FONT, COLOR_BG,
                       COLOR_PANEL, COLOR_BLUE, UiBridge, HotkeyCapture,
                       UserVarPanel, PickerWindow, RecorderWindow,
                       parse_uservars_safe, center_window, show_text_dialog,
-                      hotkey_display, load_annotation_colors)
+                      hotkey_display)
 
 try:
     from qm_tools import make_package
@@ -83,10 +83,26 @@ except Exception as _e:
     QMEngine = QMError = check_syntax = None
     SYNTAX_KEYWORDS = ()
 try:
-    from qm_script import save_q, load_q, new_script, parse_key, vk_name
+    from qm_script import (save_q, load_q, new_script, parse_key, vk_name,
+                           highlight_spans, outline_blocks,
+                           annotation_spans, SYNTAX_COLORS,
+                           COMMAND_ONLY_KEYWORDS, load_annotation_colors,
+                           load_qmacro_ini, qmacro_hotkeys, qmacro_state,
+                           save_qmacro_ini, qmacro_window_rect,
+                           ATTACH_VIEW_MODES)
 except Exception as _e:
     IMPORT_ERRORS.append("qm_script 載入失敗：%s" % _e)
     save_q = load_q = new_script = parse_key = vk_name = None
+    highlight_spans = outline_blocks = annotation_spans = None
+    SYNTAX_COLORS = {"keyword": "#0000ff", "string": "#a9a9a9",
+                     "comment": "#006400"}
+    COMMAND_ONLY_KEYWORDS = ("Preserve", "UBound", "Randomize", "Replace")
+    load_qmacro_ini = qmacro_hotkeys = qmacro_state = None
+    save_qmacro_ini = qmacro_window_rect = None
+    ATTACH_VIEW_MODES = ("大圖示", "小圖示", "列表", "詳細資訊")
+
+    def load_annotation_colors(path=None):
+        return [("變量（推薦顏色）", "#ff00ff")]
 try:
     from qm_translate import translate_line, parse_editable, build_editable
 except Exception as _e:
@@ -128,6 +144,28 @@ except Exception:
         return False
 
 GREEN = "#1faa59"
+
+
+def _dialog_keys(win, widgets=(), focus=None, on_escape=None,
+                 on_return=None):
+    """Step14 工人C：對話框 tab 順序/預設焦點/Enter/Esc 統一接線
+    （同主視窗；Win32 DIALOG 模板控件序即 tab 序）。"""
+    order = [w for w in widgets if w is not None]
+    for index, widget in enumerate(order):
+        def _tab(_event, i=index, step=1):
+            order[(i + step) % len(order)].focus_set()
+            return "break"
+        widget.bind("<Tab>", lambda e, i=index: _tab(e, i, 1))
+        widget.bind("<Shift-Tab>", lambda e, i=index: _tab(e, i, -1))
+        widget.bind("<ISO_Left_Tab>", lambda e, i=index: _tab(e, i, -1))
+    if on_escape is not None:
+        win.bind("<Escape>", lambda _e: (on_escape(), "break")[1])
+    if on_return is not None:
+        win.bind("<Return>", lambda _e: (on_return(), "break")[1])
+    target = focus if focus is not None else (order[0] if order else None)
+    if target is not None:
+        win.after_idle(target.focus_set)
+    return win
 GREEN_DARK = "#14804a"
 GREEN_LIGHT = "#dff3e6"
 HEADER_BG = "#cfe8d8"
@@ -143,8 +181,8 @@ _THEMES = {
 }
 THEME_NAME = "green"
 
-# Step6 批註高亮色；Step12F 接線 qm_tools.load_annotation_colors：
-# 程式目錄有原版 annotation.xml 時照其九色/分類，缺檔退回原版九色。
+# Step6 批註高亮色；Step14K D25 改 qm_script.load_annotation_colors
+# （九色唯一真相、屬性換序可解析）；有 annotation.xml 照其九色。
 ANNOTATION_COLORS = load_annotation_colors(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "annotation.xml"))
 
@@ -184,12 +222,34 @@ VBS_GENERATOR_HELP = (
 
 
 def _read_config():
-    parser = configparser.ConfigParser()
+    # Step14K D24：批註內容當鍵名不可 lower() 改大小寫、% 不可插值
+    parser = configparser.RawConfigParser(strict=False)
+    parser.optionxform = str
     try:
         parser.read(CONFIG_PATH, encoding="utf-8")
     except Exception:
         pass
     return parser
+
+
+def _annotation_key(content):
+    """批註內容→ini 鍵（Step14K D24）：base64url 編碼，內容含
+    =/:/% 或大小寫皆不壞；舊版明文鍵讀取相容。"""
+    import base64
+    return "ann_" + base64.urlsafe_b64encode(
+        str(content).encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _annotation_content(key):
+    if key.startswith("ann_"):
+        import base64
+        raw = key[4:]
+        try:
+            return base64.urlsafe_b64decode(
+                raw + "=" * (-len(raw) % 4)).decode("utf-8")
+        except Exception:
+            return key
+    return key
 
 
 def _config_get(key, default=""):
@@ -240,9 +300,9 @@ _NORMAL_TAG_CATEGORY = {"loop": "loop", "condition": "condition",
                         "delay": "call", "comment": "comment",
                         "other": "text"}
 _NORMAL_COLOR_DEFAULTS = {"loop": "#c000c0", "condition": "#c000c0",
-                          "keyboard": "#0099ff", "mouse": "#0099ff",
-                          "delay": "#0099ff", "comment": "#008000",
-                          "other": "#222222"}
+                          "keyboard": "#2ea3e0", "mouse": "#2ea3e0",
+                          "delay": "#2ea3e0", "comment": "#008000",
+                          "other": "#2ea3e0"}  # video6 藍字量測
 
 
 def _config_bool(key, default):
@@ -421,6 +481,8 @@ _EXTRA_KEYWORDS = {
     "nothing": "Nothing", "empty": "Empty", "null": "Null",
     "mod": "Mod", "eqv": "Eqv", "imp": "Imp", "is": "Is",
 }
+for _w in COMMAND_ONLY_KEYWORDS:  # D23：UBound/Replace 補高亮+補全
+    _EXTRA_KEYWORDS.setdefault(_w.lower(), _w)
 KEYWORD_SPELLING = {**_EXTRA_KEYWORDS,
                     **{w.lower(): w for w in SYNTAX_KEYWORDS}}
 KEYWORDS = set(KEYWORD_SPELLING)
@@ -467,7 +529,7 @@ _ICON_MAP = {
     "shield": ("tb_shield", 1, 1), "member": ("tb_member", 1, 1),
     "library": ("tb_library", 1, 1), "learn": ("tb_learn", 1, 1),
     "script": ("rail_script", 1, 1), "ui": ("rail_ui", 1, 1),
-    "attach": ("rail_attach", 1, 1), "props": ("interface", 2, 1),
+    "attach": ("rail_attach", 1, 1),  # rail_*_full 含文字會與標籤重複 "props": ("interface", 2, 1),
 }
 _ICON_FALLBACK = {"new": "＋", "open": "▤", "save": "▣", "save_exit": "▣",
                   "debug": "▸", "record": "●", "picker": "◎",
@@ -504,28 +566,28 @@ def _small_icon(name, master=None, zoom=1, sub=1):
 class _BigButton(tk.Frame):
     """大 icon 按鈕：原版 icon 在上、文字在下（照原版工具列）。"""
 
-    def __init__(self, parent, icon, text, command, width=72, bg=None,
+    def __init__(self, parent, icon, text, command, width=72, bg=None,  # video6 鈕 pitch 約72-80
                  arrow=False, tip=None):
         self._bg = bg or COLOR_BG
-        super().__init__(parent, bg=self._bg, width=width, height=70)
+        super().__init__(parent, bg=self._bg, width=width, height=74)  # video6 工具列高約76
         self.pack_propagate(False)
         self._command = command
         self._icon_img = _orig_icon(icon, master=self)
         if self._icon_img is not None:
             self.icon_label = tk.Label(self, image=self._icon_img,
-                                       bg=self._bg, height=38)
+                                       bg=self._bg, height=42)
         else:
             self.icon_label = tk.Label(
                 self, text=_ICON_FALLBACK.get(icon, "▣"),
                 font=("微軟正黑體", 20), bg=self._bg, height=2)
-        self.icon_label.pack(pady=(2, 0))
+        self.icon_label.pack(pady=(4, 0))
         self.canvas = self.icon_label      # 相容舊屬性名
-        self.label = tk.Label(self, text=text, font=FONT_SMALL, bg=self._bg)
+        self.label = tk.Label(self, text=text, font=FONT, bg=self._bg)  # video6 標籤字高約15px
         self.label.pack()
         if arrow:   # 原版打開/發佈右側小下拉箭頭（chang 截圖 x≈128/575）
             self.arrow_label = tk.Label(self, text="▾", font=FONT_SMALL,
                                         bg=self._bg)
-            self.arrow_label.place(relx=1.0, y=22, anchor="ne")
+            self.arrow_label.place(relx=1.0, y=30, anchor="ne", x=-2)  # video6 箭頭在 icon 右下
             self.arrow_label.bind("<Button-1>", self._click)
         for widget in (self, self.icon_label, self.label):
             widget.bind("<Button-1>", self._click)
@@ -549,32 +611,98 @@ class _RailButton(tk.Frame):
     """左 icon 直欄按鈕（原版 rail 圖，選中綠底白字）。"""
 
     def __init__(self, parent, icon, text, command):
-        super().__init__(parent, bg="#d9d9d9", width=68, height=78)
+        super().__init__(parent, bg="#d8d8d8", width=76, height=86,  # video6 rail鈕76x86
+                         highlightthickness=1, highlightbackground="#d8d8d8")
         self.pack_propagate(False)
         self._command = command
         self._selected = False
         self._icon_img = _orig_icon(icon, master=self)
         if self._icon_img is not None:
             self.icon_label = tk.Label(self, image=self._icon_img,
-                                       bg="#d9d9d9", height=42)
+                                       bg="#d8d8d8", height=44)
         else:
             self.icon_label = tk.Label(
                 self, text=_ICON_FALLBACK.get(icon, "▣"),
-                font=("微軟正黑體", 20), bg="#d9d9d9", height=2)
-        self.icon_label.pack(pady=(6, 0))
+                font=("微軟正黑體", 20), bg="#d8d8d8", height=2)
+        self.icon_label.pack(pady=(4, 0))
         self.canvas = self.icon_label      # 相容舊屬性名
-        self.label = tk.Label(self, text=text, font=FONT_SMALL, bg="#d9d9d9")
+        self.label = tk.Label(self, text=text, font=FONT, bg="#d8d8d8")
         self.label.pack()
         for widget in (self, self.icon_label, self.label):
             widget.bind("<Button-1>", lambda _e: self._command())
 
     def set_selected(self, selected):
-        # chang 截圖：選中腳本欄底 #cce8ff、黑字（非綠底白字）
+        # video6 量測：選中底 #addfff（淺藍，非黃底；黃為腳本 icon 本身）、黑字
         self._selected = selected
-        bg = "#cce8ff" if selected else "#d9d9d9"
+        bg = "#addfff" if selected else "#d8d8d8"
+        self.configure(highlightbackground="#7fb8e8" if selected else "#d8d8d8")
         self.configure(bg=bg)
         self.icon_label.configure(bg=bg)
         self.label.configure(bg=bg, fg="black")
+
+
+class _BottomNotebook(tk.Frame):
+    """底部面板分頁容器：ttk Notebook 分頁列無法移到下方（clam
+    tabposition 無效），改 frame 堆疊+自繪底部標籤；API 相容既有
+    add/insert/forget/select/tab/tabs/bind 呼叫。"""
+
+    def __init__(self, parent, height=150):
+        super().__init__(parent, height=height, bg="white")
+        self.pack_propagate(False)
+        self.grid_propagate(False)
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self._tabs = []          # [(frame, text)]
+        self._current = None
+        self._changed_cb = None
+
+    def add(self, frame, text=""):
+        self._tabs.append((frame, text))
+        frame.grid(row=0, column=0, sticky="nsew", in_=self)
+        if self._current is None:
+            self.select(frame)
+        else:
+            frame.lower()
+
+    def insert(self, index, frame, text=""):
+        self._tabs = [(f, t) for f, t in self._tabs if f is not frame]
+        self._tabs.insert(index, (frame, text))
+        frame.grid(row=0, column=0, sticky="nsew", in_=self)
+        self.select(frame)
+
+    def forget(self, frame):
+        self._tabs = [(f, t) for f, t in self._tabs if f is not frame]
+        frame.grid_remove()
+        if self._current is frame and self._tabs:
+            self.select(self._tabs[0][0])
+
+    def tabs(self):
+        return [str(f) for f, _t in self._tabs]
+
+    def tab(self, tab_id, option=None):
+        for frame, text in self._tabs:
+            if str(frame) == str(tab_id):
+                return text if option == "text" else {"text": text}
+        return "" if option == "text" else {}
+
+    def select(self, tab_id=None):
+        if tab_id is None:
+            return str(self._current) if self._current is not None else ""
+        for frame, _text in self._tabs:
+            if str(frame) == str(tab_id) or frame is tab_id:
+                self._current = frame
+                frame.grid(row=0, column=0, sticky="nsew", in_=self)
+                frame.tkraise()
+                if self._changed_cb:
+                    self._changed_cb(None)
+                return str(frame)
+        return ""
+
+    def bind(self, sequence, func=None, add=None):
+        if sequence == "<<NotebookTabChanged>>":
+            self._changed_cb = func
+            return ""
+        return super().bind(sequence, func, add)
 
 
 class EditorWindow(tk.Toplevel):
@@ -621,21 +749,58 @@ class EditorWindow(tk.Toplevel):
         self._attach_snapshot = None
         self._attach_display = "詳細資訊"
         self.theme_name = _apply_editor_theme()
+        # Step14I 量測: 編輯器面板底#f3f3f3, clam預設#d9d9d9過暗(截圖主差異)
+        _st = ttk.Style(self)
+        _st.configure(".", background="#f3f3f3", foreground="#222222",
+                      font=FONT_SMALL)
+        _st.configure("TButton", background="#f0f0f0", padding=(8, 3))
+        _st.map("TButton", background=[("active", "#e5f1fb")])
+        _st.configure("TNotebook.Tab", background="#e9e9e9", padding=(10, 3))
+        _st.map("TNotebook.Tab", background=[("selected", "white")])
+        _st.configure("Treeview", background="white",
+                      fieldbackground="white", rowheight=20)
+        _st.map("Treeview", background=[("selected", "#cce8ff")],
+                foreground=[("selected", "black")])
         # Step7 腳本格式設定（DIALOG 238，讀 qmacro_py.ini）
         self.editor_settings = load_editor_settings()
         self._code_font = (self.editor_settings["font_family"],
                            self.editor_settings["font_size"])
         self._autosave_job = None
         self._stop_requested = False
-        self.title("按鍵精靈-%s" % (getattr(qscript, "description", "")
+        self.title("按鍵精靈 - %s" % (getattr(qscript, "description", "")
                                       or "未命名腳本"))
         self.configure(bg=COLOR_BG)
         set_window_icon(self)
         self._icon_refs = []          # 保留 PhotoImage 參照
-        self.geometry("1440x860")
-        self.minsize(1100, 640)
+        self.geometry("1280x900")  # video6 1284x906 含框
+        self.minsize(1024, 700)
         self.protocol("WM_DELETE_WINDOW", self._close)
 
+        # Step14K D19/D26：先讀 qmacro.ini（[SysHokey] 調試熱鍵、
+        # [MacroAttach] 附件檢視、[CEditMacroMainFrameLastPos] 位置）
+        self._qmacro_path = os.path.join(
+            os.path.dirname(os.path.abspath(CONFIG_PATH)), "qmacro.ini")
+        self._qmacro_data = load_qmacro_ini(self._qmacro_path) \
+            if load_qmacro_ini else {}
+        self._debug_hotkeys = {}
+        self._debug_hotkey_labels = {}
+        if qmacro_hotkeys is not None:
+            self._debug_hotkeys = qmacro_hotkeys(self._qmacro_data)
+            self._debug_hotkey_labels = {
+                k: v[2] for k, v in self._debug_hotkeys.items()}
+        if self._qmacro_data and qmacro_state is not None:
+            self._attach_display = qmacro_state(
+                self._qmacro_data)["attach_view_name"]
+        if self._qmacro_data and qmacro_window_rect is not None:
+            _rect = qmacro_window_rect(
+                self._qmacro_data, "CEditMacroMainFrameLastPos")
+            if _rect and 800 <= _rect["width"] <= self.winfo_screenwidth() \
+                    and 500 <= _rect["height"] <= \
+                    self.winfo_screenheight():
+                self.geometry("%dx%d+%d+%d" % (
+                    _rect["width"], _rect["height"],
+                    max(0, _rect["left"]), max(0, _rect["top"])))
+                self._restored_qmacro_rect = True
         self.bridge = UiBridge(self, trace_cb=self._append_output)
         self._build_toolbar()
         self._build_tab_bar()
@@ -647,6 +812,19 @@ class EditorWindow(tk.Toplevel):
         self.bind("<Destroy>", self._on_destroy)
         # 調試熱鍵 F5（STRING 32997「調試當前腳本（熱鍵：F5）」）
         self.bind("<F5>", lambda _e: self.debug_run())
+        # Step14K D26：單步/步過熱鍵讀 qmacro.ini [SysHokey]
+        # （StepIn=ScrollLock、StepOver=Shift+ScrollLock 預設）；
+        # 非 ScrollLock 的自訂 vk 本版視窗內綁定不支援，鈕標籤照顯示。
+        for _name, _func in (("step_in", self.debug_step),
+                             ("step_over", self.debug_step_over)):
+            _vk, _mod, _label = self._debug_hotkeys.get(
+                _name, (145, 0, "ScrollLock"))
+            if _vk == 145:
+                _seq = "<%sScroll_Lock>" % (
+                    ("Shift-" if _mod & 4 else "") +
+                    ("Control-" if _mod & 2 else "") +
+                    ("Alt-" if _mod & 1 else ""))
+                self.bind(_seq, lambda _e, f=_func: (f(), "break")[1])
         # 自動縮進熱鍵 F4（STRING 61892）
         self.bind("<F4>", lambda _e: self.auto_indent_action())
         # 保存熱鍵 Ctrl+S（STRING 32996 工具提示明載，原無綁定）
@@ -654,7 +832,8 @@ class EditorWindow(tk.Toplevel):
         self.bind("<Control-S>", lambda _e: (self.save(), "break")[1])
         if IMPORT_ERRORS:
             self._append_output("【模組載入警告】" + "；".join(IMPORT_ERRORS))
-        center_window(self, parent)
+        if not getattr(self, "_restored_qmacro_rect", False):
+            center_window(self, parent)
 
     # ------------------------------------------------ Step7 腳本格式設定
     def _apply_editor_settings(self):
@@ -764,27 +943,93 @@ class EditorWindow(tk.Toplevel):
 
     # ------------------------------------------------------------ 工具列
     def _build_toolbar(self):
-        # Step10：照原版截圖頂部藍色標題列（右上 設置/反饋）
-        header = tk.Frame(self, bg="#61a4bb", height=28)  # 截圖量測標題列28px #61a4bb
+        # video6 0s：標題列高約42、藍漸層 #6fb0c2->#5d9db2（tk Frame 無
+        # 漸層，改 Canvas 逐列畫漸層；OS 標題列仍在上方，Windows 真機
+        # 會多一列系統標題，tk 無法隱藏又保留工作列/縮放，明說差異）。
+        # 左小 icon+「按鍵精靈 - 我的腳本1」白粗字，右設置/反饋+視窗鈕
+        # （▽/—/□/×，各約42x26，皆可點：選單/最小化/最大化切換/關閉）。
+        header = tk.Canvas(self, height=40, highlightthickness=0,
+                           bg="#65a6ba")
         header.pack(fill="x")
-        header.pack_propagate(False)
-        self._header_title = tk.Label(
-            header, bg="#61a4bb", fg="white", font=FONT_BOLD,
-            text="按鍵精靈-%s" % (getattr(self.qscript, "description", "")
+        self._header_canvas = header
+
+        def draw_header(_event=None):
+            w = max(header.winfo_width(), 400)
+            header.delete("grad")
+            for y in range(40):
+                t = y / 39.0
+                r = int(0x72 + (0x5d - 0x72) * t)
+                g = int(0xb2 + (0x9d - 0xb2) * t)
+                b = int(0xc4 + (0xb2 - 0xc4) * t)
+                header.create_line(0, y, w, y, fill="#%02x%02x%02x" % (r, g, b),
+                                   tags="grad")
+            header.tag_lower("grad")
+            # 右側視窗鈕位置隨寬度
+            for i, tag in enumerate(("win_menu", "win_min", "win_max",
+                                     "win_close")):
+                x1 = w - 8 - (4 - i) * 44
+                header.coords(tag + "_bg", x1, 7, x1 + 42, 33)
+                header.coords(tag + "_tx", x1 + 21, 20)
+            header.coords("hdr_feedback", w - 216, 20)
+            header.coords("hdr_settings", w - 262, 20)
+        self._draw_header = draw_header
+        icon = _small_icon("app_small", master=self, sub=2)
+        if icon is not None:
+            self._icon_refs.append(icon)
+            header.create_image(20, 20, image=icon)
+        self._header_title_id = header.create_text(
+            38, 20, anchor="w", fill="white",
+            font=("微軟正黑體", 12, "bold"),
+            text="按鍵精靈 - %s" % (getattr(self.qscript, "description", "")
                                     or "未命名腳本"))
-        self._header_title.pack(side="left", padx=8)
-        for text, func in (("反饋", self._feedback_action),
-                           ("設置", self._settings_action)):
-            lb = tk.Label(header, text=text, bg="#61a4bb", fg="white",
-                          font=FONT_SMALL, cursor="hand2")
-            lb.pack(side="right", padx=8)
-            lb.bind("<Button-1>", lambda _e, f=func: f())
-        bar = tk.Frame(self, bg="#f5f5f5")  # 截圖工具列底 #f5f5f5 高77px
+
+        class _HeaderTitle:
+            """相容 _header_title.configure(text=...) 既有呼叫。"""
+            def __init__(self, canvas, item):
+                self._canvas, self._item = canvas, item
+
+            def configure(self, text=None, **_kw):
+                if text is not None:
+                    self._canvas.itemconfigure(self._item, text=text)
+
+            def cget(self, key):
+                return self._canvas.itemcget(self._item, key)
+        self._header_title = _HeaderTitle(header, self._header_title_id)
+        for tag, text, func in (("hdr_settings", "設置",
+                                 self._settings_action),
+                                ("hdr_feedback", "反饋",
+                                 self._feedback_action)):
+            header.create_text(0, 20, text=text, fill="white", font=FONT,
+                               tags=tag)
+            header.tag_bind(tag, "<Button-1>", lambda _e, f=func: f())
+            header.tag_bind(tag, "<Enter>",
+                            lambda _e: header.configure(cursor="hand2"))
+        for tag, glyph, func in (
+                ("win_menu", "▽", self._window_menu),
+                ("win_min", "—", lambda: self.iconify()),
+                ("win_max", "□", self._toggle_maximize),
+                ("win_close", "×", self._close)):
+            header.create_rectangle(0, 7, 42, 33, fill="#6da9bd",
+                                    outline="#4f8296", tags=(tag, tag + "_bg"))
+            header.create_text(21, 20, text=glyph, fill="white",
+                               font=("微軟正黑體", 11, "bold"),
+                               tags=(tag, tag + "_tx"))
+            header.tag_bind(tag, "<Button-1>", lambda _e, f=func: f())
+            header.tag_bind(tag, "<Enter>", lambda _e, t=tag:
+                            (header.itemconfigure(t + "_bg",
+                                                  fill="#8fc3d4"),
+                             header.configure(cursor="hand2")))
+            header.tag_bind(tag, "<Leave>", lambda _e, t=tag:
+                            header.itemconfigure(t + "_bg", fill="#6da9bd"))
+        header.bind("<Configure>", draw_header)
+        self._maximized = False
+        self._restore_geometry = None
+        # video6 工具列：高約76、白->#e8e8e8 漸層（平色取 #f4f4f4，
+        # 按鈕底同色）、大 icon 48x33+文字在下、分隔線在保存退出後與
+        # 發佈後、打開/保存/發佈右下小箭頭（神盾無箭頭，舊版誤加）。
+        bar = tk.Frame(self, bg="#f4f4f4", height=76)
         bar.pack(fill="x", padx=0, pady=0)
-        # Step10 工具列順序照原版截圖
-        # 工具提示照 STRING 原文：新建 32994/打開 32995/保存 32996/
-        # 保存退出 33006/調試 32997/錄製 32978/抓抓 32980/發佈 33019/
-        # 神盾 32982/資源庫 33050/學習中心 33020/會員 32981
+        bar.pack_propagate(False)
         buttons = [
             ("new", "新建", self.new_script_action, "新建一個腳本檔案"),
             ("open", "打開", self._open_menu, "打開一個腳本檔案"),
@@ -806,26 +1051,49 @@ class EditorWindow(tk.Toplevel):
         ]
         self._toolbar_buttons = {}
         for icon, text, func, tip in buttons:
-            if icon in ("debug", "shield"):   # 截圖分組直線分隔
-                tk.Frame(bar, bg="#d4d4d4", width=1).pack(
-                    side="left", fill="y", pady=6)
-            # 截圖打開/保存/發佈右側皆有小下拉箭頭（保存原漏）
-            btn = _BigButton(bar, icon, text, func, bg="#f5f5f5",
-                             arrow=icon in ("open", "save", "publish", "shield"),
+            if icon in ("debug", "shield"):   # video6 分組直線分隔
+                tk.Frame(bar, bg="#c9c9c9", width=1).pack(
+                    side="left", fill="y", pady=8, padx=6)
+            btn = _BigButton(bar, icon, text, func, bg="#f4f4f4",
+                             width=80 if icon in ("save_exit", "library",
+                                                 "learn") else 72,
+                             arrow=icon in ("open", "save", "publish"),
                              tip=tip)
             btn.pack(side="left", padx=1)
             self._toolbar_buttons[icon] = btn
-        # Step6 錄製選項（MENU 159）：錄製按鈕右鍵勾選
         record_btn = self._toolbar_buttons["record"]
         for widget in (record_btn, record_btn.icon_label, record_btn.label):
             widget.bind("<Button-3>", self._record_options_menu)
-        # 原版工具列右側空白（截圖 x>900 無按鈕）；調試控制移底部
-        # DIALOG 182 區，狀態文字放工具列右端灰字
+        # video6 工具列右側空白（無狀態字）；status 保留屬性供各處
+        # configure，但不顯示（訊息另走底部腳本資訊/調試資訊）。
         self.status = tk.Label(bar, text="就緒", font=FONT_SMALL,
-                               bg="#f5f5f5", fg="#555555", anchor="e")
-        self.status.pack(side="right", padx=10)
-        ttk.Separator(self).pack(fill="x", pady=(0, 0))
+                               bg="#f4f4f4", fg="#555555", anchor="e")
+        tk.Frame(self, bg="#c9c9c9", height=1).pack(fill="x")
 
+    def _window_menu(self):
+        menu = tk.Menu(self, tearoff=0, font=FONT)
+        menu.add_command(label="還原", command=self._toggle_maximize)
+        menu.add_command(label="最小化", command=self.iconify)
+        menu.add_command(label="最大化", command=self._toggle_maximize)
+        menu.add_separator()
+        menu.add_command(label="關閉", command=self._close)
+        menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+        return menu
+
+    def _toggle_maximize(self):
+        if self._maximized:
+            if self._restore_geometry:
+                self.geometry(self._restore_geometry)
+            self._maximized = False
+        else:
+            self._restore_geometry = self.geometry()
+            try:
+                self.state("zoomed")     # Windows
+            except tk.TclError:
+                self.geometry("%dx%d+0+0" % (self.winfo_screenwidth(),
+                                             self.winfo_screenheight()))
+            self._maximized = True
+        return self._maximized
 
     # ------------------------------------------ Step13 多腳本分頁
     @staticmethod
@@ -841,25 +1109,25 @@ class EditorWindow(tk.Toplevel):
         """工具列下方分頁列（video2 f005-f010）：單一腳本時不顯示
         （f001-f004 無分頁列），多分頁才出現；左/右捲動箭頭在兩端，
         當前分頁右端紅底白×關閉鈕（非當前分頁無×，照影片）。"""
-        bar = tk.Frame(self, bg="#e9e9e9", height=0)
+        bar = tk.Frame(self, bg="#f0f0f0", height=0)  # video6 分頁列淺灰
         bar.pack(fill="x")
         bar.pack_propagate(False)
         self._tab_bar = bar
         self._tab_left_arrow = tk.Label(
-            bar, text="◀", font=FONT_SMALL, bg="#e9e9e9", fg="#888888",
+            bar, text="◀", font=FONT_SMALL, bg="#f0f0f0", fg="#444444",
             cursor="hand2", width=2)
         self._tab_left_arrow.pack(side="left", padx=(4, 0))
         self._tab_left_arrow.bind("<Button-1>",
                                   lambda _e: self.scroll_tabs(-1))
         _Tooltip(self._tab_left_arrow, "向左捲動分頁")
         self._tab_right_arrow = tk.Label(
-            bar, text="▶", font=FONT_SMALL, bg="#e9e9e9", fg="#888888",
+            bar, text="▶", font=FONT_SMALL, bg="#f0f0f0", fg="#444444",
             cursor="hand2", width=2)
         self._tab_right_arrow.pack(side="right", padx=(0, 4))
         self._tab_right_arrow.bind("<Button-1>",
                                    lambda _e: self.scroll_tabs(1))
         _Tooltip(self._tab_right_arrow, "向右捲動分頁")
-        self._tab_holder = tk.Frame(bar, bg="#e9e9e9")
+        self._tab_holder = tk.Frame(bar, bg="#f0f0f0")
         self._tab_holder.pack(side="left", fill="both", expand=True,
                               padx=(18, 0))
         self._tab_icon = _small_icon("rail_script", master=self, sub=3)
@@ -889,7 +1157,22 @@ class EditorWindow(tk.Toplevel):
         if not hasattr(self, "_tab_bar"):
             return
         multi = len(self._tabs) > 1
-        self._tab_bar.configure(height=26 if multi else 0)
+        self._tab_bar.configure(height=25 if multi else 0)  # video6 分頁列高約25
+        if not multi:
+            self._tab_bar.pack_forget()  # 單一腳本整列消失（video6 0s）
+            for w in (self._tab_left_arrow, self._tab_right_arrow,
+                      self._tab_holder):
+                w.pack_forget()
+        elif not self._tab_bar.winfo_ismapped():
+            body = getattr(self, "_body", None)
+            if body is not None:
+                self._tab_bar.pack(fill="x", before=body)
+            else:
+                self._tab_bar.pack(fill="x")
+            self._tab_left_arrow.pack(side="left", padx=(4, 0))
+            self._tab_right_arrow.pack(side="right", padx=(0, 4))
+            self._tab_holder.pack(side="left", fill="both", expand=True,
+                                  padx=(18, 0))
         for widget in self._tab_holder.winfo_children():
             widget.destroy()
         self._tab_widgets = []
@@ -910,7 +1193,7 @@ class EditorWindow(tk.Toplevel):
         end = min(len(self._tabs), self._tab_scroll + visible)
         for index in range(self._tab_scroll, end):
             active = index == self._tab_index
-            bg = "white" if active else "#dedede"
+            bg = "white" if active else "#e8e8e8"  # video6 當前白/非當前淺灰
             frame = tk.Frame(self._tab_holder, bg=bg, relief="ridge",
                              borderwidth=1, cursor="hand2", height=24)
             frame.pack(side="left", padx=(2, 0), pady=1)
@@ -927,7 +1210,7 @@ class EditorWindow(tk.Toplevel):
             label.pack(side="left", padx=(0, 4))
             close = None
             if active:   # 紅×只在當前分頁（video2 f007/f010）
-                close = tk.Label(frame, text="×", bg="#c00000", fg="white",
+                close = tk.Label(frame, text="×", bg="#d42a2a", fg="white",  # video6 紅×
                                  font=(FONT_SMALL[0], FONT_SMALL[1], "bold"),
                                  cursor="hand2", width=2)
                 close.pack(side="left", padx=(2, 3), pady=2)
@@ -1330,13 +1613,27 @@ class EditorWindow(tk.Toplevel):
             ("製作加密腳本", self._encrypt_action, "lock")])
 
     def _export_script_action(self):
-        # STRING 62081/62080 導出結果文字
+        # MENU 348 導出腳本；STRING 62081/62080 導出結果文字。
+        # Step14 接線：舊版只保存+訊息，未真的導出檔案。
         if not self.save():
             return
+        path = getattr(self.qscript, "path", "") or ""
+        target = filedialog.asksaveasfilename(
+            title="導出腳本", defaultextension=".Q",
+            filetypes=[("按鍵精靈腳本", "*.Q"), ("所有檔案", "*.*")],
+            initialfile=os.path.basename(path), parent=self)
+        if not target:
+            return
+        try:
+            shutil.copyfile(path, target)
+        except OSError as exc:
+            messagebox.showerror("導出腳本", "導出失敗：%s" % exc,
+                                 parent=self)
+            return
+        self.status.configure(text="已導出腳本：%s" % target)
         messagebox.showinfo(
             "導出腳本",
-            "導出腳本成功！腳本的腳本檔案名是%s" % (
-                getattr(self.qscript, "path", "") or ""), parent=self)
+            "導出腳本成功！腳本的腳本檔案名是%s" % target, parent=self)
 
     def _simpleyou_action(self):
         messagebox.showinfo(
@@ -1345,16 +1642,85 @@ class EditorWindow(tk.Toplevel):
             "溫馨提示：證書可在簡單游作者後臺下載。", parent=self)
 
     def _encrypt_action(self):
+        # MENU 348 製作加密腳本。Step14 接線：與主視窗同一 .Qe 簡單
+        # 封裝（base64，非原版 qme 加密格式，明說降級）。
+        if not self.save():
+            return
+        path = getattr(self.qscript, "path", "") or ""
+        target = filedialog.asksaveasfilename(
+            title="製作加密腳本", defaultextension=".Qe",
+            filetypes=[("加密腳本", "*.Qe"), ("所有檔案", "*.*")],
+            initialfile=os.path.splitext(os.path.basename(path))[0]
+            + ".Qe", parent=self)
+        if not target:
+            return
+        try:
+            import base64 as _b64
+            with open(path, "rb") as fh:
+                data = _b64.b64encode(fh.read())
+            with open(target, "wb") as fh:
+                fh.write(b"QM-PY-ENCRYPTED-1\n" + data)
+        except OSError as exc:
+            messagebox.showerror("製作加密腳本", "失敗：%s" % exc,
+                                 parent=self)
+            return
+        self.status.configure(text="已製作加密腳本：%s" % target)
         messagebox.showinfo(
             "製作加密腳本",
-            "把您的腳本加密後形成qme格式的檔。加密的腳本可以執行，"
-            "但不能看到原始程式碼。\n本復刻版未實作加密格式。", parent=self)
+            "已輸出：%s\n（本復刻版簡單封裝格式，非原版加密格式，"
+            "原版按鍵精靈無法直接開啟；本程式可開啟運行。）" % target,
+            parent=self)
 
     def _share_action(self):
-        messagebox.showinfo(
-            "分享腳本源碼",
-            "原版分享為線上服務；本復刻版不連網，"
-            "請用「發佈」打包小精靈或直接傳送 .Q 檔。", parent=self)
+        # DIALOG 184 分享腳本源碼：原版連網頁面（僅「請稍侯...」），
+        # 本復刻版不連網，本地顯示源碼供複製/存檔（降級）。
+        # Step14 接線：舊版只彈訊息。
+        self._sync_to_qscript()
+        win = tk.Toplevel(self)
+        win.title("分享腳本源碼")
+        win.configure(bg=COLOR_BG)
+        win.geometry("690x610")
+        win.transient(self)
+        set_window_icon(win)
+        tk.Label(win, text=getattr(self.qscript, "description", "")
+                 or "未命名腳本", font=FONT_BOLD, bg=COLOR_BG).pack(
+                     anchor="w", padx=10, pady=(8, 4))
+        text = tk.Text(win, font=FONT, wrap="none", bg="white",
+                       relief="sunken", borderwidth=1)
+        text.insert("1.0", self.get_code())
+        text.pack(fill="both", expand=True, padx=10, pady=4)
+        bar = tk.Frame(win, bg=COLOR_BG)
+        bar.pack(fill="x", padx=10, pady=8)
+
+        def copy_all():
+            self.clipboard_clear()
+            self.clipboard_append(text.get("1.0", "end-1c"))
+            self.status.configure(text="腳本源碼已複製到剪貼板。")
+
+        def save_file():
+            target = filedialog.asksaveasfilename(
+                title="分享腳本源碼", defaultextension=".Q",
+                filetypes=[("按鍵精靈腳本", "*.Q"), ("文字檔", "*.txt")],
+                parent=win)
+            if target:
+                try:
+                    with open(target, "w", encoding="utf-8") as fh:
+                        fh.write(text.get("1.0", "end-1c"))
+                    self.status.configure(
+                        text="已保存腳本源碼：%s" % target)
+                except OSError as exc:
+                    messagebox.showerror("分享腳本源碼",
+                                         "失敗：%s" % exc, parent=win)
+        copy_btn = ttk.Button(bar, text="複製到剪貼板", command=copy_all)
+        copy_btn.pack(side="left", padx=4)
+        save_btn = ttk.Button(bar, text="保存為檔案", command=save_file)
+        save_btn.pack(side="left", padx=4)
+        close_btn = ttk.Button(bar, text="關閉", command=win.destroy)
+        close_btn.pack(side="right", padx=4)
+        center_window(win, self)
+        _dialog_keys(win, [text, copy_btn, save_btn, close_btn],
+                     focus=text, on_escape=win.destroy)
+        return win
 
     # ------------------------------------------------ Step13 神盾
     def _shield_controller(self):
@@ -1422,17 +1788,17 @@ class EditorWindow(tk.Toplevel):
     # ------------------------------------------------------------ 主體版面
     def _build_body(self):
         body = ttk.Frame(self)
-        body.pack(fill="both", expand=True, padx=4, pady=4)
+        body.pack(fill="both", expand=True, padx=0, pady=0)  # video6 貼邊
         body.rowconfigure(0, weight=1)
         body.rowconfigure(1, weight=0)
         # chang 截圖量測(1918px)：左欄75/命令面板370/中央1175/右298
         body.columnconfigure(0, weight=0)
-        body.columnconfigure(1, weight=42, minsize=330)
-        body.columnconfigure(2, weight=118, minsize=500)
-        body.columnconfigure(3, weight=30, minsize=260)
+        body.columnconfigure(1, weight=0, minsize=362)  # video6 左面板約362@1284
+        body.columnconfigure(2, weight=100, minsize=480)
+        body.columnconfigure(3, weight=0, minsize=292)  # video6 右欄含icon條約292
         self._body = body
 
-        rail = tk.Frame(body, bg="#d9d9d9", width=72)  # 截圖左欄約75px #d9d9d9
+        rail = tk.Frame(body, bg="#d8d8d8", width=92)  # video6 rail寬92底#d8d8d8
         rail.grid(row=0, column=0, sticky="ns")
         rail.pack_propagate(False)
         self._rail_buttons = {}
@@ -1442,12 +1808,13 @@ class EditorWindow(tk.Toplevel):
                                  ("attach", "attach", "附件")):
             btn = _RailButton(rail, icon, text,
                               lambda m=mode: self._switch_left(m))
-            btn.pack(pady=4)
+            btn.pack(pady=(6, 2), padx=8)
             self._rail_buttons[mode] = btn
 
         # 左側面板（堆疊切換）
         self._left_holder = ttk.Frame(body)
-        self._left_holder.grid(row=0, column=1, sticky="nsew", padx=(2, 4))
+        self._left_holder.grid(row=0, column=1, sticky="nsew", padx=(0, 2))
+        self._left_holder.grid_propagate(False)  # Step14I 左欄固定355,表單req417不撐大
         self._left_holder.rowconfigure(0, weight=1)
         self._left_holder.columnconfigure(0, weight=1)
         self._left_panels = {}
@@ -1476,7 +1843,7 @@ class EditorWindow(tk.Toplevel):
 
         # 右側腳本屬性
         self._right_holder = ttk.Frame(body)
-        self._right_holder.grid(row=0, column=3, sticky="nsew", padx=(4, 0))
+        self._right_holder.grid(row=0, column=3, sticky="nsew", padx=(2, 0))
         self._build_right(self._right_holder)
         # 底部幫助/調試區只在中央+右側下方（截圖 x≈490 起，左欄通高）
         self._bottom_holder = ttk.Frame(body)
@@ -1530,8 +1897,8 @@ class EditorWindow(tk.Toplevel):
     # ------------------------------------------------------------ 左：命令面板
     def _thin_scrollbar(self, parent, orient="vertical", command=None):
         """細捲軸（影片幀 f001-f019：約11px、淺灰軌、灰色滑塊、上下小箭頭）。"""
-        return tk.Scrollbar(parent, orient=orient, command=command, width=11,
-                            troughcolor="#f2f2f2", bg="#bdbdbd",
+        return tk.Scrollbar(parent, orient=orient, command=command, width=12,
+                            troughcolor="#e6e6e6", bg="#c4c4c4",
                             activebackground="#9a9a9a", relief="flat",
                             borderwidth=0, elementborderwidth=0,
                             highlightthickness=0)
@@ -1561,9 +1928,15 @@ class EditorWindow(tk.Toplevel):
     def _build_commands_panel(self):
         panel = ttk.Frame(self._left_holder)
         self._left_panels["commands"] = panel
-        self._left_title_label = ttk.Label(panel, text="基本命令",
-                                           font=FONT_SMALL)
-        self._left_title_label.pack(anchor="w", padx=6, pady=(2, 0))
+        # video6 左欄標題列：高約26、淺灰漸層（平色 #e7e7e7）、右端圖釘
+        head = tk.Frame(panel, bg="#e7e7e7", height=26)
+        head.pack(fill="x")
+        head.pack_propagate(False)
+        self._left_title_label = tk.Label(head, text="基本命令", font=FONT,
+                                          bg="#e7e7e7", fg="#222222")
+        self._left_title_label.pack(side="left", padx=8)
+        tk.Label(head, text="📌", font=FONT_SMALL, bg="#e7e7e7").pack(
+            side="right", padx=8)
         notebook = ttk.Notebook(panel)
         self._cmd_notebook = notebook
         notebook.pack(fill="both", expand=True)
@@ -1646,46 +2019,65 @@ class EditorWindow(tk.Toplevel):
                         "其它命令": ("tools", 3),
                         "插件命令": ("box", 3)}
 
-    def _accordion(self, parent, title, expanded=True):
-        """區段標題列：影片幀標題列高約28px底#b5bed6、標題置中、右端圓圈箭頭；
-        六區預設全展開連續捲動（f001-f015），點標題只收合該區（f016），
-        非互斥手風琴。回傳內容 frame。"""
-        holder = ttk.Frame(parent)
-        holder.pack(fill="x", padx=6, pady=3)
-        body = ttk.Frame(holder, relief="groove", borderwidth=1)
+    def _accordion(self, parent, title, expanded=False):
+        """區段標題：video6 0s 六區預設全收合（舊版全展開為主差異），
+        灰藍圓角鈕高30底#b5bed3、標題置中、右雙圈下拉箭頭（收合
+        雙圈⌄/展開雙圈⌃，Canvas 自繪圓角+雙圈）；點標題只開合該區。
+        內容區白底內縮，展開後表單在鈕下方。回傳內容 frame。"""
+        holder = tk.Frame(parent, bg="white")
+        holder.pack(fill="x", padx=16, pady=3)
+        body = tk.Frame(holder, bg="white")  # video7 展開區白底無框
         state = {"open": expanded}
         if not hasattr(self, "_accordions"):
             self._accordions = []
         entry = {"title": title, "state": state, "body": body,
                  "header": None, "arrow": None}
         self._accordions.append(entry)
+        header = tk.Canvas(holder, height=30, bg="white",
+                           highlightthickness=0, cursor="hand2")
+        header.pack(fill="x")
+
+        def draw(_event=None):
+            w = max(header.winfo_width(), 120)
+            header.delete("all")
+            # 圓角矩形（arc+rect 拼）
+            r, h = 7, 30
+            for x0, y0 in ((0, 0), (w - 2 * r, 0), (0, h - 2 * r),
+                           (w - 2 * r, h - 2 * r)):
+                header.create_oval(x0, y0, x0 + 2 * r, y0 + 2 * r,
+                                   fill="#b5bed3", outline="#8a93ad")
+            header.create_rectangle(r, 0, w - r, h, fill="#b5bed3",
+                                    outline="")
+            header.create_rectangle(0, r, w, h - r, fill="#b5bed3",
+                                    outline="")
+            header.create_line(r, 0, w - r, 0, fill="#8a93ad")
+            header.create_line(r, h - 1, w - r, h - 1, fill="#8a93ad")
+            header.create_text(w / 2, h / 2, text=title, font=FONT_BOLD,
+                               fill="#222222")
+            # 右雙圈箭頭：外圈+內圈+⌄/⌃
+            cx, cy = w - 26, h / 2
+            header.create_oval(cx - 9, cy - 9, cx + 9, cy + 9,
+                               outline="#6d7690")
+            header.create_oval(cx - 6, cy - 6, cx + 6, cy + 6,
+                               outline="#6d7690")
+            header.create_text(cx, cy, text="⌃" if state["open"] else "⌄",
+                               font=(FONT_SMALL[0], 10, "bold"),
+                               fill="#444444")
 
         def toggle():
-            state["open"] = not state["open"]  # 只收合本區，不影響其他區
-            arrow.configure(text="⌃" if state["open"] else "⌄")
+            state["open"] = not state["open"]  # 只開合本區，不影響其他區
+            draw()
             if state["open"]:
-                body.pack(fill="x")
+                body.pack(fill="x", pady=(2, 0))
             else:
                 body.pack_forget()
-
-        header = tk.Frame(holder, bg="#b5bed6", height=28,
-                          relief="ridge", borderwidth=1, cursor="hand2")
-        header.pack(fill="x")
-        header.pack_propagate(False)
-        title_lb = tk.Label(header, text=title, font=FONT_BOLD,
-                            bg="#b5bed6", fg="#222222")
-        title_lb.place(relx=0.5, rely=0.5, anchor="center")
-        arrow = tk.Label(header, text="⌃" if expanded else "⌄",
-                         font=(FONT_SMALL[0], 13, "bold"), bg="#b5bed6",
-                         fg="#444444")
-        arrow.place(relx=1.0, rely=0.5, anchor="e", x=-8)
-        for widget in (header, title_lb, arrow):
-            widget.bind("<Button-1>", lambda _e: toggle())
-        entry["header"] = header
-        entry["arrow"] = arrow
         entry["toggle"] = toggle
+        entry["header"] = header
+        entry["arrow"] = header
+        header.bind("<Configure>", draw)
+        header.bind("<Button-1>", lambda _e: toggle())
         if expanded:
-            body.pack(fill="x")
+            body.pack(fill="x", pady=(2, 0))
         return body
 
     def _form_row(self, parent, label=None):
@@ -1703,14 +2095,16 @@ class EditorWindow(tk.Toplevel):
         return var
 
     def _insert_button(self, parent, func):
-        ttk.Button(parent, text="插入→", width=7, command=func).pack(
-            side="right", padx=2)
+        # video7 每組右側小灰藍鈕「插入→」約52x22
+        tk.Button(parent, text="插入→", font=FONT_SMALL, bg="#c9cfe0",
+                  activebackground="#dde3f2", relief="ridge", borderwidth=1,
+                  command=func).pack(side="right", padx=2, ipadx=4, ipady=1)
 
     def _build_basic_commands(self, parent):
-        canvas = tk.Canvas(parent, bg="#f3f3f3", highlightthickness=0)  # 截圖左面板底
+        canvas = tk.Canvas(parent, bg="white", highlightthickness=0)  # video6 左內容白底內縮
         scrollbar = self._thin_scrollbar(parent, command=canvas.yview)
         self._basic_canvas = canvas
-        inner = ttk.Frame(canvas)
+        inner = tk.Frame(canvas, bg="white")
         self._basic_inner = inner
         inner.bind("<Configure>",
                    lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -1723,7 +2117,7 @@ class EditorWindow(tk.Toplevel):
         self._basic_scrollbar = scrollbar
 
         # ---- 鍵盤命令（Step10 表單欄位照原版截圖）
-        sec = self._accordion(inner, "鍵盤命令", expanded=True)
+        sec = self._accordion(inner, "鍵盤命令")  # video6 預設收合
         head = ttk.Frame(sec)
         head.pack(fill="x", padx=8, pady=(4, 0))
         for text, w in (("按鍵", 10), ("類型", 8), ("執行次數", 8)):
@@ -1760,11 +2154,12 @@ class EditorWindow(tk.Toplevel):
         ttk.Label(row, text="= 按鍵碼", font=FONT_SMALL).pack(side="left", padx=2)
         self._kb_query_result = ttk.Label(row, text="", font=FONT, width=5)
         self._kb_query_result.pack(side="left", padx=2)
-        ttk.Button(row, text="查詢", width=6,
-                   command=self._query_keycode).pack(side="right", padx=2)
+        # 原圖查詢按鍵碼無「查詢」鈕：輸入即時顯示（同查詢滑鼠代碼）
+        self._kb_query.trace_add(
+            "write", lambda *_a: self._query_keycode())
         links = ttk.Frame(sec)
         links.pack(anchor="w", padx=8, pady=(4, 4))
-        for _txt in ("如何選擇模擬方式", "如何使用鍵盤命令", "例子"):
+        for _txt in ("如何選擇模擬方式", "如何使用鍵盤命令？", "例子"):  # video7
             _lb = tk.Label(links, text=_txt, font=FONT_SMALL,
                            foreground="#0000cc", cursor="hand2", underline=True)
             _lb.pack(side="left", padx=(0, 10))
@@ -1793,8 +2188,15 @@ class EditorWindow(tk.Toplevel):
                   font=FONT_SMALL).pack(anchor="w", padx=8)
         row = self._form_row(sec)
         self._ms_point = ttk.Combobox(row, values=[], width=20, font=FONT)
+        # video7 顯示抓取預設 P1：X=358 Y=230；但未實際抓取/編輯前
+        # 不可插入（保留工人C 原則，防插入假座標），抓取或改值後更新
         self._ms_point.set("P1：X=358 Y=230")
+        self._ms_point_preset = True
         self._ms_point.pack(side="left", padx=2)
+        self._ms_point.bind("<KeyRelease>", lambda _e:
+                            setattr(self, "_ms_point_preset", False))
+        self._ms_point.bind("<<ComboboxSelected>>", lambda _e:
+                            setattr(self, "_ms_point_preset", False))
         self._insert_button(row, self._insert_moveto)
         ttk.Label(sec, text="在[其他命令]中可以設定模擬方式", font=FONT_SMALL,
                   foreground="#333333").pack(anchor="w", padx=8, pady=2)
@@ -1907,10 +2309,13 @@ class EditorWindow(tk.Toplevel):
         # ---- 控制命令（影片 f004/f005、DIALOG 151 原文欄位）
         sec = self._accordion(inner, "控制命令")
         row = self._form_row(sec, "如果點")
-        self._ctl_point = ttk.Combobox(row, values=["P1：X=358 Y=230"],
+        self._ctl_point = ttk.Combobox(row, values=[],
                                        width=16, font=FONT)
-        self._ctl_point.set("P1：X=358 Y=230")
+        self._ctl_point.set("P1：X=358 Y=230")  # video7 預設顯示（同上原則）
+        self._ctl_preset = True
         self._ctl_point.pack(side="left", padx=2)
+        self._ctl_point.bind("<KeyRelease>", lambda _e:
+                             setattr(self, "_ctl_preset", False))
         ttk.Label(row, text="的顏色", font=FONT_SMALL).pack(side="left", padx=2)
         row = self._form_row(sec)
         self._ctl_color_mode = ttk.Combobox(
@@ -1918,13 +2323,13 @@ class EditorWindow(tk.Toplevel):
             state="readonly", width=4, font=FONT)
         self._ctl_color_mode.current(0)
         self._ctl_color_mode.pack(side="left", padx=2)
-        self._ctl_swatch = tk.Label(row, text="  ", bg="#f2f2f2",
+        self._ctl_swatch = tk.Label(row, text="  ", bg="#000000",  # video7 黑色塊
                                     relief="solid", borderwidth=1)
         self._ctl_swatch.pack(side="left", padx=2)
-        self._ctl_color_var = tk.StringVar(value="P1：F2F2F2")
+        self._ctl_color_var = tk.StringVar(value="P1：F2F2F2")  # video7 預設顯示
         self._ctl_color = ttk.Combobox(
             row, textvariable=self._ctl_color_var,
-            values=["P1：F2F2F2"], width=12, font=FONT)
+            values=[], width=12, font=FONT)
         self._ctl_color.pack(side="left", padx=2)
         self._ctl_color_var.trace_add("write", lambda *a: self._ctl_swatch_bg())
         ttk.Label(row, text="則執行", font=FONT_SMALL).pack(side="left")
@@ -1959,7 +2364,8 @@ class EditorWindow(tk.Toplevel):
                         value="Goto").pack(anchor="w")
         ttk.Radiobutton(col, text="調用副程式", variable=self._ctl_jump_mode,
                         value="Call").pack(anchor="w")
-        self._ctl_label = self._entry(row, 13, "")
+        self._ctl_label = ttk.Combobox(row, values=[], width=13, font=FONT)  # video7 下拉
+        self._ctl_label.pack(side="left", padx=2)
         self._insert_button(row, lambda: self._insert_control_jump("jump"))
         ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
         self._ctl_def_mode = tk.StringVar(value="Rem")
@@ -1971,7 +2377,8 @@ class EditorWindow(tk.Toplevel):
                         value="Rem").pack(anchor="w")
         ttk.Radiobutton(col, text="副程式", variable=self._ctl_def_mode,
                         value="Sub").pack(anchor="w")
-        self._ctl_def_label = self._entry(row, 13, "")
+        self._ctl_def_label = ttk.Combobox(row, values=[], width=13, font=FONT)
+        self._ctl_def_label.pack(side="left", padx=2)
         self._insert_button(row, lambda: self._insert_control_jump("def"))
         ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
         row = self._form_row(sec, "腳本停止運行")
@@ -2002,7 +2409,7 @@ class EditorWindow(tk.Toplevel):
         self._color_forms["得到指定點顏色"] = form
         ttk.Label(form, text="得到屏幕指定點的顏色：", font=FONT_SMALL).pack(
             anchor="w", padx=8, pady=2)
-        diagram = tk.Canvas(form, height=132, bg="#e9e9e9",
+        diagram = tk.Canvas(form, height=132, bg="white",  # video7 白底十字圖
                             highlightbackground="#8a94b8", highlightthickness=1)
         diagram.pack(fill="x", padx=10, pady=2)
         self._gp_x = tk.StringVar(value="10")   # 影片 f005 X=10
@@ -2089,42 +2496,52 @@ class EditorWindow(tk.Toplevel):
         self._insert_button(row, self._insert_delay)
         ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
         row = self._form_row(sec, "鍵入內容")
-        self._oth_say = self._entry(row, 14, "文字")
+        self._oth_say = self._entry(row, 14, "文本")  # video7
         self._insert_button(row, lambda: self.insert_code(
             'SayString "%s"\n' % self._oth_say.get()))
         ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
         row = self._form_row(sec, "彈出窗口")
         ttk.Label(row, text="（腳本暫停）", font=FONT_SMALL).pack(side="left")
-        row = self._form_row(sec, "視窗提示內容")
-        self._oth_msg = self._entry(row, 14, "你好")
+        row = self._form_row(sec)
+        self._oth_msg = self._entry(row, 18, "視窗提示內容")  # video7 框內提示字
         self._insert_button(row, lambda: self.insert_code(
             'MessageBox "%s"\n' % self._oth_msg.get()))
         ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
         row = self._form_row(sec, "運行程式")
-        self._oth_app = self._entry(row, 14, "notepad.exe")
+        self._oth_app = self._entry(row, 14, '"notepad.exe"')  # video7 含引號
+        ttk.Button(row, text="...", width=3,
+                   command=self._browse_run_app).pack(side="left", padx=2)
         self._insert_button(row, lambda: self.insert_code(
-            'RunApp "%s"\n' % self._oth_app.get()))
+            'RunApp "%s"\n' % self._oth_app.get().strip().strip('"')))
         ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
-        ttk.Label(sec, text="腳本用戶自定義", font=FONT_SMALL).pack(
-            anchor="w", padx=8)
-        row = self._form_row(sec, "描述")
-        self._oth_uv_desc = self._entry(row, 14, "說明")
+        # video7：腳本用戶自定義 普通輸入框∨/存入變數Var1/描述設置內容/
+        # 預設值（可選）0/黃底例子（普通輸入框+下拉列表框）
+        row = self._form_row(sec, "腳本用戶自定義")
+        self._oth_uv_type = ttk.Combobox(
+            row, values=["普通輸入框", "下拉列表框"], state="readonly",
+            width=12, font=FONT)
+        self._oth_uv_type.current(0)
+        self._oth_uv_type.pack(side="left", padx=2)
         row = self._form_row(sec, "存入變數")
-        self._oth_uv_var = self._entry(row, 14, "變數1")
+        self._oth_uv_var = self._entry(row, 14, "Var1")
+        row = self._form_row(sec, "描述")
+        self._oth_uv_desc = self._entry(row, 14, "設置內容")
         row = self._form_row(sec, "預設值（可選）")
         self._oth_uv_default = self._entry(row, 8, "0")
         self._insert_button(row, lambda: self.insert_code(
             'UserVar %s=%s "%s"\n' % (
-                self._oth_uv_var.get().strip() or "變數1",
+                self._oth_uv_var.get().strip() or "Var1",
                 self._oth_uv_default.get().strip() or "0",
                 self._oth_uv_desc.get())))
-        ttk.Label(sec, text="下拉自定義變數需要預先設定顯示內容和實際的值，"
-                            "可設置預設選項", font=FONT_SMALL,
-                  wraplength=300, justify="left").pack(anchor="w", padx=8)
+        tk.Label(sec, bg="#ffffcc", font=FONT_SMALL, justify="left",
+                 anchor="w", relief="solid", borderwidth=1,
+                 text="自定義例子：\n普通輸入框的例子 預設值\n"
+                      "下拉列表框的例子 選項1|選項2").pack(
+            fill="x", padx=8, pady=4)
         ttk.Separator(sec).pack(fill="x", padx=6, pady=3)
         row = self._form_row(sec, "設置模擬方式")
         self._oth_sim = ttk.Combobox(
-            row, values=["普通模擬", "硬體模擬", "超級模擬"],  # STRING 62124
+            row, values=["普通模擬", "硬體模擬", "超級模擬"],
             state="readonly", width=11, font=FONT)
         self._oth_sim.current(0)
         self._oth_sim.pack(side="left", padx=2)
@@ -2132,9 +2549,6 @@ class EditorWindow(tk.Toplevel):
             "SetSimMode %d\n" % self._oth_sim.current()))
         ttk.Label(sec, text="提醒：硬體模擬僅支援PS2(圓口)鍵盤和滑鼠",
                   font=FONT_SMALL).pack(anchor="w", padx=8, pady=2)
-        row = self._form_row(sec, "VB Script")
-        ttk.Button(row, text="VB Script生成器", width=16,
-                   command=self.open_vbs_generator).pack(side="left", padx=2)
         links = ttk.Frame(sec)
         links.pack(anchor="w", padx=8, pady=(4, 4))
         for _txt in ("如何使用其他命令？", "例子"):
@@ -2162,22 +2576,18 @@ class EditorWindow(tk.Toplevel):
                               lambda _e: self._refresh_plugin_list())
         ttk.Label(sec, text="第二步．選擇插件命令，滑鼠停留看完整資訊",
                   font=FONT_SMALL).pack(anchor="w", padx=8, pady=2)
-        list_frame = ttk.Frame(sec)
-        list_frame.pack(fill="x", padx=8, pady=4)
-        self._plugin_list = tk.Listbox(list_frame, font=FONT_SMALL, height=9,
-                                       bg="white")
-        plugin_scroll = self._thin_scrollbar(list_frame,
-                                             command=self._plugin_list.yview)
-        self._plugin_list.configure(yscrollcommand=plugin_scroll.set)
+        # video7 第二步為下拉框+右側插入→（舊版大清單框佔滿左欄）
+        row = ttk.Frame(sec)
+        row.pack(fill="x", padx=8, pady=2)
+        self._plugin_list = ttk.Combobox(row, values=[], font=FONT_SMALL,
+                                         state="readonly")
         self._plugin_list.pack(side="left", fill="x", expand=True)
-        plugin_scroll.pack(side="right", fill="y")
-        self._bind_wheel(self._plugin_list,
-                         lambda u: self._plugin_list.yview_scroll(u, "units"))
+        self._insert_button(row, self._insert_plugin)
         self._plugin_inserts = []
         self._plugin_meta = []
         self._refresh_plugin_list()
-        self._plugin_list.bind("<Double-1>", self._insert_plugin)
-        self._plugin_list.bind("<<ListboxSelect>>", self._on_plugin_select)
+        self._plugin_list.bind("<<ComboboxSelected>>",
+                               self._on_plugin_select)
         ttk.Label(sec, text="第三步．如需調用參數和返回值，\n請填寫，否則請留空\n"
                             "如果有多個參數，請用逗號分隔",
                   font=FONT_SMALL, justify="left").pack(anchor="w", padx=8, pady=2)
@@ -2185,7 +2595,6 @@ class EditorWindow(tk.Toplevel):
         self._plugin_params = self._entry(row, 16, "")
         row = self._form_row(sec, "返回值")
         self._plugin_return = self._entry(row, 16, "")
-        self._insert_button(row, self._insert_plugin)
         links = ttk.Frame(sec)
         links.pack(anchor="w", padx=8, pady=(4, 4))
         for _txt in ("如何使用插件命令？", "例子"):
@@ -2197,6 +2606,11 @@ class EditorWindow(tk.Toplevel):
         # 連續捲動：滾輪在表單任一處（插件列表除外）捲動整表
         self._bind_wheel(inner, lambda u: canvas.yview_scroll(u, "units"))
         self._bind_wheel(canvas, lambda u: canvas.yview_scroll(u, "units"))
+
+    def _browse_run_app(self):
+        path = filedialog.askopenfilename(title="運行程式", parent=self)
+        if path:
+            self._oth_app.set('"%s"' % path)
 
     def _insert_delay(self):
         try:
@@ -2232,19 +2646,22 @@ class EditorWindow(tk.Toplevel):
     def _refresh_plugin_list(self):
         idx = self._plugin_cat.current() if hasattr(self, "_plugin_cat") else 0
         plugin = self._plugin_cats[idx - 1] if idx > 0 else None
-        self._plugin_list.delete(0, "end")
         self._plugin_inserts = []
         self._plugin_meta = (plugin_ui_methods(plugin)
                              if plugin_ui_methods is not None else [])
+        labels = []
         for desc, insert in self._plugin_commands(plugin):
-            self._plugin_list.insert("end", _display(desc))
+            labels.append(_display(desc))
             self._plugin_inserts.append(insert)
+        self._plugin_list.configure(values=labels)
+        if labels:
+            self._plugin_list.current(0)
 
     def _on_plugin_select(self, _event=None):
-        sel = self._plugin_list.curselection()
-        if not sel or sel[0] >= len(getattr(self, "_plugin_meta", [])):
+        sel = self._plugin_list.current()
+        if sel < 0 or sel >= len(getattr(self, "_plugin_meta", [])):
             return
-        meta = self._plugin_meta[sel[0]]
+        meta = self._plugin_meta[sel]
         params = getattr(self, "_plugin_params", None)
         if params is not None:
             params.set(meta.get("params", ""))
@@ -2270,10 +2687,10 @@ class EditorWindow(tk.Toplevel):
         self.insert_code(code)
 
     def _insert_plugin(self, _event=None):
-        sel = self._plugin_list.curselection()
-        if not sel:
+        sel = self._plugin_list.current()
+        if sel < 0 or sel >= len(self._plugin_inserts):
             return
-        code = self._plugin_inserts[sel[0]].strip()  # 插入原文參數名不轉字
+        code = self._plugin_inserts[sel].strip()  # 插入原文參數名不轉字
         params = getattr(self, "_plugin_params", None)
         if params is not None and params.get().strip() and "(" in code:
             code = (code[:code.index("(") + 1] + params.get().strip()
@@ -2335,6 +2752,9 @@ class EditorWindow(tk.Toplevel):
 
     def _query_keycode(self):
         name = self._kb_query.get().strip()
+        if not name:
+            self._kb_query_result.configure(text="")
+            return
         try:
             code = parse_key(name) if parse_key else "?"
         except Exception:
@@ -2381,12 +2801,15 @@ class EditorWindow(tk.Toplevel):
         self.insert_code("%s %s\n" % (cmd, self._ms_count.get().strip() or "1"))
 
     def _insert_moveto(self):
+        if getattr(self, "_ms_point_preset", False):
+            self.status.configure(text="請先抓點或輸入坐標（顯示為預設值）")
+            return
         text = self._ms_point.get()
         match = re.search(r"X\s*=\s*(-?\d+)\s*Y\s*=\s*(-?\d+)", text)
         if not match:
             match = re.search(r"(-?\d+)\s*[,，]\s*(-?\d+)", text)
         if not match:
-            self.status.configure(text="坐標格式：P1：X=358 Y=230")
+            self.status.configure(text="請先抓點或輸入坐標（格式：P1：X=0 Y=0）")
             return
         self.insert_code("MoveTo %s,%s\n" % (match.group(1), match.group(2)))
 
@@ -2449,14 +2872,24 @@ class EditorWindow(tk.Toplevel):
             self._ctl_swatch.configure(bg="#" + color)  # 影片色塊照所選顏色
 
     def _insert_ifcolor(self):
+        if getattr(self, "_ctl_preset", False):
+            self.status.configure(text="請先抓點抓色（顯示為預設值）")
+            return
         point = re.search(r"X\s*=\s*(-?\d+)\s*Y\s*=\s*(-?\d+)",
                           self._ctl_point.get())
         if not point:
             point = re.search(r"(-?\d+)\s*[,，]\s*(-?\d+)",
                               self._ctl_point.get())
-        x, y = (point.group(1), point.group(2)) if point else ("358", "230")
+        if not point:
+            self.status.configure(
+                text="請先抓點或輸入坐標（格式：P1：X=0 Y=0）")
+            return
+        x, y = point.group(1), point.group(2)
         color = re.sub(r"^[^:：]*[:：]", "",
-                       self._ctl_color_var.get()).strip() or "F2F2F2"
+                       self._ctl_color_var.get()).strip()
+        if not color:
+            self.status.configure(text="請先抓色或輸入顏色（BGR 十六進位）")
+            return
         self.insert_code(
             'IfColor %s,%s,"%s",%d Then\n    \nEnd If\n'
             % (x, y, color, self._ctl_color_mode.current()))
@@ -2759,7 +3192,7 @@ class EditorWindow(tk.Toplevel):
         text.yview_moveto(0)
         if hasattr(self, "_bottom_notebook") and hasattr(self, "_help_tab"):
             try:
-                self._bottom_notebook.select(self._help_tab)
+                self._select_bottom(self._help_tab)
             except Exception:
                 pass
 
@@ -2816,18 +3249,20 @@ class EditorWindow(tk.Toplevel):
         return gray
 
     def _build_attach_panel(self):
-        # 截圖列表為空白無欄位標題，預設檢視模式非詳細資訊
-        self._attach_display = "大圖示"
-        panel = tk.Frame(self._body, bg="#f0f0f0")
+        # 截圖列表為空白無欄位標題；檢視模式讀 qmacro.ini
+        # [MacroAttach]（缺檔預設大圖示，Mode=0 對應為推定）
+        if getattr(self, "_attach_display", None) not in ATTACH_VIEW_MODES:
+            self._attach_display = "大圖示"
+        panel = tk.Frame(self._body, bg="#f3f3f3")  # Step14I 量測附件底#f3f3f3
         self._left_panels["attach"] = panel
         self._attach_page = panel
         panel.rowconfigure(1, weight=1)
         panel.columnconfigure(0, weight=76, uniform="attach_cols")
-        panel.columnconfigure(1, weight=24, minsize=240,
+        panel.columnconfigure(1, weight=24, minsize=260,  # Step14I 量測預覽欄260px
                               uniform="attach_cols")
 
         # 頂部工具列（截圖：淺灰底、icon+文字橫排、檢視模式在分隔線後）
-        toolbar = tk.Frame(panel, bg="#f7f7f7", height=36)
+        toolbar = tk.Frame(panel, bg="#f7f7f7", height=34)  # Step14I 量測附件工具列34px
         toolbar.grid(row=0, column=0, columnspan=2, sticky="ew")
         toolbar.pack_propagate(False)
         self._attach_tools = {}
@@ -2932,7 +3367,7 @@ class EditorWindow(tk.Toplevel):
                 -3 if e.delta > 0 else 3, "units"), "break")[1])
 
         # 右：預覽框 + 無預覽 + 使用須知 + 幫助連結（照截圖位置）
-        right = tk.Frame(panel, bg="#f0f0f0")
+        right = tk.Frame(panel, bg="#f3f3f3")
         right.grid(row=1, column=1, sticky="nsew", padx=8, pady=6)
         self._attach_preview_box = tk.Frame(
             right, bg="white", highlightthickness=1,
@@ -2945,15 +3380,15 @@ class EditorWindow(tk.Toplevel):
         self._attach_preview_img_label.pack(expand=True)
         self._attach_preview_img = None
         self._attach_preview_label = tk.Label(
-            right, text="無預覽", font=FONT, bg="#f0f0f0", anchor="w")
+            right, text="無預覽", font=FONT, bg="#f3f3f3", anchor="w")
         self._attach_preview_label.pack(fill="x")
-        tk.Frame(right, bg="#f0f0f0").pack(fill="both", expand=True)
+        tk.Frame(right, bg="#f3f3f3").pack(fill="both", expand=True)
         self._attach_notes_label = tk.Label(
-            right, text=self._ATTACH_NOTES, font=FONT, bg="#f0f0f0",
+            right, text=self._ATTACH_NOTES, font=FONT, bg="#f3f3f3",
             fg="black", justify="left", anchor="w", wraplength=210)
         self._attach_notes_label.pack(fill="x", pady=(0, 10))
         help_link = tk.Label(
-            right, text="附件使用幫助", bg="#f0f0f0", fg="#0000ee",
+            right, text="附件使用幫助", bg="#f3f3f3", fg="#0000ee",
             cursor="hand2", anchor="w",
             font=(FONT[0], FONT[1], "underline"))
         help_link.pack(fill="x", pady=(0, 2))
@@ -3077,8 +3512,33 @@ class EditorWindow(tk.Toplevel):
         self._attach_update_state()
         self._attach_update_preview()
 
+    def _save_qmacro_state(self):
+        """寫回 qmacro.ini 原版鍵（附件檢視/編輯器位置），保留未知鍵。"""
+        if save_qmacro_ini is None:
+            return
+        data = {sec: dict(items) for sec, items in
+                (getattr(self, "_qmacro_data", {}) or {}).items()}
+        mode = ATTACH_VIEW_MODES.index(self._attach_display) \
+            if self._attach_display in ATTACH_VIEW_MODES else 0
+        data.setdefault("MacroAttach", {})["MacroAttachViewMode"] = str(mode)
+        try:
+            x, y = self.winfo_rootx(), self.winfo_rooty()
+            w, h = self.winfo_width(), self.winfo_height()
+            if w >= 800 and h >= 500:
+                data["CEditMacroMainFrameLastPos"] = {
+                    "Maximize": "0", "Left": str(x), "Top": str(y),
+                    "Right": str(x + w), "Bottom": str(y + h)}
+        except Exception:
+            pass
+        try:
+            save_qmacro_ini(self._qmacro_path, data)
+            self._qmacro_data = data
+        except Exception:
+            pass
+
     def _attach_display_changed(self, _event=None):
         self._attach_display = self._attach_display_var.get()
+        self._save_qmacro_state()
         self._refresh_attach_list()
 
     def _attach_selected(self):
@@ -3147,8 +3607,11 @@ class EditorWindow(tk.Toplevel):
             tk.Label(win, font=FONT, padx=16, pady=16,
                      text="%s\n%d 位元組\n（非圖片或不支援的圖片格式，"
                           "無法預覽）" % (name, len(data))).pack()
-        ttk.Button(win, text="關閉", command=win.destroy).pack(pady=(0, 10))
+        close_btn = ttk.Button(win, text="關閉", command=win.destroy)
+        close_btn.pack(pady=(0, 10))
         center_window(win, self)
+        _dialog_keys(win, [close_btn], focus=close_btn,
+                     on_escape=win.destroy, on_return=win.destroy)
         return win
 
     def _attach_remove(self):
@@ -3320,8 +3783,11 @@ class EditorWindow(tk.Toplevel):
                                           self._gi("PauseHotkeyMod"))
         self._hotkey_widgets["stop"].set(self._gi("StopHotkey", 123),
                                          self._gi("StopHotkeyMod"))
-        self._hotkey_widgets["stopall"].set(self._gi("StopAllHotkey", 122),
-                                            self._gi("StopAllHotkeyMod"))
+        # 原圖全部中止=F12（同中止熱鍵）；.Q 無 StopAllHotkey 時以中止
+        # 熱鍵為預設（推定），非舊版自創 F11
+        self._hotkey_widgets["stopall"].set(
+            self._gi("StopAllHotkey", self._gi("StopHotkey", 123)),
+            self._gi("StopAllHotkeyMod"))
         try:
             rtype = int(self._repeat().get("Type", 0))
         except (TypeError, ValueError):
@@ -3380,12 +3846,12 @@ class EditorWindow(tk.Toplevel):
                     {"Description": "", "BeginHotkey": 121,
                      "BeginHotkeyMod": 0, "PauseHotkey": 0,
                      "PauseHotkeyMod": 0, "StopHotkey": 123,
-                     "StopHotkeyMod": 0, "StopAllHotkey": 122,
+                     "StopHotkeyMod": 0, "StopAllHotkey": 123,
                      "StopAllHotkeyMod": 0, "Enable": 1, "RunOnce": 1,
                      "AutoRun": 0}) or \
                 _changed(old_repeat, repeat, {"Type": 0, "Number": 1}):
             self._modified = True
-        self.title("按鍵精靈-%s" % (general["Description"] or "未命名腳本"))
+        self.title("按鍵精靈 - %s" % (general["Description"] or "未命名腳本"))
         if hasattr(self, "_header_title"):
             self._header_title.configure(text=self.title())
         self._refresh_props_tree()
@@ -3395,22 +3861,29 @@ class EditorWindow(tk.Toplevel):
     def _build_center(self):
         center = ttk.Frame(self._center_holder)
         self._center = center
-        top = ttk.Frame(center)
-        top.pack(fill="x", pady=(0, 4))
+        top = tk.Frame(center, bg="#f0f0f0", height=28)
+        top.pack(fill="x", pady=(0, 2))
+        top.pack_propagate(False)
         self._view_buttons = {}
-        for mode, text in (("normal", "普通"), ("raw", "原始檔案")):
-            # 截圖分頁高約24px：普通約64px、原始檔案約86px
-            btn = tk.Button(top, text=text, font=FONT_SMALL, relief="flat",
-                            bg="#e9e9e9", activebackground="white",
-                            width=8 if mode == "normal" else 11,
+        for mode, text, icon in (("normal", "普通", "tb_debug"),
+                                 ("raw", "原始檔案", "script_file")):
+            # video6 分頁高約24：普通約72px、原始檔案約92px，左小 icon
+            btn = tk.Button(top, text=text, font=FONT, relief="ridge",
+                            borderwidth=1, bg="#e9e9e9",
+                            activebackground="white", compound="left",
                             command=lambda m=mode: self._switch_view(m))
-            btn.pack(side="left", padx=(2, 0))
+            img = _small_icon(icon, master=self, sub=2 if icon == "script_file" else 3)
+            if img is not None:
+                self._icon_refs.append(img)
+                btn.configure(image=img)
+            btn.pack(side="left", padx=(2, 0), pady=2, ipadx=6)
             self._view_buttons[mode] = btn
         self._sub_var = tk.StringVar(value="搜索副程式")  # STRING 62088
         self._sub_combo = ttk.Combobox(top, textvariable=self._sub_var,
-                                       width=30, font=FONT)
-        # 截圖搜索框寬約285px，不撐滿中央區
-        self._sub_combo.pack(side="left", padx=6)
+                                       font=FONT)
+        # video6 搜索副程式下拉撐滿中欄右側（約285px@1284）
+        self._sub_combo.pack(side="left", fill="x", expand=True,
+                             padx=(8, 4), pady=3)
         self._sub_combo.bind("<<ComboboxSelected>>", self._goto_sub)
         self._sub_combo.bind("<Button-1>", lambda _e: self._refresh_subs())
         self._sub_combo.bind("<KeyRelease>", self._filter_subs)
@@ -3424,7 +3897,7 @@ class EditorWindow(tk.Toplevel):
         work.pack(fill="both", expand=True)
         work.rowconfigure(0, weight=1)
         work.columnconfigure(1, weight=1)
-        side = tk.Frame(work, bg="#e9e9e9", width=30)  # 截圖小icon欄約30px
+        side = tk.Frame(work, bg="#f0f0f0", width=34)  # video6 小icon欄約34px淺灰
         side.grid(row=0, column=0, sticky="ns", padx=(0, 2))
         side.pack_propagate(False)
         self._side_buttons = {}
@@ -3460,16 +3933,17 @@ class EditorWindow(tk.Toplevel):
                  lambda: self.find_replace(True)),
                 ("align", "side_align", "對齊", self.auto_indent_action),
                 ("smartfix", "side_smartfix", "智能糾錯", self.smart_fix)):
-            btn = tk.Button(side, relief="flat", bg="#e9e9e9",
+            btn = tk.Button(side, relief="flat", bg="#f0f0f0",  # video6 無灰框
                             activebackground="#cce8ff", command=func,
-                            padx=1, pady=2, width=26, height=26)
+                            borderwidth=0, highlightthickness=0,
+                            padx=1, pady=2, width=30, height=32)
             img = _small_icon(icon, master=self)
             if img is not None:
                 self._icon_refs.append(img)
                 btn.configure(image=img)
             else:
                 btn.configure(text=tip[:1], font=FONT_SMALL)
-            btn.pack(pady=1)
+            btn.pack(pady=2)
             _Tooltip(btn, tip)
             self._side_buttons[key] = btn
             if key in ("delete", "breakpoint", "paste", "comment_del",
@@ -3506,15 +3980,15 @@ class EditorWindow(tk.Toplevel):
     def _build_code_tab(self, parent):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
-        self.gutter = tk.Text(frame, width=5, font=CODE_FONT, bg="#e9e9e9",
-                              fg="#666666", relief="flat", state="disabled",
+        self.gutter = tk.Text(frame, width=5, font=CODE_FONT, bg="#ffffff",
+                              fg="#999999", relief="flat", state="disabled",
                               wrap="none", cursor="hand2")
         self.gutter.pack(side="left", fill="y")
         yscroll = self._thin_scrollbar(frame, orient="vertical")
         yscroll.pack(side="right", fill="y")
         xscroll = self._thin_scrollbar(parent, orient="horizontal")
         xscroll.pack(side="bottom", fill="x")
-        self.code = tk.Text(frame, font=CODE_FONT, bg="white", wrap="none",
+        self.code = tk.Text(frame, font=CODE_FONT, bg="white", wrap="none", padx=8,
                             relief="flat", borderwidth=0, undo=True,
                             yscrollcommand=self._on_code_scroll,
                             xscrollcommand=xscroll.set)
@@ -3522,9 +3996,15 @@ class EditorWindow(tk.Toplevel):
         yscroll.configure(command=self._scroll_both)
         xscroll.configure(command=self.code.xview)
         self._yscroll = yscroll
-        self.code.tag_configure("keyword", foreground="#0000ff")
-        self.code.tag_configure("string", foreground="#c00000")
-        self.code.tag_configure("comment", foreground="#008000")
+        # Step14K D21：色票照 syntax.xml COLOR_DATA（SYNTAX_COLORS）
+        self.code.tag_configure("keyword",
+                                foreground=SYNTAX_COLORS["keyword"])
+        self.code.tag_configure("string",
+                                foreground=SYNTAX_COLORS["string"])
+        self.code.tag_configure("comment",
+                                foreground=SYNTAX_COLORS["comment"])
+        self.code.tag_configure("hyperlink", foreground="#0000cc",
+                                underline=True)
         self.code.tag_configure("number", foreground="#800080")
         self.code.tag_configure("current_line", background="#fff8d6")
         self.code.tag_configure("break_line", background="#ffd6d6")
@@ -3561,14 +4041,14 @@ class EditorWindow(tk.Toplevel):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
         self.normal_gutter = tk.Text(frame, width=5, font=CODE_FONT,
-                                     bg="#e9e9e9", fg="#666666", relief="flat",
+                                     bg="white", fg="#999999", relief="flat",  # video6 行號白底灰字
                                      state="disabled", wrap="none",
                                      cursor="hand2")
         self.normal_gutter.pack(side="left", fill="y")
         yscroll = self._thin_scrollbar(frame, orient="vertical")
         yscroll.pack(side="right", fill="y")
         self.normal = tk.Text(frame, font=("微軟正黑體", 12), bg="white",
-                              spacing1=5, spacing3=5,  # 截圖行高約26px
+                              padx=16, spacing1=3, spacing3=3,  # video6 文字內縮/行距24
                               wrap="none", relief="flat", borderwidth=0,
                               state="disabled",
                               yscrollcommand=lambda f, l: (
@@ -3580,11 +4060,10 @@ class EditorWindow(tk.Toplevel):
         # 普通視圖顏色（照證據圖）：循環/條件紫、鍵盤/滑鼠/延時藍、註釋綠
         self.normal.tag_configure("loop", foreground="#c000c0")
         self.normal.tag_configure("condition", foreground="#c000c0")
-        self.normal.tag_configure("keyboard", foreground="#0099ff")  # 截圖量測藍
-        self.normal.tag_configure("mouse", foreground="#0099ff")  # 截圖量測藍
-        self.normal.tag_configure("delay", foreground="#0099ff")  # 截圖量測藍
+        # video6 普通檢視中文指令全藍 #2ea3e0（量測 62,165,228）
+        for _tag in ("keyboard", "mouse", "delay", "other"):
+            self.normal.tag_configure(_tag, foreground="#2ea3e0")
         self.normal.tag_configure("comment", foreground="#008000")
-        self.normal.tag_configure("other", foreground="#222222")
         self.normal.tag_configure("break_line", background="#ffd6d6")
         self.normal_gutter.tag_configure(
             "bp", foreground="#d40000",
@@ -3644,7 +4123,8 @@ class EditorWindow(tk.Toplevel):
         for index, line in enumerate(lines, 1):
             indent = line[:len(line) - len(line.lstrip())].replace("\t", "    ")
             text, category = translate_line(line)
-            # chang 截圖普通視圖每行無類別icon，文字直接起排
+            # video6 標點半形：〈滑鼠〉左鍵單擊, 1次 / 按 F5 鍵, 1次
+            text = re.sub(r'"(F\d{1,2})"', r"\1", text.replace("，", ", "))  # 按 F5 鍵無引號
             self.normal.insert("end", indent + text, category)
             if index < len(lines):
                 self.normal.insert("end", "\n")
@@ -4072,19 +4552,13 @@ class EditorWindow(tk.Toplevel):
         self.gutter.yview_moveto(first)
 
     def _fold_starts(self):
-        """回傳 {起始行: 結束行}：Sub/Function/Event 區塊（不巢狀處理）。"""
-        blocks = {}
-        start = None
-        for index, line in enumerate(self.get_code().splitlines(), 1):
-            if start is None and re.match(
-                    r"\s*(sub|function|event)\s+\S+", line, re.I):
-                start = index
-            elif start is not None and re.match(
-                    r"\s*end\s+(sub|function|event)\b", line, re.I):
-                if index > start + 1:
-                    blocks[start] = index
-                start = None
-        return blocks
+        """回傳 {起始行: 結束行}（Step14K D22：syntax.xml OUTLINE_DATA
+        八區塊 While/For/With/Sub/Function/Event/Do/VBSBegin，
+        outline_blocks 巢狀配對、Exit X 忽略、字串/註釋內不算）。"""
+        if outline_blocks is None:
+            return {}
+        return {start: end for start, end, _label
+                in outline_blocks(self.get_code()) if end > start}
 
     def _gutter_line_text(self, index, fold_starts):
         fold = "▸" if index in self._folded else (
@@ -4444,69 +4918,101 @@ class EditorWindow(tk.Toplevel):
 
     def _highlight(self):
         self._highlight_job = None
-        for tag in ("keyword", "string", "comment", "number"):
+        for tag in ("keyword", "string", "comment", "number", "hyperlink"):
             self.code.tag_remove(tag, "1.0", "end")
-        for lineno, line in enumerate(self.get_code().splitlines(), 1):
-            pos = 0
-            while pos < len(line):
-                ch = line[pos]
-                if line.startswith("//", pos) or ch == "'":
-                    self.code.tag_add("comment", "%d.%d" % (lineno, pos),
-                                      "%d.end" % lineno)
-                    break
-                if ch == '"':
-                    end = line.find('"', pos + 1)
-                    end = len(line) if end < 0 else end + 1
-                    self.code.tag_add("string", "%d.%d" % (lineno, pos),
-                                      "%d.%d" % (lineno, end))
-                    pos = end
-                    continue
-                match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", line[pos:])
-                if match:
-                    word = match.group(0)
-                    if word.lower() in KEYWORDS:
-                        self.code.tag_add("keyword", "%d.%d" % (lineno, pos),
-                                          "%d.%d" % (lineno, pos + len(word)))
-                    pos += len(word)
-                    continue
-                match = re.match(r"\d+(\.\d+)?", line[pos:])
-                if match:
-                    self.code.tag_add("number", "%d.%d" % (lineno, pos),
-                                      "%d.%d" % (lineno, pos + len(match.group(0))))
-                    pos += len(match.group(0))
-                    continue
-                pos += 1
+        code = self.get_code()
+        # Step14K D21：highlight_spans 認 /* */ 多行註釋、"" 跳脫、
+        # // 與 ' 行註釋、超連結六前綴（syntax.xml BLOCKS/HYPERLINKS）
+        spans = highlight_spans(
+            code, list(SYNTAX_KEYWORDS) + list(_EXTRA_KEYWORDS.values())
+        ) if highlight_spans else []
+        blocked = []
+        for start, end, kind in spans:
+            self.code.tag_add(kind, "1.0+%dc" % start, "1.0+%dc" % end)
+            if kind in ("string", "comment"):
+                blocked.append((start, end))
+        for match in re.finditer(r"\b\d+(\.\d+)?\b", code):
+            if any(match.start() < e and match.end() > b
+                   for b, e in blocked):
+                continue
+            self.code.tag_add("number", "1.0+%dc" % match.start(),
+                              "1.0+%dc" % match.end())
         self._apply_annotations()
 
     # ------------------------------------------------------------ 右：屬性樹/說明
     def _build_right(self, parent):
-        ttk.Label(parent, text="腳本屬性", font=FONT_SMALL).pack(
-            anchor="w", padx=6, pady=(2, 0))
-        notebook = ttk.Notebook(parent)
+        # video6 右欄：左 icon 條（文件/清單/分隔/藍箭頭/扳手+/扳手×，
+        # 功能無影片證據，推定切分頁/刷新/編輯選取/清除選取）+標題列
+        strip = tk.Frame(parent, bg="#f0f0f0", width=30)
+        strip.pack(side="left", fill="y")
+        strip.pack_propagate(False)
+        self._props_strip = strip
+        main = ttk.Frame(parent)
+        main.pack(side="left", fill="both", expand=True)
+        head = tk.Frame(main, bg="#e7e7e7", height=26)
+        head.pack(fill="x")
+        head.pack_propagate(False)
+        tk.Label(head, text="腳本屬性", font=FONT, bg="#e7e7e7").pack(
+            side="left", padx=8)
+        tk.Label(head, text="📌", font=FONT_SMALL, bg="#e7e7e7").pack(
+            side="right", padx=8)
+        notebook = ttk.Notebook(main)
         notebook.pack(fill="both", expand=True)
+        self._props_notebook = notebook
         props_tab = ttk.Frame(notebook)
         notebook.add(props_tab, text="腳本屬性")
         style = ttk.Style(self)
-        style.configure("Props.Treeview", rowheight=22)  # 截圖列高約22px
+        style.configure("Props.Treeview", rowheight=24, indent=16)  # video6 屬性列高約24
         self.props_tree = ttk.Treeview(props_tab, columns=("value",),
                                        show="tree", selectmode="browse",
                                        style="Props.Treeview")
-        self.props_tree.column("#0", width=132, stretch=False)
-        self.props_tree.column("value", width=180, stretch=True)
+        self.props_tree.column("#0", width=118, stretch=False)  # video6 標籤欄約118
+        self.props_tree.column("value", width=130, stretch=True)
         props_scroll = self._thin_scrollbar(props_tab,
                                             command=self.props_tree.yview)
         self.props_tree.configure(yscrollcommand=props_scroll.set)
+        # video6 屬性樹下方灰色空白框（高約64，先 pack bottom 才不被擠）
+        tk.Frame(props_tab, bg="#e3e3e3", height=64, relief="sunken",
+                 borderwidth=1).pack(side="bottom", fill="x",
+                                     padx=4, pady=(0, 4))
         self.props_tree.pack(side="left", fill="both", expand=True,
                              padx=(4, 0), pady=4)
         props_scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
+        # icon 條接線（推定，見上）
+        for icon, tip, func in (
+                ("side_copy", "腳本屬性",
+                 lambda: notebook.select(0)),
+                ("side_align", "腳本說明",
+                 lambda: notebook.select(1)),
+                (None, None, None),
+                ("side_redo", "刷新屬性", self._refresh_props_tree),
+                ("side_smartfix", "編輯選取屬性", self._edit_prop),
+                ("side_delete", "清除選取", lambda: self.props_tree.selection_remove(
+                    self.props_tree.selection()))):
+            if icon is None:
+                tk.Frame(strip, bg="#c9c9c9", height=1).pack(
+                    fill="x", padx=4, pady=6)
+                continue
+            btn = tk.Button(strip, relief="flat", bg="#f0f0f0",
+                            activebackground="#cce8ff", command=func,
+                            borderwidth=0, highlightthickness=0,
+                            width=26, height=26)
+            img = _small_icon(icon, master=self)
+            if img is not None:
+                self._icon_refs.append(img)
+                btn.configure(image=img)
+            else:
+                btn.configure(text=tip[:1], font=FONT_SMALL)
+            btn.pack(pady=3)
+            _Tooltip(btn, tip)
         self._bind_wheel(self.props_tree,
                          lambda u: self.props_tree.yview_scroll(u, "units"))
         self.props_tree.bind("<Double-1>", self._edit_prop)
-        self.props_tree.tag_configure("group", background="#f0f0f0",
+        self.props_tree.tag_configure("group", background="#e8e8e8",  # video6 組列灰底
                                       font=FONT_BOLD)
         comment_tab = ttk.Frame(notebook)
         notebook.add(comment_tab, text="腳本說明")
-        self.comment_text = tk.Text(comment_tab, font=FONT, bg="white",
+        self.comment_text = tk.Text(comment_tab, font=FONT, bg="white", width=28,  # Step14I 預設80字寬撐大右欄617px,原圖右欄295
                                     wrap="word", relief="sunken", borderwidth=1)
         comment_scroll = self._thin_scrollbar(comment_tab,
                                               command=self.comment_text.yview)
@@ -4543,19 +5049,26 @@ class EditorWindow(tk.Toplevel):
                        hotkey_display(self._gi("BeginHotkey", 121),
                                       self._gi("BeginHotkeyMod"))),
                       ("pause", "暫停/繼續熱鍵",
+                       # 原圖未設定時空白（非「無」）
                        hotkey_display(self._gi("PauseHotkey"),
-                                      self._gi("PauseHotkeyMod"))),
+                                      self._gi("PauseHotkeyMod"))
+                       if self._gi("PauseHotkey") else ""),
                       ("stop", "中止熱鍵",
                        hotkey_display(self._gi("StopHotkey", 123),
                                       self._gi("StopHotkeyMod"))),
                       ("stopall", "全部中止熱鍵",
-                       hotkey_display(self._gi("StopAllHotkey", 122),
-                                      self._gi("StopAllHotkeyMod")))]),
+                       hotkey_display(
+                           self._gi("StopAllHotkey",
+                                    self._gi("StopHotkey", 123)),
+                           self._gi("StopAllHotkeyMod")))]),
             ("運行", [("repeat", "腳本循環", repeat_text),
                       ("runonce", "禁止重複運行", yes_no(general.get("RunOnce", 1))),
                       ("autorun", "自動運行", yes_no(general.get("AutoRun", 0)))]),
             ("其他", [("setupui", "設置界面",
                        "已設置界面" if has_design(self.qscript)
+                       else "OCX界面" if str(
+                           (getattr(self.qscript, "setupui", {})
+                            or {}).get("Type")) == "0"
                        else "沒有設置界面")]),
         ]
 
@@ -4563,20 +5076,10 @@ class EditorWindow(tk.Toplevel):
         if not hasattr(self, "props_tree"):
             return
         self.props_tree.delete(*self.props_tree.get_children())
-        group_icons = {"基本": ("main_new", 2), "熱鍵": ("lock", 2),  # script_file 全透明已換
-                       "運行": ("run", 1), "其他": ("tools", 3)}
+        # video6 組列無 icon：⊟+粗體組名、灰底 #e8e8e8（舊版自加 icon）
         for group, rows in self._prop_rows():
-            spec = group_icons.get(group)
-            img = _small_icon(spec[0], master=self, sub=spec[1]) if spec \
-                else None
-            if img is not None:
-                self._icon_refs.append(img)
-                parent = self.props_tree.insert("", "end", text=group,
-                                                image=img, open=True,
-                                                tags=("group",))
-            else:
-                parent = self.props_tree.insert("", "end", text=group,
-                                                open=True, tags=("group",))
+            parent = self.props_tree.insert("", "end", text=group,
+                                            open=True, tags=("group",))
             for key, label, value in rows:
                 self.props_tree.insert(parent, "end", iid=key, text=label,
                                        values=(value,))
@@ -4615,32 +5118,74 @@ class EditorWindow(tk.Toplevel):
             self._apply_props()
 
     def _setupui_menu(self):
-        menu = tk.Menu(self, tearoff=0)
+        # MENU 447 三模式：使用按鍵精靈製作界面/選擇OCX界面.../沒有設置界面
+        menu = tk.Menu(self, tearoff=0, font=FONT)
         menu.add_command(label="使用按鍵精靈製作界面",
                          command=lambda: self._switch_left("ui"))
         menu.add_command(label="選擇OCX界面...",
-                         command=lambda: messagebox.showinfo(
-                             "設置界面",
-                             "ActiveX控件(*.ocx)|*.ocx|所有檔(*.*)|*.*\n"
-                             "本復刻版界面與原版 OCX 不互通，請用"
-                             "「使用按鍵精靈製作界面」。", parent=self))
+                         command=self._choose_ocx_ui)
         menu.add_command(label="沒有設置界面",
-                         command=lambda: self.status.configure(
-                             text="沒有設置界面"))
+                         command=self._clear_setup_ui)
         menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+        return menu
+
+    def _clear_setup_ui(self):
+        """MENU 447「沒有設置界面」：清 QUI、Type=2（Step14 接線，
+        舊版只改狀態列文字，設計仍在）。"""
+        setupui = getattr(self.qscript, "setupui", None)
+        if not isinstance(setupui, dict):
+            setupui = self.qscript.setupui = {}
+        setupui["Type"] = "2"
+        setupui["QUI"] = ""
+        if self.designer is not None:
+            self.designer.qscript = self.qscript
+            self.designer.reload()
+        self._modified = True
+        self._refresh_props_tree()
+        self.status.configure(text="沒有設置界面")
+
+    def _choose_ocx_ui(self):
+        """MENU 447「選擇OCX界面...」：存 SetupOCXFile、Type=0。
+        本復刻版不載入 OCX 執行（與原版界面不互通，明說降級）。"""
+        path = filedialog.askopenfilename(
+            title="選擇OCX界面",
+            filetypes=[("ActiveX控件", "*.ocx"), ("所有檔", "*.*")],
+            parent=self)
+        if not path:
+            return
+        setupui = getattr(self.qscript, "setupui", None)
+        if not isinstance(setupui, dict):
+            setupui = self.qscript.setupui = {}
+        setupui["Type"] = "0"
+        setupui["QUI"] = ""
+        extra = getattr(self.qscript, "extra_sections", None)
+        if isinstance(extra, dict):
+            extra["Relative"] = "SetupOCXFile=%s" % os.path.basename(path)
+        if self.designer is not None:
+            self.designer.qscript = self.qscript
+            self.designer.reload()
+        self._modified = True
+        self._refresh_props_tree()
+        self.status.configure(
+            text="已選擇OCX界面：%s（本復刻版不載入 OCX 執行）"
+            % os.path.basename(path))
 
     def _edit_hotkey_prop(self, key):
-        fields = {"begin": ("BeginHotkey", "BeginHotkeyMod", "啟動熱鍵"),
-                  "pause": ("PauseHotkey", "PauseHotkeyMod", "暫停/繼續熱鍵"),
-                  "stop": ("StopHotkey", "StopHotkeyMod", "中止熱鍵"),
-                  "stopall": ("StopAllHotkey", "StopAllHotkeyMod", "全部中止熱鍵")}[key]
+        fields = {"begin": ("BeginHotkey", "BeginHotkeyMod", "啟動熱鍵", 121),
+                  "pause": ("PauseHotkey", "PauseHotkeyMod", "暫停/繼續熱鍵", 0),
+                  "stop": ("StopHotkey", "StopHotkeyMod", "中止熱鍵", 123),
+                  "stopall": ("StopAllHotkey", "StopAllHotkeyMod",
+                              "全部中止熱鍵",
+                              self._gi("StopHotkey", 123))}[key]
         win = tk.Toplevel(self)
         win.title(fields[2])
         win.configure(bg=COLOR_BG)
         win.transient(self)
         ttk.Label(win, text="點按鈕後按熱鍵（✕ 清除）：", font=FONT).pack(
             padx=12, pady=(12, 6))
-        capture = HotkeyCapture(win, self._gi(fields[0]), self._gi(fields[1]))
+        # 預設值同屬性樹顯示（舊版缺鍵時擷取框顯示「無」，與樹 F10/F12 不一致）
+        capture = HotkeyCapture(win, self._gi(fields[0], fields[3]),
+                                self._gi(fields[1]))
         capture.pack(padx=12, pady=4)
 
         def ok():
@@ -4651,14 +5196,20 @@ class EditorWindow(tk.Toplevel):
 
         bar = ttk.Frame(win)
         bar.pack(pady=10)
-        ttk.Button(bar, text="確定", width=10, command=ok).pack(side="left", padx=4)
-        ttk.Button(bar, text="取消", width=10, command=win.destroy).pack(side="left", padx=4)
+        ok_btn = ttk.Button(bar, text="確定", width=10, command=ok)
+        ok_btn.pack(side="left", padx=4)
+        cancel_btn = ttk.Button(bar, text="取消", width=10,
+                                command=win.destroy)
+        cancel_btn.pack(side="left", padx=4)
         center_window(win, self)
+        _dialog_keys(win, [capture, ok_btn, cancel_btn], focus=ok_btn,
+                     on_escape=win.destroy, on_return=ok)
         win.grab_set()
+        return win
 
     def _edit_repeat_prop(self):
         win = tk.Toplevel(self)
-        win.title("腳本循環")
+        win.title("循環執行")  # DIALOG 136 標題（舊版「腳本循環」）
         win.configure(bg=COLOR_BG)
         win.transient(self)
         mode = ttk.Combobox(
@@ -4693,91 +5244,134 @@ class EditorWindow(tk.Toplevel):
 
         bar = ttk.Frame(win)
         bar.pack(pady=10)
-        ttk.Button(bar, text="確定", width=10, command=ok).pack(side="left", padx=4)
-        ttk.Button(bar, text="取消", width=10, command=win.destroy).pack(side="left", padx=4)
+        ok_btn = ttk.Button(bar, text="確定", width=10, command=ok)
+        ok_btn.pack(side="left", padx=4)
+        cancel_btn = ttk.Button(bar, text="取消", width=10,
+                                command=win.destroy)
+        cancel_btn.pack(side="left", padx=4)
         center_window(win, self)
+        _dialog_keys(win, [mode, spin, ok_btn, cancel_btn], focus=mode,
+                     on_escape=win.destroy, on_return=ok)
         win.grab_set()
+        return win
 
     # ------------------------------------------------------------ 底部幫助/調試輸出
     def _build_bottom(self):
         holder = getattr(self, "_bottom_holder", self)
-        # DIALOG 182 調試控制列：啟動/中止/暫停/單步/步過（原在工具列右側移除）
+        # video6 底部：標題列（眼睛 icon+目前分頁名+右上紅×）高約28
+        # 淺灰漸層平色 #e7e7e7；內容白底；分頁 幫助|腳本資訊 在最下
+        # （tabposition sw）；調試資訊/變數查看平時不顯示，調試時才加。
+        head = tk.Frame(holder, bg="#e7e7e7", height=28)
+        head.pack(fill="x")
+        head.pack_propagate(False)
+        self._bottom_head = head
+        eye = _small_icon("side_smartfix", master=self)
+        if eye is not None:
+            self._icon_refs.append(eye)
+            tk.Label(head, image=eye, bg="#e7e7e7").pack(side="left",
+                                                         padx=(6, 2))
+        self._bottom_title = tk.Label(head, text="腳本資訊", font=FONT,
+                                      bg="#e7e7e7")
+        self._bottom_title.pack(side="left", padx=4)
+        close = tk.Label(head, text="×", font=FONT_BOLD, bg="#c00000",
+                         fg="white", cursor="hand2", width=2)
+        close.pack(side="right", padx=4, pady=3)
+        close.bind("<Button-1>", lambda _e: self._close_bottom())
+        _Tooltip(close, "關閉底部面板")
+        self._bottom_close = close
+        # 調試控制列平時隱藏（video6 無此列），調試開始才顯示
         dbg = tk.Frame(holder, bg="#e9e9e9")
-        dbg.pack(fill="x")
+        self._debug_bar = dbg
         tk.Label(dbg, text="調試資訊", font=FONT_SMALL, bg="#e9e9e9").pack(
             side="left", padx=6)
         self._btn_continue = self._icon_button(
             dbg, "run", "繼續", self.debug_continue, state="disabled")
         self._btn_continue.pack(side="left", padx=2)
+        _labels = getattr(self, "_debug_hotkey_labels", {})
         self._btn_step = self._icon_button(
-            dbg, "down", "單步[ScrollLock]", self.debug_step, state="disabled")
+            dbg, "down", "單步[%s]" % _labels.get("step_in", "ScrollLock"),
+            self.debug_step, state="disabled")
         self._btn_step.pack(side="left", padx=2)
+        self._btn_step_over = self._icon_button(
+            dbg, "down",
+            "步過[%s]" % _labels.get("step_over", "Shift+ScrollLock"),
+            self.debug_step_over, state="disabled")
+        self._btn_step_over.pack(side="left", padx=2)
         self._icon_button(dbg, "stop", "中止[F12]", self.stop_run).pack(
             side="left", padx=2)
         self._icon_button(dbg, "question", "語法檢查",
                           self.syntax_check).pack(side="right", padx=2)
-        notebook = ttk.Notebook(holder, height=150)
-        try:
-            notebook.configure(tabposition="sw")  # 截圖分頁在底部
-        except Exception:
-            pass
+        # clam tabposition=sw 無效，改 _BottomNotebook 堆疊+自繪底部標籤
+        notebook = _BottomNotebook(holder, height=150)
         notebook.pack(fill="x", padx=0, pady=(0, 0))
+        self._bottom_tabbar = tk.Frame(holder, bg="#e7e7e7", height=26)
+        self._bottom_tabbar.pack(fill="x")
+        self._bottom_tabbar.pack_propagate(False)
+        self._bottom_tab_buttons = {}
         self._help_dismissed = str(
             _config_get("editor_help_dismissed", "0")) in ("1", "True", "true")
         help_tab = ttk.Frame(notebook)
         self._help_tab = help_tab
         notebook.add(help_tab, text="幫助")
+        # 紅字連結先 pack bottom，確保在小技巧文字下方可見
+        self._help_dismiss_label = tk.Label(
+            help_tab, text="[我知道了，以後不必提示]", font=FONT,
+            fg="#ff0000", cursor="hand2", anchor="w", bg="white")
+        self._help_dismiss_label.pack(side="bottom", anchor="w",
+                                      padx=18, pady=(0, 8))
+        self._help_dismiss_label.bind(
+            "<Button-1>", lambda _e: self.dismiss_help())
         self.help_text = tk.Text(help_tab, height=5, font=FONT, bg="white",
-                                 fg="#0000ff",   # STRING 61892 藍字
+                                 fg="#0000ff", padx=14, pady=8,
                                  wrap="word", relief="flat", borderwidth=0,
                                  state="disabled")
         _scroll = self._thin_scrollbar(help_tab, command=self.help_text.yview)
         self.help_text.configure(yscrollcommand=_scroll.set)
-        self.help_text.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
-        _scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
-        # 原版底部幫助紅字連結
-        self._help_dismiss_label = tk.Label(
-            help_tab, text="[我知道了，以後不必提示]", font=FONT,
-            fg="#ff0000", cursor="hand2", anchor="w")  # STRING 61892 紅字連結
-        self._help_dismiss_label.pack(anchor="w", padx=8, pady=(2, 4))
-        self._help_dismiss_label.bind(
-            "<Button-1>", lambda _e: self.dismiss_help())
+        self.help_text.pack(side="left", fill="both", expand=True)
+        _scroll.pack(side="right", fill="y")
         info_tab = ttk.Frame(notebook)
         self._info_tab = info_tab
-        notebook.add(info_tab, text="腳本資訊")  # 截圖底部第二分頁
+        notebook.add(info_tab, text="腳本資訊")
         self.info_text = tk.Text(info_tab, height=6, font=FONT, bg="white",
-                                 wrap="word", relief="sunken", borderwidth=1,
+                                 padx=14, pady=10, wrap="word",
+                                 relief="flat", borderwidth=0,
                                  state="disabled")
         _scroll = self._thin_scrollbar(info_tab, command=self.info_text.yview)
         self.info_text.configure(yscrollcommand=_scroll.set)
-        self.info_text.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
-        _scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
+        self.info_text.pack(side="left", fill="both", expand=True)
+        _scroll.pack(side="right", fill="y")
         out_tab = ttk.Frame(notebook)
         self._out_tab = out_tab
-        notebook.add(out_tab, text="調試資訊")  # DIALOG 182
         self.output = tk.Text(out_tab, height=6, font=CODE_FONT, bg="white",
-                              relief="sunken", borderwidth=1, state="disabled")
+                              relief="flat", borderwidth=0, state="disabled")
         _scroll = self._thin_scrollbar(out_tab, command=self.output.yview)
         self.output.configure(yscrollcommand=_scroll.set)
-        self.output.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
-        _scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
+        self.output.pack(side="left", fill="both", expand=True)
+        _scroll.pack(side="right", fill="y")
         var_tab = ttk.Frame(notebook)
         self._var_tab = var_tab
-        notebook.add(var_tab, text="變數查看")  # DIALOG 182
         self.var_tree = ttk.Treeview(var_tab, columns=("value",),
                                      show="tree headings", selectmode="browse")
-        self.var_tree.heading("#0", text="變數名")      # STRING 61921
-        self.var_tree.heading("value", text="變數取值")  # STRING 61922
+        self.var_tree.heading("#0", text="變數名")
+        self.var_tree.heading("value", text="變數取值")
         self.var_tree.column("#0", width=220)
         self.var_tree.column("value", width=520)
         var_scroll = self._thin_scrollbar(var_tab, orient="vertical",
                                    command=self.var_tree.yview)
         self.var_tree.configure(yscrollcommand=var_scroll.set)
-        self.var_tree.pack(side="left", fill="both", expand=True,
-                           padx=(4, 0), pady=4)
-        var_scroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
+        self.var_tree.pack(side="left", fill="both", expand=True)
+        var_scroll.pack(side="right", fill="y")
         self._bottom_notebook = notebook
-        # Step10：底部小技巧照原版截圖原文
+        self._debug_tabs_added = False
+        self._bottom_collapsed = False
+        # 收合後重開列（平時隱藏）
+        reopen = tk.Frame(holder, bg="#e7e7e7", height=24)
+        self._bottom_reopen = reopen
+        lb = tk.Label(reopen, text="幫助 | 腳本資訊", font=FONT_SMALL,
+                      bg="#e7e7e7", cursor="hand2")
+        lb.pack(side="left", padx=8)
+        lb.bind("<Button-1>", lambda _e: self._open_bottom())
+        notebook.bind("<<NotebookTabChanged>>", self._sync_bottom_title)
         self._set_help(
             "小技巧：\n"
             "1、在GOTO、CALL命令上按住【Ctrl+滑鼠左鍵】可跳轉到目標或副程式。\n"
@@ -4785,11 +5379,80 @@ class EditorWindow(tk.Toplevel):
             "3、腳本編輯工具列新增【智慧糾錯】按鈕，可自動糾正腳本中的錯誤。")
         if self._help_dismissed:
             self._hide_help_tab()
+        self._sync_bottom_title()
+
+    def _sync_bottom_title(self, _event=None):
+        try:
+            text = self._bottom_notebook.tab(
+                self._bottom_notebook.select(), "text")
+            self._bottom_title.configure(text=text)
+        except Exception:
+            pass
+        self._refresh_bottom_tabbar()
+
+    def _refresh_bottom_tabbar(self):
+        bar = getattr(self, "_bottom_tabbar", None)
+        nb = getattr(self, "_bottom_notebook", None)
+        if bar is None or nb is None:
+            return
+        for w in bar.winfo_children():
+            w.destroy()
+        self._bottom_tab_buttons = {}
+        try:
+            current = nb.select()
+        except Exception:
+            current = None
+        for tab in nb.tabs():
+            text = nb.tab(tab, "text")
+            active = str(tab) == str(current)
+            btn = tk.Label(bar, text=text, font=FONT_SMALL, cursor="hand2",
+                           bg="white" if active else "#e7e7e7",
+                           relief="ridge", borderwidth=1, padx=12, pady=3)
+            btn.pack(side="left", padx=(2, 0), pady=1)
+            btn.bind("<Button-1>",
+                     lambda _e, t=tab: self._select_bottom(t))
+            self._bottom_tab_buttons[text] = btn
+
+    def _ensure_debug_tabs(self):
+        if not getattr(self, "_debug_tabs_added", False):
+            self._bottom_notebook.add(self._out_tab, text="調試資訊")
+            self._bottom_notebook.add(self._var_tab, text="變數查看")
+            self._debug_tabs_added = True
+        self._open_bottom()
+        if not self._debug_bar.winfo_ismapped():
+            self._debug_bar.pack(fill="x", before=self._bottom_notebook)
+
+    def _select_bottom(self, tab):
+        if tab in (getattr(self, "_out_tab", None),
+                   getattr(self, "_var_tab", None)):
+            self._ensure_debug_tabs()
+        self._open_bottom()
+        self._bottom_notebook.select(tab)
+        self._sync_bottom_title()
+
+    def _close_bottom(self):
+        """紅×收合底部面板（留重開列；原版點×行為影片未示，推定）。"""
+        self._bottom_collapsed = True
+        self._bottom_head.pack_forget()
+        self._debug_bar.pack_forget()
+        self._bottom_notebook.pack_forget()
+        self._bottom_tabbar.pack_forget()
+        self._bottom_reopen.pack(fill="x")
+
+    def _open_bottom(self):
+        if not getattr(self, "_bottom_collapsed", False):
+            return
+        self._bottom_collapsed = False
+        self._bottom_reopen.pack_forget()
+        self._bottom_head.pack(fill="x")
+        self._bottom_notebook.pack(fill="x")
+        self._bottom_tabbar.pack(fill="x")
 
     def _hide_help_tab(self):
         try:
             self._bottom_notebook.forget(self._help_tab)
-            self._bottom_notebook.select(0)
+            self._select_bottom(self._info_tab)
+            self._sync_bottom_title()
         except Exception:
             pass
 
@@ -4803,9 +5466,11 @@ class EditorWindow(tk.Toplevel):
     def show_help_tab(self):
         self._help_dismissed = False
         _config_set("editor_help_dismissed", 0)
+        self._open_bottom()
         try:
             self._bottom_notebook.insert(0, self._help_tab, text="幫助")
-            self._bottom_notebook.select(self._help_tab)
+            self._select_bottom(self._help_tab)
+            self._sync_bottom_title()
         except Exception:
             pass
 
@@ -4869,7 +5534,7 @@ class EditorWindow(tk.Toplevel):
         if self.designer is not None:
             self.designer.qscript = self.qscript
             self.designer.reload()
-        self.title("按鍵精靈-%s" % (getattr(self.qscript, "description", "")
+        self.title("按鍵精靈 - %s" % (getattr(self.qscript, "description", "")
                                       or "未命名腳本"))
         if hasattr(self, "_header_title"):
             self._header_title.configure(text=self.title())
@@ -4906,7 +5571,7 @@ class EditorWindow(tk.Toplevel):
                         "第 %s 行：%s" % (line, msg)
                         for line, msg in errors))
                 if select:
-                    self._bottom_notebook.select(self._info_tab)
+                    self._select_bottom(self._info_tab)
                 return
         self._syntax_ok = False
         general = self._general()
@@ -4919,7 +5584,7 @@ class EditorWindow(tk.Toplevel):
                 self._gi("StopHotkey", 123), self._gi("StopHotkeyMod"))]))
         if select and not self._help_dismissed:
             try:
-                self._bottom_notebook.select(self._help_tab)
+                self._select_bottom(self._help_tab)
             except Exception:
                 pass
 
@@ -4928,7 +5593,12 @@ class EditorWindow(tk.Toplevel):
         self.qscript.script = self.get_code()
         self.qscript.comment = self.comment_text.get("1.0", "end-1c")
         if self.designer is not None and apply_design is not None:
-            apply_design(self.qscript, self.designer.get_design())
+            setupui = getattr(self.qscript, "setupui", {}) or {}
+            design = self.designer.get_design()
+            # MENU 447 OCX 模式（Type=0）且設計器無控件時不覆寫回 Type=2
+            if not (str(setupui.get("Type")) == "0"
+                    and not (design or {}).get("controls")):
+                apply_design(self.qscript, design)
 
     def _auto_backup(self, path):
         """保存前把舊檔複製到 QMScript/自動備份/自動備份NN.bak，輪替 5 份。"""
@@ -5117,7 +5787,7 @@ class EditorWindow(tk.Toplevel):
          "   中央「普通」視圖會把每一行翻成中文，雙擊可改參數。\n"
          "3. 按工具列「調試」試跑，右側腳本屬性可改啟動熱鍵（預設 F10）。\n"
          "4. 保存後回到主視窗勾選「有效」，按啟動熱鍵即可運行，"
-         "中止熱鍵預設 F12、全部中止 F11。",
+         "中止熱鍵預設 F12、全部中止熱鍵編輯器原圖顯示 F12（同中止，推定）。",
          "QMScript/我的腳本1.Q"),
         ("循環與條件", "run",
          "For 循環：For 次數 … Next，或 For i=1 To 10 … Next。\n"
@@ -5157,7 +5827,7 @@ class EditorWindow(tk.Toplevel):
          "QMScript/基本命令/界面設計演示.Q"),
         ("熱鍵設置", "lock",
          "右側腳本屬性樹雙擊熱鍵值可重新擷取：啟動熱鍵（預設 F10）、"
-         "暫停/繼續、中止熱鍵（F12）、全部中止熱鍵（F11）。\n"
+         "暫停/繼續、中止熱鍵（F12）、全部中止熱鍵（原圖 F12，同中止，推定）。\n"
          "主視窗勾選腳本「有效」後熱鍵才生效；禁止重複運行開啟時，"
          "運行中再按啟動熱鍵不會重複啟動。",
          "QMScript/我的腳本1.Q"),
@@ -5213,16 +5883,21 @@ class EditorWindow(tk.Toplevel):
         self._lesson_open_btn = self._icon_button(
             bar, "open", "開啟演示腳本", self._open_lesson_demo)
         self._lesson_open_btn.pack(side="left", padx=2)
-        self._icon_button(bar, "help", "顯示底部幫助",
-                          self.show_help_tab).pack(side="left", padx=2)
-        ttk.Button(bar, text="關閉", width=10,
-                   command=win.destroy).pack(side="right", padx=2)
+        help_btn = self._icon_button(bar, "help", "顯示底部幫助",
+                                     self.show_help_tab)
+        help_btn.pack(side="left", padx=2)
+        close_btn = ttk.Button(bar, text="關閉", width=10,
+                               command=win.destroy)
+        close_btn.pack(side="right", padx=2)
         self._lesson_list.bind("<<ListboxSelect>>", self._show_lesson)
         self._lesson_list.bind("<Double-1>",
                                lambda _e: self._open_lesson_demo())
         self._lesson_list.selection_set(0)
         self._show_lesson()
         center_window(win, self)
+        _dialog_keys(win, [self._lesson_list, self._lesson_open_btn,
+                           help_btn, close_btn],
+                     focus=self._lesson_list, on_escape=win.destroy)
         return win
 
     def _show_lesson(self, _event=None):
@@ -5289,7 +5964,7 @@ class EditorWindow(tk.Toplevel):
         win.title("資源庫 — 命令庫")
         win.configure(bg=COLOR_BG)
         win.transient(self)
-        win.geometry("560x420")
+        win.geometry("780x420")  # MENU355 八鈕列不截斷
         ttk.Label(win, text="lib 命令庫（.qml）與其中函數，雙擊插入呼叫範例：",
                   font=FONT).pack(anchor="w", padx=10, pady=8)
         tree = ttk.Treeview(win, show="tree", selectmode="browse")
@@ -5376,16 +6051,163 @@ class EditorWindow(tk.Toplevel):
                 messagebox.showerror(
                     "刪除命令庫", "放入回收站失敗，未刪除檔案。", parent=win)
 
+        # MENU 355 libcommand：修改/新建/導出/刪除/刷新（Step14 接線，
+        # 舊版僅刪除；右鍵選單同序）
+        def selected_lib_path():
+            sel = tree.selection()
+            if not sel or sel[0] not in entries:
+                return None
+            kind, _name, extra = entries[sel[0]]
+            if kind == "lib":
+                return extra
+            parent = tree.parent(sel[0])
+            return entries[parent][2] if parent in entries else None
+
+        def edit_lib():
+            path = selected_lib_path()
+            if not path:
+                messagebox.showinfo("命令庫", "請先選取一個命令庫。",
+                                    parent=win)
+                return
+            self._open_lib_editor(path, win)
+
+        def new_lib():
+            # DIALOG 371 新建：命令庫名稱:
+            name = simpledialog.askstring(
+                "新建", "命令庫名稱:", parent=win)
+            if not name or not name.strip():
+                return
+            name = name.strip()
+            if any(ch in name for ch in '\\/:*?"<>|'):
+                messagebox.showwarning(
+                    "新建", "命令庫名稱命名不合法，請重新命名。",
+                    parent=win)  # STRING 62346
+                return
+            folder = (self._lib_dirs() or [os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "lib")])[0]
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, name + ".qml")
+            if os.path.exists(path):
+                messagebox.showwarning(
+                    "新建", "命令庫已存在：%s" % os.path.basename(path),
+                    parent=win)
+                return
+            try:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("// %s 命令庫\n" % name)
+            except OSError as exc:
+                messagebox.showerror("新建", "建立失敗：%s" % exc,
+                                     parent=win)
+                return
+            win.destroy()
+            self.open_library()
+
+        def export_lib():
+            path = selected_lib_path()
+            if not path:
+                messagebox.showinfo("命令庫", "請先選取一個命令庫。",
+                                    parent=win)
+                return
+            target = filedialog.asksaveasfilename(
+                title="導出命令庫", defaultextension=".qml",
+                filetypes=[("命令庫", "*.qml"), ("所有檔案", "*.*")],
+                initialfile=os.path.basename(path), parent=win)
+            if not target:
+                return
+            try:
+                shutil.copyfile(path, target)
+            except OSError as exc:
+                messagebox.showerror("導出", "導出失敗：%s" % exc,
+                                     parent=win)
+                return
+            self.status.configure(text="已導出命令庫：%s" % target)
+
+        def refresh_lib():
+            win.destroy()
+            self.open_library()
+
+        def lib_menu(event):
+            iid = tree.identify_row(event.y)
+            if iid:
+                tree.selection_set(iid)
+            menu = tk.Menu(win, tearoff=0, font=FONT)
+            for label, func in (("修改", edit_lib), ("新建", new_lib),
+                                ("導出", export_lib),
+                                ("刪除", delete_lib),
+                                ("刷新", refresh_lib)):
+                menu.add_command(label=label, command=func)
+            menu.tk_popup(event.x_root, event.y_root)
+            return "break"
+        tree.bind("<Button-3>", lib_menu)
         bar = ttk.Frame(win)
         bar.pack(pady=8)
-        ttk.Button(bar, text="刪除命令庫", command=delete_lib).pack(
-            side="left", padx=4)
-        ttk.Button(bar, text="插入 Import", command=insert_import).pack(
-            side="left", padx=4)
-        ttk.Button(bar, text="插入呼叫範例", command=insert_call).pack(
-            side="left", padx=4)
-        ttk.Button(bar, text="關閉", command=win.destroy).pack(side="left", padx=4)
+        buttons = []
+        for label, func in (("修改", edit_lib), ("新建", new_lib),
+                            ("導出", export_lib), ("刪除", delete_lib),
+                            ("刷新", refresh_lib),
+                            ("插入 Import", insert_import),
+                            ("插入呼叫範例", insert_call),
+                            ("關閉", win.destroy)):
+            btn = ttk.Button(bar, text=label, command=func)
+            btn.pack(side="left", padx=3)
+            buttons.append(btn)
         center_window(win, self)
+        _dialog_keys(win, [tree] + buttons, focus=tree,
+                     on_escape=win.destroy)
+        return win
+
+    def _open_lib_editor(self, path, parent=None):
+        """MENU 355「修改」命令庫：編輯 .qml 內容並保存。"""
+        win = tk.Toplevel(parent or self)
+        win.title("修改命令庫 — %s" % os.path.basename(path))
+        win.configure(bg=COLOR_BG)
+        win.geometry("640x480")
+        win.transient(parent or self)
+        text = tk.Text(win, font=CODE_FONT, wrap="none", bg="white",
+                       relief="sunken", borderwidth=1)
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+            for encoding in ("utf-8", "big5", "gbk"):
+                try:
+                    content = raw.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    content = raw.decode("utf-8", "replace")
+        except OSError as exc:
+            messagebox.showerror("修改命令庫", "讀取失敗：%s" % exc,
+                                 parent=win)
+            win.destroy()
+            return None
+        text.insert("1.0", content)
+        text.pack(fill="both", expand=True, padx=10, pady=8)
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", padx=10, pady=(0, 10))
+
+        def save_lib():
+            try:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text.get("1.0", "end-1c"))
+            except OSError as exc:
+                messagebox.showerror("修改命令庫", "保存失敗：%s" % exc,
+                                     parent=win)
+                return
+            self.status.configure(
+                text="已保存命令庫：%s" % os.path.basename(path))
+            win.destroy()
+            if parent is not None and parent.winfo_exists():
+                parent.destroy()
+                self.open_library()
+        save_btn = ttk.Button(bar, text="保存", width=12,
+                              command=save_lib)
+        save_btn.pack(side="left", padx=4)
+        cancel_btn = ttk.Button(bar, text="取消", width=12,
+                                command=win.destroy)
+        cancel_btn.pack(side="left", padx=4)
+        center_window(win, parent or self)
+        _dialog_keys(win, [text, save_btn, cancel_btn], focus=text,
+                     on_escape=win.destroy)
+        return win
 
     # ------------------------------------------------------------ 調試運行
     def _append_output(self, text):
@@ -5414,10 +6236,10 @@ class EditorWindow(tk.Toplevel):
             if prepare_run_code is not None:
                 code = prepare_run_code(self.qscript, values)
                 values = {}
+        # Step14K E轉交：log 不與 trace 同傳（TracePrint 兩遍）
         self.engine = QMEngine(self.backend, trace=self.bridge.trace,
                                msgbox=self.bridge.msgbox,
-                               inputbox=self.bridge.inputbox,
-                               log=self.bridge.trace)
+                               inputbox=self.bridge.inputbox)
         if hasattr(self.engine, "show_tip"):
             self.engine.show_tip = self.bridge.show_tip
         # Step3 斷點調試：引擎 API 由 C 節提供，全部容錯呼叫
@@ -5441,7 +6263,7 @@ class EditorWindow(tk.Toplevel):
             rtype, number = 0, 1
         attachments = dict(self._attachments())
         base_dir = os.path.dirname(getattr(self.qscript, "path", "") or "")
-        self._bottom_notebook.select(self._out_tab)  # 調試資訊（非腳本資訊）
+        self._select_bottom(self._out_tab)  # 調試資訊（非腳本資訊）
         self._append_output("—— 開始調試運行 ——")
         self.status.configure(text="調試運行中…")
 
@@ -5456,6 +6278,8 @@ class EditorWindow(tk.Toplevel):
                         filename=getattr(self.qscript, "path", "") or "",
                         attachments=attachments,
                         uservar_values=values, base_dir=base_dir)
+                    if getattr(self.engine, "exit_requested", False):
+                        break  # EndScript 不依 Repeat 再跑（E轉交）
                     if rtype == 0 and count >= number:
                         break
                     if rtype == 2 and time.time() - started_at >= number:
@@ -5517,7 +6341,7 @@ class EditorWindow(tk.Toplevel):
             return
         desc = getattr(self.qscript, "description", "") or "未命名腳本"
         # STRING 62330 '%s [調試]'；標題列與視窗標題同步
-        text = ("按鍵精靈-%s [調試]" % desc) if on else ("按鍵精靈-%s" % desc)
+        text = ("按鍵精靈 - %s [調試]" % desc) if on else ("按鍵精靈 - %s" % desc)
         self.title(text)
         try:
             self._header_title.configure(text=text)
@@ -5535,6 +6359,8 @@ class EditorWindow(tk.Toplevel):
         state = "normal" if line else "disabled"
         self._btn_continue.configure(state=state)
         self._btn_step.configure(state=state)
+        if getattr(self, "_btn_step_over", None) is not None:
+            self._btn_step_over.configure(state=state)
         self.code.tag_remove("break_line", "1.0", "end")
         if line:
             self._switch_view("raw")
@@ -5542,8 +6368,8 @@ class EditorWindow(tk.Toplevel):
             self.code.mark_set("insert", "%d.0" % line)
             self.code.see("%d.0" % line)
             self.status.configure(
-                text="中斷點暫停：第 %d 行（繼續/單步/中止）" % line)
-            self._bottom_notebook.select(self._var_tab)  # 變數查看
+                text="中斷點暫停：第 %d 行（繼續/單步/步過/中止）" % line)
+            self._select_bottom(self._var_tab)  # 變數查看
         self._refresh_normal()
 
     def _update_variables(self, snapshot):
@@ -5602,6 +6428,22 @@ class EditorWindow(tk.Toplevel):
         self.status.configure(text="單步執行…")
         self._break_release.set()
 
+    def debug_step_over(self):
+        """步過（Step14K D26）：子程序內部不停，回到同層下一句停。"""
+        if self.engine is not None:
+            step = getattr(self.engine, "step_over", None)
+            if callable(step):
+                try:
+                    step()
+                except Exception:
+                    pass
+            else:
+                self._append_output("【提示】引擎未提供步過 API，改為單步。")
+                return self.debug_step()
+        self._set_break_ui(None)
+        self.status.configure(text="步過執行…")
+        self._break_release.set()
+
     def syntax_check(self):
         if check_syntax is None:
             messagebox.showerror("語法檢查", "腳本引擎未載入。\n"
@@ -5616,7 +6458,7 @@ class EditorWindow(tk.Toplevel):
             # video2 底部腳本資訊原文（不跳對話框）
             self._syntax_ok = True
             self._set_info_text("您的腳本已經順利通過語法檢查")
-            self._bottom_notebook.select(self._info_tab)
+            self._select_bottom(self._info_tab)
             self._append_output("您的腳本已經順利通過語法檢查")
             self.status.configure(text="您的腳本已經順利通過語法檢查")
             return
@@ -5625,7 +6467,7 @@ class EditorWindow(tk.Toplevel):
             "第 %s 行：%s" % (line, msg) for line, msg in errors))
         for line, msg in errors:
             self._append_output("第 %s 行：%s" % (line, msg))
-        self._bottom_notebook.select(self._out_tab)  # 調試資訊
+        self._select_bottom(self._out_tab)  # 調試資訊
         first = errors[0][0]
         self._switch_view("raw")
         self.code.mark_set("insert", "%s.0" % first)
@@ -5642,11 +6484,16 @@ class EditorWindow(tk.Toplevel):
         win.configure(bg=COLOR_BG)
         win.transient(self)
         ttk.Label(win, text="查找：", font=FONT).grid(row=0, column=0, padx=8, pady=6, sticky="e")
-        find_var = tk.StringVar()
-        ttk.Entry(win, textvariable=find_var, width=32, font=FONT).grid(row=0, column=1, padx=4, pady=6)
+        # 預設帶入目前選取文字/游標所在詞（舊版恆空白）
+        find_var = tk.StringVar(value=self._selected_or_word())
+        find_entry = ttk.Entry(win, textvariable=find_var, width=32,
+                               font=FONT)
+        find_entry.grid(row=0, column=1, padx=4, pady=6)
         ttk.Label(win, text="替換為：", font=FONT).grid(row=1, column=0, padx=8, pady=6, sticky="e")
         repl_var = tk.StringVar()
-        ttk.Entry(win, textvariable=repl_var, width=32, font=FONT).grid(row=1, column=1, padx=4, pady=6)
+        repl_entry = ttk.Entry(win, textvariable=repl_var, width=32,
+                               font=FONT)
+        repl_entry.grid(row=1, column=1, padx=4, pady=6)
 
         def find_next():
             needle = find_var.get()
@@ -5685,11 +6532,23 @@ class EditorWindow(tk.Toplevel):
                 widget.grid_remove()
         frame = ttk.Frame(win)
         frame.grid(row=2, column=0, columnspan=2, pady=8)
-        ttk.Button(frame, text="查找下一個", command=find_next).pack(side="left", padx=4)
+        find_btn = ttk.Button(frame, text="查找下一個", command=find_next)
+        find_btn.pack(side="left", padx=4)
+        buttons = [find_btn]
         if replace:
-            ttk.Button(frame, text="全部替換", command=replace_all).pack(side="left", padx=4)
-        ttk.Button(frame, text="關閉", command=win.destroy).pack(side="left", padx=4)
+            repl_btn = ttk.Button(frame, text="全部替換",
+                                  command=replace_all)
+            repl_btn.pack(side="left", padx=4)
+            buttons.append(repl_btn)
+        close_btn = ttk.Button(frame, text="關閉", command=win.destroy)
+        close_btn.pack(side="left", padx=4)
+        buttons.append(close_btn)
         center_window(win, self)
+        order = [find_entry] + ([repl_entry] if replace else []) + buttons
+        _dialog_keys(win, order, focus=find_entry,
+                     on_escape=win.destroy, on_return=find_next)
+        find_entry.select_range(0, "end")
+        return win
 
     # ------------------------------------------------ Step6 證據對齊功能
     # 普通視圖右鍵 MENU 158 / 行號區 MENU 139 / 原始檔案右鍵 MENU 214
@@ -5915,17 +6774,19 @@ class EditorWindow(tk.Toplevel):
     def _load_annotations(self):
         parser = _read_config()
         if parser.has_section("Annotation"):
-            for content, color in parser.items("Annotation"):
+            for key, color in parser.items("Annotation"):
+                content = _annotation_content(key)
                 if content and re.match(r"#[0-9a-fA-F]{6}$", color or ""):
                     self._annotations[content] = color
         self._apply_annotations()
 
     def _save_annotations_global(self):
         parser = _read_config()
-        if not parser.has_section("Annotation"):
-            parser.add_section("Annotation")
+        if parser.has_section("Annotation"):
+            parser.remove_section("Annotation")  # 清舊明文鍵遷移編碼鍵
+        parser.add_section("Annotation")
         for content, color in self._annotations.items():
-            parser.set("Annotation", content, color)
+            parser.set("Annotation", _annotation_key(content), color)
         try:
             with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
                 parser.write(fh)
@@ -5937,23 +6798,23 @@ class EditorWindow(tk.Toplevel):
             if tag.startswith("annotation_"):
                 self.code.tag_remove(tag, "1.0", "end")
         text = self.get_code()
-        for index, (content, color) in enumerate(
-                sorted(self._annotations.items())):
-            if not content:
-                continue
-            tag = "annotation_%d" % index
-            font = getattr(self, "_code_font", CODE_FONT)
-            self.code.tag_configure(tag, foreground=color,
-                                    font=(font[0], font[1], "bold"))
-            start = 0
-            while True:
-                pos = text.find(content, start)
-                if pos < 0:
-                    break
-                begin = "1.0+%dc" % pos
-                self.code.tag_add(tag, begin,
-                                  "1.0+%dc" % (pos + len(content)))
-                start = pos + len(content)
+        # Step14K D24/D10：annotation_spans 完整詞比對、字串/註釋內
+        # 不標、長內容優先（原純子字串會半截上色）
+        if annotation_spans is not None:
+            spans = annotation_spans(text, self._annotations)
+        else:
+            spans = []
+        tags = {}
+        for start, end, color in spans:
+            if color not in tags:
+                tag = "annotation_%d" % len(tags)
+                font = getattr(self, "_code_font", CODE_FONT)
+                self.code.tag_configure(
+                    tag, foreground=color,
+                    font=(font[0], font[1], "bold"))
+                tags[color] = tag
+            self.code.tag_add(tags[color], "1.0+%dc" % start,
+                              "1.0+%dc" % end)
 
     def set_annotation(self, content, color, global_=False):
         content = (content or "").strip()
@@ -5972,9 +6833,10 @@ class EditorWindow(tk.Toplevel):
             return False
         del self._annotations[content]
         parser = _read_config()
-        if parser.has_section("Annotation") and \
-                parser.has_option("Annotation", content):
-            parser.remove_option("Annotation", content)
+        if parser.has_section("Annotation"):
+            for key in (_annotation_key(content), content):
+                if parser.has_option("Annotation", key):
+                    parser.remove_option("Annotation", key)
             try:
                 with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
                     parser.write(fh)
@@ -6011,14 +6873,22 @@ class EditorWindow(tk.Toplevel):
             row=0, column=0, padx=(10, 4), pady=8, sticky="ne")
         content_text = tk.Text(win, width=34, height=6, font=FONT,
                                bg="white", relief="sunken", borderwidth=1)
-        content_text.insert("1.0", self._selected_or_word())
+        initial_content = self._selected_or_word()
+        content_text.insert("1.0", initial_content)
         content_text.grid(row=0, column=1, rowspan=2, padx=(0, 6),
                           pady=8, sticky="nw")
         content_text.focus_set()
         ttk.Label(win, text="高亮：", font=FONT).grid(
             row=0, column=2, padx=4, pady=8, sticky="ne")
-        color_var = tk.StringVar(value=ANNOTATION_COLORS[0][0])
-        swatch = tk.Label(win, text="    ", bg=ANNOTATION_COLORS[0][1],
+        # 已批註內容預載原高亮色（舊版恆第一色，確定會改色）
+        existing_color = self._annotations.get(initial_content)
+        color_name = next((name for name, color in ANNOTATION_COLORS
+                           if color.lower()
+                           == str(existing_color).lower()),
+                          ANNOTATION_COLORS[0][0])
+        color_var = tk.StringVar(value=color_name)
+        swatch = tk.Label(win, text="    ",
+                          bg=dict(ANNOTATION_COLORS)[color_name],
                           relief="ridge")
         swatch.grid(row=0, column=3, padx=(0, 10), pady=8, sticky="nw")
         combo = ttk.Combobox(
@@ -6041,10 +6911,10 @@ class EditorWindow(tk.Toplevel):
                 color_var.set(n), color_changed()))
             _Tooltip(cell, name)
         global_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(win, text="對所有腳本有效",
-                        variable=global_var).grid(
-                            row=3, column=0, columnspan=2, padx=10,
-                            pady=6, sticky="w")
+        global_check = ttk.Checkbutton(win, text="對所有腳本有效",
+                                       variable=global_var)
+        global_check.grid(row=3, column=0, columnspan=2, padx=10,
+                          pady=6, sticky="w")
         bar = ttk.Frame(win)
         bar.grid(row=4, column=0, columnspan=4, padx=10, pady=(2, 12),
                  sticky="ew")
@@ -6060,16 +6930,23 @@ class EditorWindow(tk.Toplevel):
             else:
                 messagebox.showerror("批註", "內容不能為空。", parent=win)
 
-        ttk.Button(bar, text="清空內容", width=10,
-                   command=lambda: content_text.delete("1.0", "end")).pack(
-                       side="left", padx=3)
-        ttk.Button(bar, text="刪除批註", width=10,
-                   command=lambda: (self.delete_annotation(content()),
-                                    win.destroy())).pack(side="left", padx=3)
-        ttk.Button(bar, text="確定", width=10, command=confirm).pack(
-            side="right", padx=3)
-        win.bind("<Escape>", lambda _e: win.destroy())
+        clear_btn = ttk.Button(
+            bar, text="清空內容", width=10,
+            command=lambda: content_text.delete("1.0", "end"))
+        clear_btn.pack(side="left", padx=3)
+        delete_btn = ttk.Button(
+            bar, text="刪除批註", width=10,
+            command=lambda: (self.delete_annotation(content()),
+                             win.destroy()))
+        delete_btn.pack(side="left", padx=3)
+        ok_btn = ttk.Button(bar, text="確定", width=10, command=confirm)
+        ok_btn.pack(side="right", padx=3)
         center_window(win, self)
+        # DIALOG 375 底列序：對所有腳本有效/清空內容/刪除批註/確定
+        _dialog_keys(win, [content_text, combo, global_check, clear_btn,
+                           delete_btn, ok_btn],
+                     focus=content_text, on_escape=win.destroy)
+        content_text.tag_add("sel", "1.0", "end-1c")
         win.grab_set()
         return win
 
@@ -6174,12 +7051,19 @@ class EditorWindow(tk.Toplevel):
             self._switch_view("raw")
             self.insert_code(text + "\n")
 
-        ttk.Button(bar, text="確 定", width=12, command=confirm).pack(
-            side="left", padx=6)
-        ttk.Button(bar, text="放 棄", width=12,
-                   command=win.destroy).pack(side="left", padx=6)
+        ok_btn = ttk.Button(bar, text="確 定", width=12, command=confirm)
+        ok_btn.pack(side="left", padx=6)
+        cancel_btn = ttk.Button(bar, text="放 棄", width=12,
+                                command=win.destroy)
+        cancel_btn.pack(side="left", padx=6)
         refresh_items()
+        if item_list.size():
+            item_list.selection_set(0)
+            generate()
         center_window(win, self)
+        _dialog_keys(win, [item_list, ok_btn, cancel_btn],
+                     focus=item_list, on_escape=win.destroy,
+                     on_return=confirm)
         win.grab_set()
         return win
 
@@ -6232,5 +7116,6 @@ class EditorWindow(tk.Toplevel):
             self._stash_current_tab()
         self._hide_completion()
         self.stop_run()
+        self._save_qmacro_state()
         self.bridge.close()
         self.destroy()

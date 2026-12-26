@@ -2747,8 +2747,9 @@ TracePrint Plugin.Web.Save("http://127.0.0.1:9/x","x.html")
         with open(_ini, encoding="utf-8") as _fh:
             _ini_text = _fh.read()
         check("Step12A 儲存點ini鍵名",
-              "Position0X = 358" in _ini_text
-              and "Color0 = 15921906" in _ini_text, _ini_text)
+              # Step14K: 原版 qmacro.ini 格式 Key=value 無空格
+              "Position0X=358" in _ini_text
+              and "Color0=15921906" in _ini_text, _ini_text)
         check("Step12A 抓抓頁籤標題",
               _qt.PickerWindow._PAGE_TITLES ==
               ("放大鏡", "顏色獲取", "圖像截取", "找圖找色測試",
@@ -2996,6 +2997,17 @@ TracePrint Plugin.Web.Save("http://127.0.0.1:9/x","x.html")
               "")
     except ImportError as _e:
         skip("Step13關閉停止腳本", "qm_runner 載入失敗：%s" % _e)
+
+    # Step14清單4整合檢查
+    try:
+        import pathlib as _pl
+        _root=_pl.Path(__file__).parent
+        check("Step14清單4存在", (_root/"反編譯修正清單4.md").exists(), "")
+        check("Step14範例Enable全0", not any("Enable=1" in f.read_bytes().decode("cp950","ignore") for f in (_root/"QMScript").rglob("*.Q")), "")
+        check("Step14 lib十庫", len(list((_root/"lib").glob("*.qml")))>=10, "")
+        check("Step14 build.bat全英文", all(b<128 for b in (_root/"build.bat").read_bytes()), "")
+    except Exception as _e:
+        skip("Step14清單4", str(_e))
 
     print("=" * 40)
     print("PASS %d / FAIL %d / SKIP %d" % (PASS, FAIL, SKIP))

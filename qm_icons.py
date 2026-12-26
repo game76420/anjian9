@@ -39,14 +39,35 @@ def icon_path(name):
     """回傳 icon 檔案路徑（不存在回 None）。name 可不含 .png。
 
     只取檔名本身，拒絕 ../ 等路徑穿越到 image/ 之外。
+    Step14D：副檔名大小寫不敏感（"app.PNG" 舊版變 app.PNG.png
+    查無此檔）、純 ".png"/空白回 None；實際檔名以 image/ 內
+    大小寫為準（Linux 檔案系統區分大小寫時 "APP" 亦可命中）。
     """
     name = os.path.basename(str(name).strip())
-    if not name:
+    if name.lower().endswith(".png"):
+        name = name[:-4]
+    if not name.strip():
         return None
-    if not name.endswith(".png"):
-        name += ".png"
-    path = os.path.join(IMAGE_DIR, name)
-    return path if os.path.isfile(path) else None
+    path = os.path.join(IMAGE_DIR, name + ".png")
+    if os.path.isfile(path):
+        return path
+    try:
+        for entry in os.listdir(IMAGE_DIR):
+            if entry.lower() == (name + ".png").lower():
+                return os.path.join(IMAGE_DIR, entry)
+    except OSError:
+        pass
+    return None
+
+
+def available_icons():
+    """image/ 內可用 icon 名稱（不含 .png，排序）；目錄不存在回 []。
+    供設定/工具列 icon 選擇與缺圖稽核，不載入 Tk。"""
+    try:
+        return sorted(entry[:-4] for entry in os.listdir(IMAGE_DIR)
+                      if entry.lower().endswith(".png"))
+    except OSError:
+        return []
 
 
 def get_icon(name, master=None, scale=None):
@@ -63,9 +84,21 @@ def get_icon(name, master=None, scale=None):
         tk_obj = master.tk if master is not None else None
     except Exception:
         tk_obj = None
+    # Step14D：scale 非正整數（0/負數/小數/字串）視為不放大，
+    # 舊版直接 zoom(scale) 會拋錯被吞成 None，整顆 icon 消失。
+    try:
+        scale = int(scale) if scale else None
+    except (TypeError, ValueError):
+        scale = None
+    if scale is not None and scale <= 1:
+        scale = None
     # cache 值保留 tk_obj 參照，避免 root 銷毀後 id 被新 root 重用
-    # 而拿到已銷毀解譯器的 PhotoImage
-    key = (os.path.basename(str(name)), scale, id(tk_obj))
+    # 而拿到已銷毀解譯器的 PhotoImage；鍵名正規化（app/app.png/
+    # app.PNG 同一顆，不重複載入）
+    _base = os.path.basename(str(name).strip())
+    if _base.lower().endswith(".png"):
+        _base = _base[:-4]
+    key = (_base.lower(), scale, id(tk_obj))
     if key in _cache:
         return _cache[key][1]
     path = icon_path(name)

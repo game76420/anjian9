@@ -872,3 +872,159 @@ _s13_set("FindPicEx 查找含透明色的圖形",
 # 同 Step11 MsgBox 模板修正原則，改賦值形式並補預設值參數。
 _s13_set("InputBox 函數", "變量名=InputBox(消息字符串,標題,預設值)")
 del _s13_set
+
+
+# Step14 工人B：lib/*.qml 內建命令庫函數目錄 + plugin/*.ini 順序同步
+# 證據：evidence/original/QuickMacroPortable/lib/*.qml（10 檔、47 函數，
+# 逐檔 Function/Sub 宣告與參數名）與 plugin/*.ini（17 檔繁體右值簽名順序，
+# 經 qm_plugins.PLUGIN_UI 核對）。Function 插入賦值形式、Sub 插入 Call 形式，
+# 參數占位照 qml 宣告參數名與順序。注意：專案 lib/ 目前僅有常用函數.qml，
+# 原版 10 個 qml 尚未複製進專案（非本工人檔案所有權），Lib.X.Y 執行時
+# 需 lib/X.qml 存在，待整合複製原版素材後才可實際呼叫。
+BUILTIN_LIB_FUNCTIONS = (
+    ('API', 'API.qml', (
+        ('Function', '查找窗口句柄', ('窗口類名', '窗口標題')),
+        ('Sub', '激活窗口並置前', ('窗口句柄',)),
+        ('Sub', '設置窗口透明度', ('窗口句柄', '透明度')),
+        ('Sub', '設置窗口鼠標穿透', ('窗口句柄',)),
+        ('Sub', '取消窗口設置', ('窗口句柄', '模式')),
+        ('Sub', '運行程序', ('程序路徑',)),
+    )),
+    ('圖像', '圖像.qml', (
+        ('Function', '查找屏幕圖片數量', ('左坐標', '上坐標', '右坐標', '下坐標', '圖片路徑', '相似度')),
+        ('Sub', '無限屏幕截圖', ('左坐標', '上坐標', '右坐標', '下坐標', '保存圖片路徑', '文件格式')),
+    )),
+    ('文件', '文件.qml', (
+        ('Function', '讀取指定行文本內容', ('文本路徑', '行數')),
+        ('Sub', '刪除指定行文本內容', ('文本路徑', '行數')),
+        ('Sub', '替換指定行文本內容', ('文本路徑', '文本內容', '行數')),
+        ('Sub', '插入文本內容到指定行', ('文本路徑', '文本內容', '行數')),
+        ('Function', '遍歷指定目錄下所有文件名', ('文件夾路徑',)),
+        ('Function', '遍歷指定目錄下所有文件夾名', ('文件夾路徑',)),
+        ('Function', '判斷文件夾是否存在', ('文件夾路徑',)),
+    )),
+    ('測試', '測試.qml', (
+        ('Sub', '移動', ('a', 'b')),
+        ('Sub', 'Yidong', ('a', 'b')),
+        ('Sub', '連接', ('a', 'b')),
+        ('Function', '加法', ('a', 'b')),
+        ('Sub', '彈出窗口', ()),
+    )),
+    ('窗口', '窗口.qml', (
+        ('Function', '得到鼠標在窗口上位置', ()),
+        ('Function', '彈出對話框', ('提示內容', '等待時間', '提示標題', '顯示樣式')),
+    )),
+    ('算法', '算法.qml', (
+        ('Function', '結構數組排序', ('數組', '返回類型')),
+        ('Function', '提取字串符中所有數字', ('字符串',)),
+        ('Function', '提取漢字拼音首字母', ('中文漢字',)),
+        ('Function', '中文漢字轉拼音', ('中文漢字',)),
+        ('Function', '隨機字符串', ('位數',)),
+        ('Function', '隨機數字串', ('位數',)),
+        ('Function', '隨機取姓名', ()),
+        ('Function', '得到字符串中字母的數量', ('字符串',)),
+        ('Function', '十六進制轉十進制', ('十六進制字符串',)),
+        ('Sub', '乘法表生成器', ()),
+        ('Function', '洗牌', ('字符串內容',)),
+        ('Function', '判斷是否在一條直線上', ('起點x坐標', '起點y坐標', '終點x坐標', '終點y坐標', '判斷點x坐標', '判斷點y坐標')),
+        ('Function', '角度計算', ('中心點x坐標', '中心點y坐標', '移動點x坐標', '移動點y坐標')),
+    )),
+    ('系統', '系統.qml', (
+        ('Sub', '結束進程', ('映像名稱',)),
+    )),
+    ('網游', '網游.qml', (
+        ('Sub', '前台喊話', ('數組內容', '每句間隔秒', '循環時間秒')),
+        ('Sub', '方形漸開線', ('中心點x坐標', '中心點y坐標', '兩點間距離', '圈數')),
+        ('Sub', '圓形漸開線', ('中心點x坐標', '中心點y坐標', '兩點間距離', '遞增半徑', '圈數')),
+        ('Sub', '橢圓漸開線', ('中心點x坐標', '中心點y坐標', '兩點間距離', '橫坐標範圍')),
+    )),
+    ('網絡', '網絡.qml', (
+        ('Function', '獲得網頁源文件', ('網頁地址',)),
+        ('Function', '獲得外網IP地址', ()),
+        ('Function', '發送郵件', ('你的郵箱帳號', '你的郵箱密碼', '發送郵件地址', '郵件主題', '郵件內容', '郵件附件')),
+        ('Function', '獲取網絡時間', ()),
+    )),
+    ('鍵盤', '鍵盤.qml', (
+        ('Sub', '鍵盤組合鍵', ('鍵盤碼', '模擬方式')),
+        ('Sub', '鍵盤按鍵組', ('鍵碼組', '模擬方式', '毫秒延時')),
+        ('Sub', 'KeyList', ('鍵碼組', '模擬方式', '毫秒延時')),
+    )),
+)
+
+def builtin_lib_commands():
+    """內建命令庫插入清單：[(顯示文字, 插入文字)]，共 47 項。"""
+    result = []
+    for lib_name, _file, funcs in BUILTIN_LIB_FUNCTIONS:
+        for kind, func_name, params in funcs:
+            call = "Lib.%s.%s(%s)" % (lib_name, func_name, ",".join(params))
+            insert = ("變量名=" + call) if kind == "Function" else ("Call " + call)
+            result.append(("%s.%s" % (lib_name, func_name), insert))
+    return result
+
+# 「我的命令庫」節點原為空 children，依目錄補 10 庫/47 函數子節點
+def _s14_find(nodes, desc):
+    for node in nodes:
+        if node["desc"] == desc:
+            return node
+        found = _s14_find(node.get("children") or [], desc)
+        if found is not None:
+            return found
+    return None
+
+_s14_my_lib = _s14_find(COMMAND_TREE, "我的命令庫")
+if _s14_my_lib is not None and not _s14_my_lib.get("children"):
+    for _lib_name, _lib_file, _funcs in BUILTIN_LIB_FUNCTIONS:
+        _children = []
+        for _kind, _func_name, _params in _funcs:
+            _call = "Lib.%s.%s(%s)" % (_lib_name, _func_name, ",".join(_params))
+            _children.append({
+                "desc": _func_name,
+                "insert": ("變量名=" + _call) if _kind == "Function" else ("Call " + _call),
+                "children": [],
+            })
+        _s14_my_lib["children"].append({
+            "desc": "%s（%s）" % (_lib_name, _lib_file),
+            "insert": "", "children": _children})
+
+# 插件命令樹同步 plugin/*.ini：分類名、方法順序、刪除 ini 無此法節點、
+# 修正與 ini 參數名/預設不符的插入模板（證據各 plugin/*.ini 繁體右值）
+_S14_PLUGIN_ORDER = {'Color': ['ColorToRGB', 'GetRGB', 'ColorToHSL', 'CountColor', 'FindMutiColor', 'FindShape', 'FindMutiColorEx', 'GetPixelColor'], 'ColorEx': ['PrintScreen', 'Free', 'FindColor', 'FindMultiColor', 'FindShape', 'FindPic'], 'File': ['WriteINI', 'ReadINI', 'CopyFile', 'IsFileExit', 'DeleteFile', 'MoveFile', 'CreateFolder', 'DeleteFolder', 'ReNameFile', 'SetAttrib', 'SetDate', 'GetFileLength', 'SelectFile', 'SelectDirectory', 'SeekFile', 'ReadLine', 'WriteLine', 'ReadFileEx', 'WriteFileEx', 'ReadFile', 'WriteFile', 'ExistFile', 'OpenFile', 'CloseFile'], 'Sys': ['GetScRX', 'GetScRY', 'GetScDep', 'SetSc', 'GetTime', 'GetDateTime', 'GetHDDSN', 'ExitOS', 'SetCLB', 'GetCLB', 'GetDir', 'GetOSType'], 'Window': ['Find', 'FindEx', 'Search', 'Foreground', 'MousePoint', 'Active', 'Close', 'Max', 'Min', 'Restore', 'Hide', 'Show', 'Move', 'Top', 'Size', 'GetText', 'GetClass', 'IsWindow', 'GetExePath', 'GetClientRect', 'GetWindowRect', 'GetKeyFocusWnd', 'SendString', 'SendKeyPress', 'SendKeyDown', 'SendKeyUp', 'CloseEx', 'SetClientSize', 'SetText', 'SearchEx', 'GetTextEx'], 'Bkgnd': ['KeyPress', 'KeyDown', 'KeyUp', 'LeftClick', 'RightClick', 'MiddleClick', 'LeftDoubleClick', 'LeftDown', 'LeftUp', 'RightDown', 'RightUp', 'MoveTo', 'GetPixelColor', 'FindColor', 'FindColorEx', 'FindCenterColor', 'SendString'], 'BkgndColor': ['GetPixelColor', 'FindColor', 'FindCenterColor', 'FindColorEx'], 'Msg': ['ShowScrTXT', 'HideScrTXT', 'SendSMS', 'Tips'], 'Media': ['Beep', 'Play', 'Stop', 'Vol'], 'Encrypt': ['Md5String', 'Md5File'], 'Console': ['Open', 'Close', 'ReadLine', 'WriteLine', 'WaitKey'], 'Pic': ['PrintScreen'], 'Net': ['DialUp', 'HangUp', 'IsOnline'], 'Memory': ['SetProcessLive', 'GetProcessLive', 'TerminateProc', 'Read8Bit', 'Read16Bit', 'Read32Bit', 'ReadSingle', 'ReadDouble', 'ReadString', 'Find8Bit', 'Find16Bit', 'Find32Bit', 'FindString', 'ReadBinary', 'FindBinary'], 'Office': ['OpenXls', 'ReadXls', 'WriteXls', 'CloseXls'], 'Web': ['Bind', 'SetSize', 'Tips', 'Save', 'Go', 'Back', 'Forward', 'Refresh', 'TabNew', 'TabGoto', 'TabClose', 'ScrollTo', 'ClearHistory', 'ClearTemp', 'ClearCookie', 'GetURL', 'HtmlClick', 'HtmlInput', 'HtmlCheck', 'HtmlSelect', 'HtmlGet', 'HtmlExists', 'RunJS', 'MoveTo', 'LeftDown', 'LeftUp', 'LeftClick', 'LeftDoubleClick', 'KeyDown', 'KeyUp', 'KeyPress', 'GetHwnd', 'SendString', 'GetDialogContent', 'GetTitle'], 'GetSysInfo': ['GetOSType', 'GetScreenResolutionX', 'GetScreenResolutionY', 'GetColorDep', 'GetTime', 'GetDateTime', 'GetHDDSerialNumber']}
+_S14_PLUGIN_CATS = ['Color', 'ColorEx', 'File', 'Sys', 'Window', 'Bkgnd', 'BkgndColor', 'Msg', 'Media', 'Encrypt', 'Console', 'Pic', 'Net', 'Memory', 'Office', 'Web', 'GetSysInfo']
+_S14_PLUGIN_CATNAMES = {'Color': '顏色插件', 'ColorEx': '顏色插件增強版', 'File': '文件插件', 'Sys': '系統插件', 'Window': '窗口插件', 'Bkgnd': '後台插件', 'BkgndColor': '後台取色找色(兼容老版本，不推薦使用)', 'Msg': '信息提示插件', 'Media': '多媒體插件', 'Encrypt': '加解密插件', 'Console': '控制台插件', 'Pic': '圖像插件', 'Net': '網絡插件', 'Memory': '內存/進程插件', 'Office': '辦公文檔插件', 'Web': '網頁插件', 'GetSysInfo': '獲取系統信息(兼容老版本，不推薦使用)'}
+_S14_INSERT_FIX = {
+    ('File', 'DeleteFolder'): 'Call Plugin.File.DeleteFolder("目標文件")',
+    ('File', 'GetFileLength'): '變量名=Plugin.File.GetFileLength("文本內容")',
+    ('File', 'SetAttrib'): 'Call Plugin.File.SetAttrib("目標文件","讀")',
+    ('Window', 'Top'): 'Call Plugin.Window.Top(窗口句柄,0)',
+    ('Web', 'Refresh'): 'Call Plugin.Web.Refresh(0)',
+    ('Media', 'Vol'): 'Call Plugin.Media.Vol(50)',
+    ('Media', 'Beep'): 'Call Plugin.Media.Beep(523,200)',
+    ('Color', 'GetPixelColor'): '變量名=Plugin.Color.GetPixelColor(屏幕X坐標,屏幕Y坐標,0)',
+    ('Memory', 'FindBinary'): '變量名=Plugin.Memory.FindBinary(窗口句柄,搜索二進制數據,匹配二進制的長度,起始地址,中止地址,移動步長,改值要大於等於1)',
+    ('Msg', 'ShowScrTXT'): 'Call Plugin.Msg.ShowScrTXT(左上角X坐標,左上角Y坐標,右下角X坐標,右下角Y坐標,"填寫內容","0000FF")',
+}
+_s14_plugin_root = _s14_find(COMMAND_TREE, "插件命令")
+if _s14_plugin_root is not None:
+    _s14_by_plugin = {}
+    for _cat in _s14_plugin_root.get("children") or []:
+        _pname = _cat["desc"].split()[0]
+        _s14_by_plugin[_pname] = _cat
+        # 分類名照 ini（如 Memory 內存/進程插件、GetSysInfo 獲取系統
+        # 信息(兼容老版本，不推薦使用)、BkgndColor 後台取色找色(兼容
+        # 老版本，不推薦使用)），原樹三處與 ini 不符
+        if _pname in _S14_PLUGIN_CATNAMES:
+            _cat["desc"] = "%s %s" % (_pname, _S14_PLUGIN_CATNAMES[_pname])
+        _order = _S14_PLUGIN_ORDER.get(_pname, [])
+        _methods = [m for m in (_cat.get("children") or [])
+                    if m["desc"] in _order]  # 刪 RGBToColor 等 ini 無此法
+        _methods.sort(key=lambda m: _order.index(m["desc"]))
+        for _m in _methods:
+            _fix = _S14_INSERT_FIX.get((_pname, _m["desc"]))
+            if _fix:
+                _m["insert"] = _fix
+        _cat["children"] = _methods
+    _s14_plugin_root["children"] = [_s14_by_plugin[p]
+                                     for p in _S14_PLUGIN_CATS
+                                     if p in _s14_by_plugin]
+del _s14_find, _s14_my_lib, _s14_plugin_root
+del _S14_PLUGIN_ORDER, _S14_PLUGIN_CATS, _S14_PLUGIN_CATNAMES, _S14_INSERT_FIX

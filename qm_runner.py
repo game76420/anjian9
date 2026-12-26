@@ -782,10 +782,11 @@ class RunnerWindow:
             return
         self._stop_flag.clear()
         self._paused = False
+        # Step14E：log 不可與 trace 同傳 bridge.trace，否則每句
+        # TracePrint 在小精靈輸出區出現兩遍（引擎 _trace 兩路都送）。
         self.engine = QMEngine(self.backend, trace=self.bridge.trace,
                                msgbox=self.bridge.msgbox,
-                               inputbox=self.bridge.inputbox,
-                               log=self.bridge.trace)
+                               inputbox=self.bridge.inputbox)
         if hasattr(self.engine, "show_tip"):
             self.engine.show_tip = self.bridge.show_tip
         code = code_override or getattr(self.qscript, "script", "") or ""
@@ -806,6 +807,11 @@ class RunnerWindow:
                     self.engine.run(code, filename=self.script_path,
                                     attachments=attachments,
                                     uservar_values=values, base_dir=base_dir)
+                    # Step14E：腳本以 EndScript/ExitScript 明確結束時
+                    # 不依 Repeat 再跑一輪（QQ消息發送器.Q Repeat
+                    # Type=1 循環到停止鍵、L27 EndScript，原會無限重發）。
+                    if getattr(self.engine, "exit_requested", False):
+                        break
                     if rtype == 0 and count >= number:
                         break
                     # Type=2 循環一段時間（DIALOG 136；Type 值與 Number=秒

@@ -27,10 +27,14 @@ from tkinter import ttk, messagebox, filedialog
 IMPORT_ERRORS = []
 try:
     from qm_script import hotkey_name as _hotkey_name, parse_uservars as _parse_uservars
+    from qm_script import ANNOTATION_COLORS as _SCRIPT_ANNOTATION_COLORS
+    from qm_script import load_annotation_colors as _script_load_annotation
 except Exception as _e:  # pragma: no cover
     IMPORT_ERRORS.append("qm_script 載入失敗：%s" % _e)
     _hotkey_name = None
     _parse_uservars = None
+    _SCRIPT_ANNOTATION_COLORS = None
+    _script_load_annotation = None
 try:
     import qm_icons as _qm_icons
 except Exception:  # 缺 qm_icons.py 時退回純文字
@@ -49,11 +53,11 @@ FONT_BOLD = ("微軟正黑體", 10, "bold")
 FONT_TITLE = ("微軟正黑體", 16, "bold")
 CODE_FONT = ("Consolas", 11)
 
-COLOR_BG = "#ece9d8"        # 原版 XP 風淺灰底
-COLOR_PANEL = "#f5f4ec"
-COLOR_BLUE = "#245edb"      # 標題列藍
-COLOR_BLUE_DARK = "#1a46a8"
-COLOR_ACCENT = "#316ac5"
+COLOR_BG = "#f3f3f3"        # Step14I PIL量測: picker/editor主底#f3f3f3(原#ece9d8米黃)
+COLOR_PANEL = "#f0f0f0"     # Step14I 量測次底#f0f0f0
+COLOR_BLUE = "#61a4bb"      # Step14I 量測標題列#61a4bb
+COLOR_BLUE_DARK = "#316a90" # Step14I 量測底部列#316a90
+COLOR_ACCENT = "#3b7ca7"    # Step14I 量測選中分類#3b7ca7
 COLOR_GREEN = "#1faa59"       # 原版綠色主題
 COLOR_GREEN_DARK = "#178a47"
 COLOR_GREEN_LIGHT = "#dff2e3"
@@ -254,42 +258,23 @@ def convert_uservar_value(value, default):
 
 
 # ---------------------------------------------------------------- 批註高亮色
-# 證據：原版 annotation.xml <Annotation><Colors> 九項（color/tag 原文順序）。
-ANNOTATION_COLORS = (
-    ("變量（推薦顏色）", "#ff00ff"), ("常量（推薦顏色）", "#ffaa00"),
-    ("過程（推薦顏色）", "#0066ff"), ("自定義1", "#007777"),
-    ("自定義2", "#770077"), ("自定義3", "#777700"),
-    ("自定義4", "#55aa55"), ("自定義5", "#aa5555"),
-    ("自定義6", "#5555aa"),
-)
+# Step14K D25：九色表唯一真相在 qm_script.ANNOTATION_COLORS
+# （annotation.xml 九項原文順序）；本模組只轉出同一物件/函數，
+# 不再維護副本與脆弱正規式（屬性換序/單引號原會解析失敗）。
+if _SCRIPT_ANNOTATION_COLORS is not None:
+    ANNOTATION_COLORS = _SCRIPT_ANNOTATION_COLORS
+    load_annotation_colors = _script_load_annotation
+else:  # qm_script 缺檔退路（不崩潰）
+    ANNOTATION_COLORS = (
+        ("變量（推薦顏色）", "#ff00ff"), ("常量（推薦顏色）", "#ffaa00"),
+        ("過程（推薦顏色）", "#0066ff"), ("自定義1", "#007777"),
+        ("自定義2", "#770077"), ("自定義3", "#777700"),
+        ("自定義4", "#55aa55"), ("自定義5", "#aa5555"),
+        ("自定義6", "#5555aa"),
+    )
 
-
-def load_annotation_colors(path=None):
-    """讀 annotation.xml 高亮色分類 [(tag, #rrggbb)]；無檔/解析失敗回原版九色。
-
-    原版 annotation.xml 宣告 encoding="gb2312"，實際 tag 為 Big5 位元組，
-    故依序嘗試 big5/gb2312/utf-8 解碼後以正規式取 item 的 color/tag。
-    """
-    if path and os.path.isfile(path):
-        try:
-            raw = open(path, "rb").read()
-            text = None
-            for enc in ("big5", "gb2312", "utf-8"):
-                try:
-                    text = raw.decode(enc)
-                    break
-                except (UnicodeDecodeError, LookupError):
-                    continue
-            if text:
-                items = re.findall(
-                    r'<item\s+color="([0-9A-Fa-f]{6})"\s+tag="([^"]*)"\s*/>',
-                    text)
-                if items:
-                    return [(tag, "#" + color.lower())
-                            for color, tag in items]
-        except OSError:
-            pass
-    return list(ANNOTATION_COLORS)
+    def load_annotation_colors(path=None):
+        return list(ANNOTATION_COLORS)
 
 
 # ---------------------------------------------------------------- 引擎 <-> UI 橋接
@@ -1016,16 +1001,21 @@ class PickerWindow(tk.Toplevel):
         self._img_subpage = "圖像截取"
         self.picker_settings = self._load_picker_settings()
         # qmacro.ini [Position] Position0X/Y/Color0：儲存點持久化
+        # Step14K D19：儲存點原版在 qmacro.ini [Position]；
+        # 缺檔退回舊 qmacro_py.ini 位置讀取相容
         self._saved_points = self._read_saved_points(
-            self._picker_config_path())
+            self._qmacro_config_path())
+        if not any(self._saved_points):
+            self._saved_points = self._read_saved_points(
+                self._picker_config_path())
         # chang 截圖量測：原版抓抓視窗 810x633（picker_color_chang.png）
-        self.geometry("810x633")
+        self.geometry("796x590")  # Step14I 原圖810x633含標題/邊框,client約796x590
         self.minsize(760, 560)
 
-        body = tk.Frame(self, bg="white")
+        body = tk.Frame(self, bg="#f3f3f3")
         body.pack(fill="both", expand=True, padx=3, pady=3)
         # 左欄：放大鏡/找圖找色按鈕＋顏色/圖像/鼠標/句柄圖磚＋按鍵精靈字樣
-        rail = tk.Frame(body, bg="#a8cfe6", width=108)
+        rail = tk.Frame(body, bg="#92bfd0", width=102)  # Step14I 量測左欄102px,漸層中段#92bfd0
         rail.pack(side="left", fill="y")
         rail.pack_propagate(False)
         self._picker_top_btns = {}
@@ -1041,12 +1031,12 @@ class PickerWindow(tk.Toplevel):
                                      ("picker_image", 2, "圖像"),
                                      ("picker_mouse", 5, "鼠標"),
                                      ("picker_handle", 4, "句柄")):
-            frame = tk.Frame(rail, bg="#a8cfe6", cursor="hand2")
+            frame = tk.Frame(rail, bg="#92bfd0", cursor="hand2")
             frame.pack(fill="x", pady=(10, 0))
             img = _icon(key, master=self)
             tile = tk.Label(frame, image=img,
                             text="" if img is not None else text,
-                            font=FONT_BOLD, bg="#a8cfe6", cursor="hand2")
+                            font=FONT_BOLD, bg="#92bfd0", cursor="hand2")
             tile.pack(pady=4)
             for w in (frame, tile):
                 w.bind("<Button-1>",
@@ -1054,16 +1044,16 @@ class PickerWindow(tk.Toplevel):
             self._picker_tiles.append((key, tab_index, tile, frame))
         logo = _icon("logo_text", master=self, subsample=2)
         if logo is not None:
-            tk.Label(rail, image=logo, bg="#a8cfe6").pack(side="bottom", pady=10)
+            tk.Label(rail, image=logo, bg="#92bfd0").pack(side="bottom", pady=10)
         else:
             tk.Label(rail, text="按鍵精靈", font=FONT_BOLD, fg="#1a6fb5",
-                     bg="#a8cfe6").pack(side="bottom", pady=10)
+                     bg="#92bfd0").pack(side="bottom", pady=10)
 
-        right = tk.Frame(body, bg="white")
+        right = tk.Frame(body, bg="#f3f3f3")
         right.pack(side="left", fill="both", expand=True)
         # 原版截圖：頂部灰色標題列只顯示目前頁籤（如「顏色獲取」），
         # 其餘頁面靠左欄圖磚切換，不露出六個頁籤。
-        header = tk.Frame(right, bg="#d4d0c8", height=30)
+        header = tk.Frame(right, bg="#cccccc", height=34)  # Step14I 量測#cccccc/34px
         header.pack(fill="x")
         header.pack_propagate(False)
         self._page_title = tk.Label(header, text="顏色獲取", font=FONT,
@@ -1081,7 +1071,7 @@ class PickerWindow(tk.Toplevel):
             self._img_sub_btns[_name] = _b
         style = ttk.Style(self)
         style.layout("Picker.TNotebook.Tab", [])   # 隱藏頁籤列
-        bottom = tk.Frame(right, bg="white")
+        bottom = tk.Frame(right, bg="#f3f3f3")
         bottom.pack(side="bottom", fill="x", padx=8, pady=(1, 4))
         self.notebook = ttk.Notebook(right, style="Picker.TNotebook")
         self.notebook.pack(fill="both", expand=True, padx=(4, 6), pady=(4, 0))
@@ -1103,10 +1093,10 @@ class PickerWindow(tk.Toplevel):
             justify="left",
             text="坐標：0，0      顏色：000000       大小：0，0")
         self.status.pack(side="left")
+        # DIALOG 296「視窗永遠在最上面」=抓抓主窗；DIALOG 377
+        # 「放大鏡視窗置前」為獨立設定，舊版 OR 合併且互相覆寫
         self.topmost_var = tk.BooleanVar(
-            value=bool(self.picker_settings.get("picker_topmost")
-                       or self.picker_settings.get(
-                           "picker_magnifier_topmost")))
+            value=bool(self.picker_settings.get("picker_topmost")))
         tk.Checkbutton(bottom, text="視窗永遠在最上面",
                        variable=self.topmost_var,
                        command=self._apply_topmost, font=FONT_SMALL,
@@ -1134,7 +1124,7 @@ class PickerWindow(tk.Toplevel):
             menu.tk_popup(event.x_root, event.y_root)
         for _w in (header, rail):
             _w.bind("<Button-3>", _picker_menu)
-        self._apply_topmost()
+        self._apply_topmost(save=False)
         if backend is None:
             self.status.configure(text="無法抓點抓色。")
         # Ctrl+Alt+1~9 儲存點（視窗存活期間全域綁定，關閉時解除）
@@ -1144,6 +1134,8 @@ class PickerWindow(tk.Toplevel):
         self.bind_all("<Control-Alt-KeyPress-0>",
                       lambda _e: self._save_point(10))
         self._bind_picker_hotkeys()
+        # DIALOG 289 抓圖說明：PrintScreen 截屏（抓抓聚焦時）
+        self.bind("<Print>", lambda _e: self._img_screenshot())
         self._apply_main_topmost()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.notebook.select(1)   # 原版開啟停在顏色獲取頁
@@ -1177,7 +1169,7 @@ class PickerWindow(tk.Toplevel):
             win.deiconify()
             win.lift()
             try:
-                win.attributes("-topmost", True)   # 懸浮於主窗之上
+                win.attributes("-topmost", bool(self.picker_settings.get("picker_magnifier_topmost")))  # DIALOG 377 獨立設定
             except tk.TclError:
                 pass
         else:
@@ -1263,7 +1255,7 @@ class PickerWindow(tk.Toplevel):
         # 圖磚：選中白底＋_sel 圖，其餘淺藍底
         for key, tab_index, tile, frame in getattr(self, "_picker_tiles", []):
             selected = tab_index == current
-            bg = "white" if selected else "#a8cfe6"
+            bg = "white" if selected else "#92bfd0"
             frame.configure(bg=bg)
             img = _icon(key + "_sel" if selected else key, master=self)
             if img is not None:
@@ -1305,6 +1297,10 @@ class PickerWindow(tk.Toplevel):
         return os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "qmacro_py.ini")
 
+    def _qmacro_config_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "qmacro.ini")
+
     def _load_picker_settings(self):
         settings = dict(self._PICKER_DEFAULTS)
         parser = configparser.ConfigParser()
@@ -1313,7 +1309,10 @@ class PickerWindow(tk.Toplevel):
             if parser.has_section("Picker"):
                 for key in settings:
                     if parser.has_option("Picker", key):
-                        settings[key] = int(parser.get("Picker", key))
+                        try:  # 單一壞值不拖垮其餘設定
+                            settings[key] = int(parser.get("Picker", key))
+                        except ValueError:
+                            pass
         except Exception:
             pass
         return settings
@@ -1324,62 +1323,58 @@ class PickerWindow(tk.Toplevel):
 
         證據：原版 qmacro.ini Position0X=358/Position0Y=230/
         Color0=15921906（=F2F2F2），與放大鏡截圖第 1 點 358,230 F2F2F2 一致。
+        Step14K：走 qm_script CP950 解析（原版檔非 UTF-8）。
         """
         points = []
-        parser = configparser.ConfigParser()
         try:
-            parser.read(path, encoding="utf-8")
+            from qm_script import load_qmacro_ini, qmacro_get
+            data = load_qmacro_ini(path)
         except Exception:
-            return points
-        if not parser.has_section("Position"):
-            return points
+            data = {}
         for i in range(10):
             keys = ("Position%dX" % i, "Position%dY" % i, "Color%d" % i)
-            if not all(parser.has_option("Position", k) for k in keys):
+            vals = [qmacro_get(data, "Position", k, None) for k in keys] \
+                if data else [None] * 3
+            if any(v is None for v in vals):
                 points.append(None)
                 continue
             try:
-                x = int(parser.get("Position", keys[0]))
-                y = int(parser.get("Position", keys[1]))
-                raw = parser.get("Position", keys[2]).strip()
+                x, y = int(vals[0]), int(vals[1])
+                raw = str(vals[2]).strip()
                 color = int(raw, 16) if re.search(r"[A-Fa-f]", raw) \
                     else int(raw)
             except ValueError:
                 points.append(None)
                 continue
-            points.append({"x": x, "y": y, "bgr": "%06X" % (color & 0xFFFFFF)})
+            points.append({"x": x, "y": y,
+                           "bgr": "%06X" % (color & 0xFFFFFF)})
         while points and points[-1] is None:
             points.pop()
         return points
 
     @staticmethod
     def _write_saved_points(path, points):
-        """寫回 [Position]（保留檔案其他區段，如 [Picker]）。"""
-        parser = configparser.ConfigParser()
-        parser.optionxform = str   # 保留 Position0X/Color0 原版鍵名大小寫
+        """寫回 [Position]（保留檔案其他原版區段，CP950 存檔）。"""
         try:
-            parser.read(path, encoding="utf-8")
+            from qm_script import load_qmacro_ini, save_qmacro_ini
+            data = load_qmacro_ini(path)
+            section = data.setdefault("Position", {})
+            for i in range(10):
+                for key in ("Position%dX" % i, "Position%dY" % i,
+                            "Color%d" % i):
+                    section.pop(key, None)
+                point = points[i] if i < len(points) else None
+                if point is not None:
+                    section["Position%dX" % i] = str(int(point["x"]))
+                    section["Position%dY" % i] = str(int(point["y"]))
+                    section["Color%d" % i] = str(
+                        int(str(point["bgr"]), 16))
+            save_qmacro_ini(path, data)
         except Exception:
-            pass
-        if not parser.has_section("Position"):
-            parser.add_section("Position")
-        for i in range(10):
-            for key in ("Position%dX" % i, "Position%dY" % i, "Color%d" % i):
-                parser.remove_option("Position", key)
-            point = points[i] if i < len(points) else None
-            if point is not None:
-                parser.set("Position", "Position%dX" % i, str(int(point["x"])))
-                parser.set("Position", "Position%dY" % i, str(int(point["y"])))
-                parser.set("Position", "Color%d" % i,
-                           str(int(str(point["bgr"]), 16)))
-        try:
-            with open(path, "w", encoding="utf-8") as fh:
-                parser.write(fh)
-        except OSError:
             pass
 
     def _save_saved_points(self):
-        self._write_saved_points(self._picker_config_path(),
+        self._write_saved_points(self._qmacro_config_path(),
                                  self._saved_points)
 
     def _save_picker_settings(self):
@@ -1392,14 +1387,17 @@ class PickerWindow(tk.Toplevel):
         if not parser.has_section("Picker"):
             parser.add_section("Picker")
         for key, value in self.picker_settings.items():
-            parser.set("Picker", key, str(int(value)))
+            try:
+                parser.set("Picker", key, str(int(value)))
+            except (TypeError, ValueError):
+                continue
         try:
             with open(self._picker_config_path(), "w", encoding="utf-8") as fh:
                 parser.write(fh)
         except OSError:
             pass
 
-    def _apply_topmost(self):
+    def _apply_topmost(self, save=True):
         # DIALOG 296「視窗永遠在最上面」
         try:
             self.attributes("-topmost", bool(self.topmost_var.get()))
@@ -1407,10 +1405,8 @@ class PickerWindow(tk.Toplevel):
             pass
         self.picker_settings["picker_topmost"] = \
             1 if self.topmost_var.get() else 0
-        # DIALOG 377 放大鏡視窗置前與 DIALOG 296 視窗永遠在最上面同步
-        self.picker_settings["picker_magnifier_topmost"] = \
-            self.picker_settings["picker_topmost"]
-        self._save_picker_settings()
+        if save:  # 開啟抓抓不寫 ini，只有使用者改設定才保存
+            self._save_picker_settings()
 
     def _picker_help(self):
         # DIALOG 296「抓抓使用幫助」
@@ -1526,8 +1522,13 @@ class PickerWindow(tk.Toplevel):
                 s[key + "_vk"], s[key + "_mod"] = vk, mod
             for key, var in checks.items():
                 s[key] = 1 if var.get() else 0
-            self.topmost_var.set(bool(s.get("picker_magnifier_topmost")))
+            self.topmost_var.set(bool(s.get("picker_topmost")))
             self._apply_topmost()
+            if self._mag_win is not None and self._mag_win.winfo_exists():
+                try:
+                    self._mag_win.attributes("-topmost", bool(s.get("picker_magnifier_topmost")))
+                except tk.TclError:
+                    pass
             self._apply_main_topmost()
             self._save_picker_settings()
             self._bind_picker_hotkeys()
@@ -1646,15 +1647,15 @@ class PickerWindow(tk.Toplevel):
         win.title("放大鏡")
         win.configure(bg="#4a90c2")
         _set_win_icon(win, "picker_app")
-        win.geometry("348x648")
-        win.minsize(330, 600)
+        win.geometry("321x590")  # Step14I 原圖335x633含框,client約321x590
+        win.minsize(310, 560)
         try:
             win.attributes("-topmost", True)
         except tk.TclError:
             pass
         win.protocol("WM_DELETE_WINDOW",
                      lambda: self.show_magnifier(False))
-        tab = tk.Frame(win, bg="white")
+        tab = tk.Frame(win, bg="#f3f3f3")
         tab.pack(fill="both", expand=True, padx=3, pady=3)
         top = tk.Frame(tab, bg="white")
         top.pack(fill="x", padx=8, pady=(6, 0))
@@ -2254,7 +2255,8 @@ class PickerWindow(tk.Toplevel):
                  % (str(bgr).upper().zfill(6)[-6:], _r, _g, _b))
 
     def _color_from_magnifier(self):
-        self.c_hwnd.set("0")
+        self.c_use_hwnd.set(False)  # 放大鏡為螢幕點，非後臺句柄取色
+        self.c_hwnd.set("")
         self.c_x.set(str(self._x)); self.c_y.set(str(self._y))
         self._set_color_fields(*_bgr_to_rgb(self._bgr))
 
@@ -2288,25 +2290,31 @@ class PickerWindow(tk.Toplevel):
     def _color_from_dec(self):
         try:
             value = int(self.c_dec.get().strip())
+            if not 0 <= value <= 0xFFFFFF:
+                raise ValueError
         except ValueError:
+            messagebox.showwarning("顏色獲取", "請輸入6位的十六進位的顏色值。", parent=self)  # STRING 62155
             return
         self._set_color_fields(value & 0xFF, (value >> 8) & 0xFF,
                                (value >> 16) & 0xFF)
 
     def _color_from_rgb_hexparts(self):
         try:
-            self._set_color_fields(int(self.c_r_hex.get() or "0", 16),
-                                   int(self.c_g_hex.get() or "0", 16),
-                                   int(self.c_b_hex.get() or "0", 16))
+            vals = [int(v or "0", 16) for v in (self.c_r_hex.get(), self.c_g_hex.get(), self.c_b_hex.get())]
+            if any(not 0 <= v <= 255 for v in vals):
+                raise ValueError
+            self._set_color_fields(*vals)
         except ValueError:
-            pass
+            messagebox.showwarning("顏色獲取", "請輸入6位的十六進位的顏色值。", parent=self)
 
     def _color_from_rgb(self):
         try:
-            self._set_color_fields(int(self.c_r.get()), int(self.c_g.get()),
-                                   int(self.c_b.get()))
+            vals = [int(v) for v in (self.c_r.get(), self.c_g.get(), self.c_b.get())]
+            if any(not 0 <= v <= 255 for v in vals):
+                raise ValueError
+            self._set_color_fields(*vals)
         except ValueError:
-            pass
+            messagebox.showwarning("顏色獲取", "紅(R)/綠(G)/藍(B) 請輸入 0~255。", parent=self)
 
     def _color_from_hsl(self):
         import colorsys
@@ -2432,8 +2440,7 @@ class PickerWindow(tk.Toplevel):
         _e.bind("<KeyRelease>", lambda _e2: self._sync_sim_scale())
         self.t_sim_scale = ttk.Scale(
             row, from_=0.0, to=1.0, orient="horizontal", length=110,
-            command=lambda v: (self.t_sim.set("%.2f" % float(v)),
-                               self._refresh_test_code()))
+            command=lambda v: (None if getattr(self, "_sim_syncing", False) else (self.t_sim.set("%.2f" % float(v)), self._refresh_test_code())))
         self.t_sim_scale.set(1.0)
         self.t_sim_scale.pack(side="left", padx=6)
         tk.Label(row, text="0      0.5      1", font=FONT_SMALL,
@@ -2520,10 +2527,13 @@ class PickerWindow(tk.Toplevel):
 
 
     def _sync_sim_scale(self):
+        self._sim_syncing = True  # Scale.set 觸發 command 回寫會改掉打字中途的相似度
         try:
             self.t_sim_scale.set(max(0.0, min(1.0, float(self.t_sim.get()))))
         except (ValueError, AttributeError):
             pass
+        finally:
+            self._sim_syncing = False
         self._refresh_test_code()
 
     def _region_fullscreen(self):
@@ -2571,10 +2581,13 @@ class PickerWindow(tk.Toplevel):
 
         def drag(event):
             if state["start"] and state["rect"]:
-                canvas.coords(state["rect"], state["start"][0], state["start"][1],
-                              event.x, event.y)
+                # canvas 座標扣 overlay 原點（多螢幕/負座標舊版偏移）
+                canvas.coords(state["rect"], state["start"][0] - overlay.winfo_rootx(),
+                              state["start"][1] - overlay.winfo_rooty(), event.x, event.y)
 
         def release(event):
+            if state["start"] and abs(event.x_root - state["start"][0]) <= 2 and abs(event.y_root - state["start"][1]) <= 2:
+                state["start"] = None  # 單擊不框選，避免誤設 1px 區域
             if state["start"]:
                 x1, y1 = state["start"]
                 x2, y2 = event.x_root, event.y_root
@@ -2777,7 +2790,7 @@ class PickerWindow(tk.Toplevel):
             self.status.configure(text="測試失敗：%s" % exc)
         if self.t_auto.get() and self._test_running:
             try:
-                interval = max(50, int(self.t_interval.get() or 500))
+                interval = max(1, min(65535, int(self.t_interval.get() or 500)))  # STRING 62148 值域 1-65535
             except ValueError:
                 interval = 500
             self.after(interval, self._run_test_once)
@@ -2979,12 +2992,14 @@ class PickerWindow(tk.Toplevel):
         tk.Button(grid, text="截屏", font=FONT, width=6,
                   command=self._img_screenshot).grid(
                       row=0, column=0, rowspan=2, sticky="ns", padx=(0, 4))
-        tk.Button(grid, text="上一張", font=FONT, width=7,
-                  command=lambda: self._img_history_go(-1)).grid(
-                      row=0, column=1, padx=2, pady=1)
-        tk.Button(grid, text="下一張", font=FONT, width=7,
-                  command=lambda: self._img_history_go(1)).grid(
-                      row=1, column=1, padx=2, pady=1)
+        self._img_prev_btn = tk.Button(
+            grid, text="上一張", font=FONT, width=7, state="disabled",
+            command=lambda: self._img_history_go(-1))
+        self._img_prev_btn.grid(row=0, column=1, padx=2, pady=1)
+        self._img_next_btn = tk.Button(
+            grid, text="下一張", font=FONT, width=7, state="disabled",
+            command=lambda: self._img_history_go(1))
+        self._img_next_btn.grid(row=1, column=1, padx=2, pady=1)
         self._img_screen_range_var = tk.BooleanVar(value=False)
         tk.Checkbutton(grid, text="螢幕範圍",
                        variable=self._img_screen_range_var, font=FONT,
@@ -3032,10 +3047,17 @@ class PickerWindow(tk.Toplevel):
             ttk.Entry(bottom, textvariable=_var, width=12, font=FONT,
                       state="readonly").pack(side="left", padx=(0, 36))
         self._img_grid_var = tk.BooleanVar(value=False)
+        # DIALOG 129 資訊列：坐標/顏色/大小＋隱藏網格（id=1469）；
+        # 舊版 _img_info/_img_grid_btn 建了未 pack，資訊永遠看不到
+        info_bar = tk.Frame(capture, bg="white")
+        info_bar.pack(side="bottom", fill="x", padx=10, pady=(0, 2))
+        self._img_info = tk.Label(
+            info_bar, font=FONT_SMALL, bg="white", fg="#333333",
+            text="坐標：0，0      顏色：000000       大小：0，0")
+        self._img_info.pack(side="left")
         self._img_grid_btn = ttk.Button(
-            bottom, text="顯示網格", command=self._img_toggle_grid)
-        # 相容既有狀態列引用（主窗底部狀態列已顯示，頁內不重複佔位）
-        self._img_info = tk.Label(capture, text="", bg="white")
+            info_bar, text="顯示網格", command=self._img_toggle_grid)
+        self._img_grid_btn.pack(side="right")
 
         body = tk.Frame(capture, bg="white")
         body.pack(fill="both", expand=True, padx=10, pady=4)
@@ -3048,6 +3070,11 @@ class PickerWindow(tk.Toplevel):
         self._img_canvas.bind("<ButtonRelease-1>", self._img_release)
         self._img_canvas.bind("<Motion>", self._img_motion)
         self._img_canvas.bind("<Button-3>", self._img_canvas_menu)
+        # 畫布尺寸變化重繪（舊版截圖當下尺寸未定，縮圖卡在小尺寸）
+        self._img_canvas.bind(
+            "<Configure>",
+            lambda _e: self.after_idle(self._img_draw)
+            if self._img_data else None)
 
         # 抓多點側欄：只在「抓多點」模式顯示（截圖設置時預覽全寬）
         side = tk.Frame(body, bg="white")
@@ -3170,6 +3197,8 @@ class PickerWindow(tk.Toplevel):
                 "圖像截取", "圖像已經修改，要保存嗎？", parent=self):
             return True
         path = self._img_save_var.get().strip()
+        if path and os.path.isdir(path):
+            path = os.path.join(path, "未命名.bmp")
         if path:
             if not messagebox.askyesno(
                     "圖像截取", "將改動保存到%s？" % path, parent=self):
@@ -3200,11 +3229,31 @@ class PickerWindow(tk.Toplevel):
     def _img_set_image(self, w, h, data, origin=(0, 0), push=True):
         self._img_data = (w, h, bytes(data))
         self._img_origin = origin
+        # 換圖清舊抓點/框選/代碼（舊版舊點留在新圖上、代碼仍舊圖）
+        self._img_points = []
+        self._img_region = None
+        if hasattr(self, "_img_list"):
+            self._img_fill_points()
+        if hasattr(self, "_img_code"):
+            self._img_code.delete("1.0", "end")
+        if hasattr(self, "_img_start_var"):
+            self._img_start_var.set("0,0"); self._img_end_var.set("0,0")
+            self._img_size_var.set("0,0")
         if push:
             del self._img_history[self._img_hist_idx + 1:]
             self._img_history.append((w, h, bytes(data), origin))
+            del self._img_history[:-10]  # 全螢幕截圖歷史上限 10 張防記憶體爆
             self._img_hist_idx = len(self._img_history) - 1
+        self._img_sync_history_btns()
         self._img_draw()
+
+    def _img_sync_history_btns(self):
+        if hasattr(self, "_img_prev_btn"):
+            self._img_prev_btn.configure(
+                state="normal" if self._img_hist_idx > 0 else "disabled")
+            self._img_next_btn.configure(
+                state="normal" if self._img_hist_idx
+                < len(self._img_history) - 1 else "disabled")
 
     def _img_draw(self):
         canvas = self._img_canvas
@@ -3217,10 +3266,12 @@ class PickerWindow(tk.Toplevel):
         cw = max(50, canvas.winfo_width())
         ch = max(50, canvas.winfo_height())
         scale = min(cw / w, ch / h, 1.0)
+        # 抽樣步距向上取整，實際顯示比例以抽樣後尺寸為準；
+        # 舊版 step=int(1/scale) 使照片尺寸與點位/框選座標錯位
+        step = max(1, int(1 / scale) + (1 if scale < 1 and 1 / scale % 1 else 0)) if scale < 1 else 1
+        dw, dh = (w + step - 1) // step, (h + step - 1) // step
+        scale = dw / w if w else 1.0
         self._img_scale = scale
-        dw, dh = max(1, int(w * scale)), max(1, int(h * scale))
-        # 縮圖 PPM（BGR->RGB 抽樣），tk PhotoImage 直接吃
-        step = max(1, int(1 / scale)) if scale < 1 else 1
         rows = []
         for y in range(0, h, step):
             row = bytearray()
@@ -3250,7 +3301,7 @@ class PickerWindow(tk.Toplevel):
                                     outline="#00c000", width=2)
         if getattr(self, "_img_grid_var", None) is not None \
                 and self._img_grid_var.get():
-            step = max(8, int(10 * scale)) if scale else 10
+            step = max(1, int(round(10 * scale))) if scale else 10  # 網格間距隨縮放
             for gx in range(0, dw, step):
                 canvas.create_line(gx, 0, gx, dh, fill="#888888")
             for gy in range(0, dh, step):
@@ -3281,7 +3332,7 @@ class PickerWindow(tk.Toplevel):
         try:
             if self._img_hwnd_var.get() and hasattr(
                     self.backend, "bkgnd_capture"):
-                hwnd = int(self._img_hwnd_entry.get().strip() or 0)
+                hwnd = int(self._img_hwnd_entry.get().strip() or 0, 0)  # 支援 0x 句柄，同顏色頁
                 w, h, data = self.backend.bkgnd_capture(hwnd)
                 origin = (0, 0)
                 rect = self.backend.window_client_rect(hwnd)
@@ -3321,7 +3372,13 @@ class PickerWindow(tk.Toplevel):
         if getattr(self, "_img_save_to_var", None) is not None \
                 and self._img_save_to_var.get() \
                 and self._img_save_var.get().strip():
-            self._img_save_bmp(self._img_save_var.get().strip())
+            _save_path = self._img_save_var.get().strip()
+            if os.path.isdir(_save_path):
+                # 保存到預設為資料夾：補未命名.bmp（STRING 62157），
+                # 舊版直接 open 資料夾跳保存失敗
+                _save_path = os.path.join(_save_path, "未命名.bmp")
+                self._img_save_var.set(_save_path)
+            self._img_save_bmp(_save_path)
         if self.picker_settings.get("picker_capture_sound"):
             self.bell()     # 截圖聲音（DIALOG 377）
         self.status.configure(text="已截屏 %dx%d，點圖抓點、拖動框選區域。"
@@ -3364,13 +3421,14 @@ class PickerWindow(tk.Toplevel):
             self._img_hist_idx = idx
             w, h, data, origin = self._img_history[idx]
             self._img_set_image(w, h, data, origin, push=False)
+            self.status.configure(text="圖像歷史 %d/%d" % (idx + 1, len(self._img_history)))
 
     def _img_save_browse(self):
         path = filedialog.asksaveasfilename(
             title="點陣圖另存為", parent=self, defaultextension=".bmp",
             # picker STRING 62157 未命名
-            initialfile=os.path.basename(self._img_save_var.get().strip())
-            or "未命名.bmp",
+            initialfile=("未命名.bmp" if os.path.isdir(self._img_save_var.get().strip())
+                         else os.path.basename(self._img_save_var.get().strip()) or "未命名.bmp"),
             filetypes=[("24位點陣圖 (*.bmp)", "*.bmp"),
                        ("All Files (*.*)", "*.*")])
         if path:
@@ -3413,7 +3471,8 @@ class PickerWindow(tk.Toplevel):
 
     def _img_open_dir(self):
         path = self._img_save_var.get().strip()
-        folder = os.path.dirname(os.path.abspath(path)) if path else os.getcwd()
+        folder = (path if os.path.isdir(path) else
+                  os.path.dirname(os.path.abspath(path))) if path else os.getcwd()
         try:
             if sys.platform == "win32":
                 os.startfile(folder)  # noqa: S606 使用者指定目錄
@@ -3510,6 +3569,14 @@ class PickerWindow(tk.Toplevel):
         if not self._img_data:
             self._img_screenshot()
         if self._img_data:
+            # 切到抓多點模式，否則 _img_add_point 每按一次清掉前一點
+            self._img_mode_radio.set("抓多點")
+            self._img_mode_changed()
+            _w, _h, _d = self._img_data
+            _ox, _oy = self._img_origin
+            if not (_ox <= self._x < _ox + _w and _oy <= self._y < _oy + _h):
+                self.status.configure(text="目前點不在圖像範圍內，未加入多點清單。")
+                return
             self._img_add_point(self._x, self._y)
             self.notebook.select(2)
 
@@ -3614,9 +3681,12 @@ class PickerWindow(tk.Toplevel):
         left.pack_propagate(False)
         drag_row = tk.Frame(left, bg="white")
         drag_row.pack(anchor="w", fill="x")
-        _target = tk.Label(drag_row, text="◎", font=("微軟正黑體", 16),
-                           bg="white", fg="#245edb", relief="ridge", bd=2,
-                           width=3, cursor="hand2")
+        _hand = _icon("hand", master=self)  # 原版手形圖（image/hand.png）
+        _target = tk.Label(drag_row, image=_hand,
+                           text="" if _hand is not None else "◎",
+                           font=("微軟正黑體", 16), bg="white", fg="#245edb",
+                           relief="ridge", bd=2, width=3 if _hand is None else 0,
+                           cursor="hand2")
         _target.pack(side="left", padx=(0, 6))
         self._handle_drag_icon = _target
         # 拖動圖示到目標視窗放開即獲取（熱鍵 F8 亦可）
@@ -3706,11 +3776,14 @@ class PickerWindow(tk.Toplevel):
         self._window_filter = tk.StringVar(value="")
         _fb = ttk.Combobox(head, textvariable=self._window_filter,
                            width=18, font=FONT, values=("",))
+        self._window_filter_combo = _fb
         _fb.pack(side="left", padx=4)
         _fb.bind("<<ComboboxSelected>>",
                  lambda _e: self._fill_window_tree())
         _fb.bind("<Return>", lambda _e: self._fill_window_tree())
-        tk.Button(head, text="刷新", font=FONT,
+        _refresh = _icon("refresh", master=self)
+        tk.Button(head, text="刷新", font=FONT, image=_refresh,
+                  compound="left" if _refresh is not None else "none",
                   command=self._fill_window_tree).pack(side="right")
         tree_frame = tk.Frame(right, bg="white")
         tree_frame.pack(fill="both", expand=True, pady=4)
@@ -3730,6 +3803,9 @@ class PickerWindow(tk.Toplevel):
         tree_frame.columnconfigure(0, weight=1)
         self.window_tree.bind("<<TreeviewSelect>>", self._on_window_select)
         self.window_tree.bind("<Button-3>", self._window_tree_menu)
+        # DIALOG 292 獲取 id=1101（樹下方）：以目前滑鼠位置獲取句柄
+        tk.Button(right, text="獲取", font=FONT, width=10,
+                  command=self._refresh_handle).pack(anchor="e", pady=(2, 0))
         tk.Label(right, font=FONT_SMALL, bg="white", fg=GREEN,
                  justify="left", wraplength=295,
                  text="可以在分支滑鼠右鍵生成腳本內容，並會複製到剪下板").pack(
@@ -3752,12 +3828,11 @@ class PickerWindow(tk.Toplevel):
         return info
 
     def _parent_hwnd(self, hwnd):
-        if not hwnd:
+        if not hwnd or self.backend is None:
             return 0
-        if sys.platform == "win32":
+        if hasattr(self.backend, "window_parent"):
             try:
-                import ctypes
-                return int(ctypes.windll.user32.GetParent(int(hwnd)) or 0)
+                return int(self.backend.window_parent(hwnd) or 0)
             except Exception:
                 return 0
         fake = getattr(self.backend, "fake_windows", {}).get(int(hwnd), {})
@@ -3788,6 +3863,10 @@ class PickerWindow(tk.Toplevel):
             except Exception:
                 self.h_client.set("")
                 self.h_mouse.set("")
+        if not hwnd:
+            self.h_pos.set(""); self.h_client.set("")
+            self.h_mouse_x.set(""); self.h_mouse_y.set("")
+            self.status.configure(text="請先獲取句柄。")
         if hwnd:
             self.status.configure(
                 text="句柄:%d,類名:%s,標題:%s" % (
@@ -3822,41 +3901,64 @@ class PickerWindow(tk.Toplevel):
             needle = self._window_filter.get().strip()
         try:
             hwnds = self.backend.window_search(needle)
+            if needle and not hwnds:
+                # 篩選字可能是類名：全掃頂層以類名比對
+                hwnds = [h for h in self.backend.window_search("")
+                         if needle in str(self.backend.window_class(h))]
         except Exception:
             hwnds = []
         infos = {}
-        for hwnd in list(hwnds)[:300]:
+        def _add_info(hwnd):
+            hwnd = int(hwnd)
+            if hwnd in infos or len(infos) >= 600:
+                return
             info = self._window_info(hwnd)
             if not info["title"] and not info["class"]:
-                continue
-            infos[int(hwnd)] = info
-        # 影片3格式：00065548 [#32769 (Desktop)] "標題"；子窗掛在父窗下
+                return
+            infos[hwnd] = info
+        for hwnd in list(hwnds)[:300]:
+            _add_info(hwnd)
+        # 展開子視窗（EnumWindows 只有頂層，舊版樹無子節點；
+        # 影片3 f012-f020 樹含子窗分支）。有篩選字時不展開，
+        # 免得篩選結果被無關子窗淹沒。
+        if not needle and hasattr(self.backend, "window_children"):
+            for hwnd in list(infos):
+                try:
+                    for child in self.backend.window_children(
+                            hwnd, recursive=True):
+                        _add_info(child)
+                except Exception:
+                    pass
+        # 篩選下拉填入實際類名（舊版只有空值）
+        if hasattr(self, "_window_filter"):
+            _classes = sorted({i["class"] for i in infos.values()
+                               if i["class"]})
+            try:
+                self._window_filter_combo.configure(
+                    values=tuple([""] + _classes))
+            except Exception:
+                pass
         inserted = set()
-
         def _insert(hwnd, parent=""):
+            # 先插入祖先鏈，深層子窗不掛錯層（舊版依 dict 順序插入）
             if hwnd in inserted or hwnd not in infos:
                 return
+            if not parent:
+                par = self._parent_hwnd(hwnd)
+                if par and par != hwnd and par in infos:
+                    _insert(par)
+                    parent = str(par) if par in inserted else ""
             info = infos[hwnd]
             self.window_tree.insert(
                 parent, "end", iid=str(hwnd),
-                text='%08d [%s] "%s"' % (hwnd, info["class"],
-                                         info["title"]),
+                text='%08d [%s] "%s"' % (hwnd, info["class"], info["title"]),
                 open=True)
             inserted.add(hwnd)
-
-        for hwnd in infos:
-            parent = self._parent_hwnd(hwnd)
-            if not parent or parent not in infos:
-                _insert(hwnd)
-        for hwnd in infos:
-            parent = self._parent_hwnd(hwnd)
-            if parent in infos and parent != hwnd:
-                _insert(parent)
-                _insert(hwnd, str(parent))
         for hwnd in infos:
             _insert(hwnd)
         if self._handle_hwnd and int(self._handle_hwnd) in inserted:
             self.window_tree.selection_set(str(self._handle_hwnd))
+            self.window_tree.see(str(self._handle_hwnd))
 
     def _on_window_select(self, _event=None):
         sel = self.window_tree.selection()
@@ -3906,9 +4008,10 @@ class PickerWindow(tk.Toplevel):
         if not hwnd:
             self.status.configure(text="請先獲取句柄。")
             return
+        _esc = lambda t: str(t).replace('"', '""')  # 標題含引號不破壞代碼
         code = ('Hwnd = Plugin.Window.Find("%s", "%s")'
-                % (self.h_vars["cur_class"].get(),
-                   self.h_vars["cur_title"].get()))
+                % (_esc(self.h_vars["cur_class"].get()),
+                   _esc(self.h_vars["cur_title"].get())))
         if self.picker_settings.get("picker_show_tip", 1):
             messagebox.showinfo(
                 "生成腳本",
@@ -4011,11 +4114,14 @@ class PickerWindow(tk.Toplevel):
             menu.tk_popup(event.x_root, event.y_root)
         for widget in (tab, form):
             widget.bind("<Button-3>", shape_menu)
+        # DIALOG 290/截圖：CTRL、ALT 皆勾選＝Ctrl+Alt+Q/W/E 組合
+        # （舊版 Ctrl 或 Alt 任一即觸發，與勾選語意不符）
         for i, key in enumerate(("q", "w", "e")):
-            self.bind("<Control-KeyPress-%s>" % key,
-                      lambda _e, n=i: self._capture_shape_hotkey(n, "ctrl"))
-            self.bind("<Alt-KeyPress-%s>" % key,
-                      lambda _e, n=i: self._capture_shape_hotkey(n, "alt"))
+            for seq, mods in (("<Control-Alt-KeyPress-%s>", "ctrl+alt"),
+                              ("<Control-KeyPress-%s>", "ctrl"),
+                              ("<Alt-KeyPress-%s>", "alt")):
+                self.bind(seq % key,
+                          lambda _e, n=i, m=mods: self._capture_shape_hotkey(n, m))
 
     def _toggle_shape_extra(self):
         self._shape_extra_visible = not self._shape_extra_visible
@@ -4025,10 +4131,11 @@ class PickerWindow(tk.Toplevel):
             self._shape_extra_row.pack_forget()
 
     def _capture_shape_hotkey(self, index, modifier):
-        # 熱鍵勾選：CTRL/ALT 未勾選時不觸發（照原版勾選框）
-        if modifier == "ctrl" and not self.shape_ctrl.get():
-            return
-        if modifier == "alt" and not self.shape_alt.get():
+        # 勾選組合須與實際按下修飾鍵完全一致才觸發
+        want = "+".join([m for m, var in (("ctrl", self.shape_ctrl),
+                                           ("alt", self.shape_alt))
+                         if var.get()])
+        if modifier != want:
             return
         self._capture_shape(index)
 
@@ -4036,17 +4143,33 @@ class PickerWindow(tk.Toplevel):
         shape = ""
         if self.backend is not None:
             try:
-                shape = str(self.backend.get_cursor_shape())
+                _mode = 1 if self.shape_mode.get() == "方式一" else 0
+                try:
+                    shape = str(self.backend.get_cursor_shape(_mode))
+                except TypeError:
+                    shape = str(self.backend.get_cursor_shape())
             except Exception as exc:
                 self.status.configure(text="獲取滑鼠形狀失敗：%s" % exc)
                 return
         self.shape_current.set(shape)
         if 0 <= index < len(self.shape_vars):
             self.shape_vars[index].set(shape)
+            self._shape_last = index
+            # 形狀預覽框畫游標箭頭（舊版永遠空白框）
+            cv = self.shape_previews[index]
+            cv.delete("all")
+            cv.create_polygon(10, 5, 10, 24, 15, 19, 18, 26, 21, 24,
+                              18, 17, 24, 17, fill="white",
+                              outline="#333333")
         self.status.configure(text="滑鼠形狀特徵碼：%s" % shape)
 
     def _shape_generate(self):
-        shape = self.shape_current.get() or "0"
+        shape = self.shape_current.get().strip()
+        if not shape and getattr(self, "_shape_last", None) is not None:
+            shape = self.shape_vars[self._shape_last].get().strip()
+        if not re.fullmatch(r"-?\d+", shape or ""):
+            self.status.configure(text="請先按熱鍵獲取滑鼠形狀特徵碼。")
+            return
         code = ("Shape = GetCursorShape(0)\n"
                 "If Shape = %s Then\n    // 滑鼠形狀符合\nEnd If" % shape)
         if self.picker_settings.get("picker_show_tip", 1):
@@ -4082,47 +4205,59 @@ class RecorderWindow(tk.Toplevel):
         self.recording = False
         self._events = []
         self._last_time = None
-        self.geometry("840x640")
-
-        opts = ttk.LabelFrame(self, text="錄製選項")
-        opts.pack(fill="x", padx=10, pady=(10, 4))
+        self.geometry("360x190")  # Step14I 原圖工具列327x92,保留狀態/文字區的緊湊版
+        self.configure(bg="#f3f3f3")  # Step14I PIL量測工具列底#f3f3f3
         self.opt_move = tk.BooleanVar(value=False)
         self.opt_delay = tk.BooleanVar(value=True)
         self.opt_key = tk.BooleanVar(value=True)
         self.opt_mouse = tk.BooleanVar(value=True)
-        # 選項文字照 MENU 159：記錄鍵盤操作/記錄滑鼠點擊/記錄滑鼠移動軌跡
-        for text, var in (("記錄鍵盤操作", self.opt_key),
-                          ("記錄滑鼠點擊", self.opt_mouse),
-                          ("記錄滑鼠移動軌跡", self.opt_move),
-                          ("記錄延時", self.opt_delay)):
-            ttk.Checkbutton(opts, text=text, variable=var).pack(side="left", padx=8, pady=6)
-
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=10, pady=4)
-        # DIALOG 167 紅色按鈕開始錄製
-        _dot = tk.Canvas(bar, width=14, height=14, highlightthickness=0,
-                         bg=COLOR_BG)
-        _dot.create_oval(2, 2, 12, 12, fill="red", outline="darkred")
-        _dot.pack(side="left", padx=(3, 0))
-        ttk.Label(bar, text="紅色按鈕開始錄製", font=FONT_SMALL,
-                  foreground="#555555").pack(side="left", padx=(0, 6))
-        self.start_btn = ttk.Button(bar, text="開始錄製", image=_icon("record", master=self, subsample=2), compound="left", command=self._start)
-        self.start_btn.pack(side="left", padx=3)
-        self.stop_btn = ttk.Button(bar, text="停止錄製", image=_icon("stop", master=self), compound="left", command=self._stop,
-                                   state="disabled")
-        self.stop_btn.pack(side="left", padx=3)
-        ttk.Button(bar, text="清空", command=self._clear).pack(side="left", padx=3)
-        ttk.Button(bar, text="複製腳本", command=self._copy).pack(side="left", padx=3)
-        if on_done is not None:
-            ttk.Button(bar, text="插入到編輯器", command=self._insert).pack(side="left", padx=3)
-        # STRING 61895 保存已經錄製的動作，退出錄製模式
-        ttk.Button(bar, text="保存", command=self._save_and_close).pack(
-            side="right", padx=3)
-        ttk.Button(bar, text="關閉", command=self._close).pack(side="right", padx=3)
+        # ---- 浮動工具列（chang 截圖 recorder_toolbar_chang.png +
+        # DIALOG 167 164x23、文字 id=1110 x=90「紅色按鈕開始錄製」）：
+        # 紅色圓形錄製鈕、藍色方形停止鈕、存檔圖示、工具圖示+下拉、
+        # 分隔線、狀態文字。工具下拉=MENU 159 記錄鍵盤/滑鼠點擊/
+        # 移動軌跡（+記錄延時/清空/複製/插入，保留功能）。
+        bar = tk.Frame(self, bg="#f3f3f3", height=40,
+                       highlightthickness=1, highlightbackground="#9db8cc")
+        bar.pack(fill="x", padx=3, pady=3)
+        bar.pack_propagate(False)
+        self._toolbar = bar
+        self.start_btn = tk.Button(
+            bar, text="●", font=("微軟正黑體", 16), fg="#ff0000",
+            bg="#f3f3f3", activebackground="#c8dcee", relief="flat", bd=0,
+            cursor="hand2", command=self._start, disabledforeground="#e00000")
+        self.start_btn.pack(side="left", padx=(8, 2))
+        self.stop_btn = tk.Button(
+            bar, text="■", font=("微軟正黑體", 14), fg="#000080",
+            bg="#f3f3f3", activebackground="#c8dcee", relief="flat", bd=0,
+            cursor="hand2", command=self._stop, state="disabled", disabledforeground="#0000c8")  # 截圖停止鈕閒置仍藍色方塊
+        self.stop_btn.pack(side="left", padx=2)
+        _save_img = _icon("save", master=self)
+        self.save_btn = tk.Button(
+            bar, image=_save_img, text="" if _save_img is not None else "存",
+            bg="#f3f3f3", activebackground="#c8dcee", relief="flat", bd=0,
+            cursor="hand2", command=self._save_and_close)
+        self.save_btn.pack(side="left", padx=4)
+        _tools_img = _icon("tools", master=self, subsample=2)
+        self.tools_btn = tk.Button(
+            bar, image=_tools_img, text="▼", compound="left",
+            font=FONT_SMALL, bg="#f3f3f3", activebackground="#c8dcee",
+            relief="flat", bd=0, cursor="hand2",
+            command=self._recorder_tools_menu)
+        self.tools_btn.pack(side="left", padx=2)
+        tk.Frame(bar, width=1, bg="#9db8cc").pack(
+            side="left", fill="y", padx=8, pady=5)
+        self.toolbar_status = tk.Label(
+            bar, text="紅色按鈕開始錄製", font=FONT, bg="#f3f3f3")
+        self.toolbar_status.pack(side="left")
+        # 提示文字（STRING 61893/61894/61895）
+        for _btn, _tip in ((self.start_btn, "開始錄製"),
+                           (self.stop_btn, "停止錄製"),
+                           (self.save_btn, "保存已經錄製的動作，退出錄製模式")):
+            _btn.bind("<Enter>", lambda _e, t=_tip: self.status.configure(text=t))
 
         # STRING 61896 原文（含第二句）
-        self.status = ttk.Label(
-            self, font=FONT_SMALL, foreground="#555555", wraplength=720,
+        self.status = tk.Label(
+            self, font=FONT_SMALL, fg="#333333", bg="#f3f3f3", wraplength=520,
             justify="left",
             text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製\n"
                  "錄製過程中，您可以隨意拖動這個視窗")
@@ -4134,6 +4269,30 @@ class RecorderWindow(tk.Toplevel):
         self.bind("<Scroll_Lock>", self._toggle_record)
         center_window(self, parent)
 
+    def _recorder_tools_menu(self):
+        """工具圖示下拉：MENU 159 三勾選 + 保留功能。"""
+        menu = tk.Menu(self, tearoff=0, font=FONT)
+        # STRING 61902 設置...（選項群組標題推定）
+        for text, var in (("記錄鍵盤操作", self.opt_key),
+                          ("記錄滑鼠點擊", self.opt_mouse),
+                          ("記錄滑鼠移動軌跡", self.opt_move),
+                          ("記錄延時", self.opt_delay)):
+            menu.add_checkbutton(label=text, variable=var)
+        menu.add_separator()
+        menu.add_command(label="清空", command=self._clear)
+        menu.add_command(label="複製腳本", command=self._copy)
+        if self.on_done is not None:
+            menu.add_command(label="插入到編輯器", command=self._insert)
+        menu.add_separator()
+        menu.add_command(label="關閉", command=self._close)
+        menu.tk_popup(self.tools_btn.winfo_rootx(),
+                      self.tools_btn.winfo_rooty()
+                      + self.tools_btn.winfo_height())
+
+    def _set_toolbar_text(self, text):
+        if hasattr(self, "toolbar_status"):
+            self.toolbar_status.configure(text=text)
+
     def _start(self):
         if _InputRecorder is None:
             messagebox.showerror("錄製鍵盤滑鼠動作",
@@ -4141,9 +4300,13 @@ class RecorderWindow(tk.Toplevel):
             return
         self._events = []
         self._last_time = None
+        self._inserted = False  # 重新錄製後保存須再插入（舊版旗標殘留）
+        self.text.delete("1.0", "end")
         try:
             self.recorder = _InputRecorder(self._on_event)
             self.recorder.start()
+            if getattr(self.recorder, "error", None):
+                raise RuntimeError(self.recorder.error)
         except Exception as exc:
             messagebox.showerror("錄製鍵盤滑鼠動作",
                                  "啟動錄製失敗：%s" % exc, parent=self)
@@ -4152,6 +4315,9 @@ class RecorderWindow(tk.Toplevel):
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         self.status.configure(text="請點擊這個按鈕，或者再次按ScrollLock鍵停止錄製")
+        # 工具列文字錄製中變化無 STRING 證據，「藍色按鈕停止錄製」為推定
+        # （對照 DIALOG 167 初始「紅色按鈕開始錄製」+ STRING 61894）
+        self._set_toolbar_text("藍色按鈕停止錄製")
 
     def _stop(self):
         if self.recorder is not None:
@@ -4173,6 +4339,7 @@ class RecorderWindow(tk.Toplevel):
                  "如果您不想保存，請直接按右上角的“關閉”按鈕。\n"
                  "如果您想重新錄製，請點擊左邊的“開始錄製”按鈕"
                  % len(self._events))
+        self._set_toolbar_text("%d個動作已錄製" % len(self._events))  # STRING 61901
 
     def _toggle_record(self, _event=None):
         # STRING 61896/61897：按ScrollLock鍵開始/停止錄製
@@ -4205,8 +4372,12 @@ class RecorderWindow(tk.Toplevel):
                 parent=self):
             self.destroy()
             return
-        if code and self.on_done is not None and not getattr(self, "_inserted", False):
-            self.on_done(code + "\n")
+        if code and not getattr(self, "_inserted", False):
+            if self.on_done is not None:
+                self.on_done(code + "\n")
+            else:
+                # 無編輯器回呼時「保存」改複製到剪下板，不遺失錄製
+                self.clipboard_clear(); self.clipboard_append(code)
         self.destroy()
 
     def _clear(self):
@@ -4220,6 +4391,7 @@ class RecorderWindow(tk.Toplevel):
         self.status.configure(
             text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製\n"
                  "錄製過程中，您可以隨意拖動這個視窗")
+        self._set_toolbar_text("紅色按鈕開始錄製")  # DIALOG 167
 
     def _copy(self):
         code = self.text.get("1.0", "end").strip()
@@ -4291,6 +4463,24 @@ class RecorderWindow(tk.Toplevel):
                 down = mouse_down.pop(button, None)
                 flush_move()
                 emit_delay(t)
+                if button in ("x1", "x2"):
+                    # 側鍵無對應基本命令，保留註釋不假裝左鍵
+                    lines.append("// 滑鼠側鍵 %s (%d, %d)" % (button, x, y))
+                    continue
+                if down and (abs(x - down[1]) > 5 or abs(y - down[2]) > 5):
+                    # 拖曳：按下點 Down、終點 MoveTo、Up（舊版當點擊）
+                    _dc = {"left": "LeftDown", "right": "RightDown",
+                           "middle": "MiddleDown"}.get(button, "LeftDown")
+                    lines.append("MoveTo %d, %d" % (down[1], down[2]))
+                    lines.append("%s 1" % _dc)
+                    if t is not None and down[0] is not None and self.opt_delay.get():
+                        _ms = int((t - down[0]) * 1000)
+                        if _ms >= 50:
+                            lines.append("Delay %d" % _ms)
+                    lines.append("MoveTo %d, %d" % (x, y))
+                    lines.append("%s 1" % _dc.replace("Down", "Up"))
+                    last_click = None
+                    continue
                 lines.append("MoveTo %d, %d" % (x, y))
                 cmd = {"left": "LeftClick", "right": "RightClick",
                        "middle": "MiddleClick"}.get(button, "LeftClick")
@@ -4317,7 +4507,7 @@ class RecorderWindow(tk.Toplevel):
                     else:
                         lines.append("%s 1" % cmd)
                     last_click = (t, button, x, y)
-            elif kind == "wheel" and self.opt_mouse.get():
+            elif kind in ("wheel", "hwheel") and self.opt_mouse.get():
                 flush_move()
                 emit_delay(t)
                 amount = ev.get("delta", ev.get("amount", 1))
@@ -4325,20 +4515,34 @@ class RecorderWindow(tk.Toplevel):
                     amount = int(amount)
                 except (TypeError, ValueError):
                     amount = 1
-                lines.append("MouseWheel %d" % (1 if amount > 0 else -1))
+                if kind == "hwheel":
+                    lines.append("// 水平滾輪 %d 格" % amount)
+                elif amount:
+                    lines.append("MouseWheel %d" % amount)  # 保留格數（舊版壓成 ±1）
             elif kind == "key_down" and self.opt_key.get():
                 vk = int(ev.get("vk", ev.get("key", 0)) or 0)
+                if vk == 145:
+                    continue  # ScrollLock 為錄製開關本身，不錄入腳本
                 if vk and vk not in key_down:
                     key_down[vk] = t
             elif kind == "key_up" and self.opt_key.get():
                 vk = int(ev.get("vk", ev.get("key", 0)) or 0)
+                if vk == 145:
+                    continue
                 if vk:
                     flush_move()
                     emit_delay(t)
-                    lines.append('KeyPress "%s", 1' % vk_display(vk)
-                                 if vk_display(vk) != "鍵%d" % vk
-                                 else "KeyPress %d, 1" % vk)
-                    key_down.pop(vk, None)
+                    _name = ('"%s"' % vk_display(vk)
+                             if vk_display(vk) != "鍵%d" % vk else str(vk))
+                    _down_t = key_down.pop(vk, None)
+                    if (_down_t is not None and t is not None
+                            and t - _down_t > 0.6):
+                        # 長按：KeyDown/Delay/KeyUp（舊版壓成 KeyPress）
+                        lines.append("KeyDown %s, 1" % _name)
+                        lines.append("Delay %d" % int((t - _down_t) * 1000))
+                        lines.append("KeyUp %s, 1" % _name)
+                    else:
+                        lines.append("KeyPress %s, 1" % _name)
         flush_move()
         if not lines:
             return ""
@@ -4399,6 +4603,13 @@ def export_qmn(script, out_path, name=None, attachments=None,
             safe = os.path.basename(str(fname))
             if not safe:
                 continue
+            if safe in items:
+                # 同名附件不靜默覆蓋：加序號保留兩份
+                _stem, _ext = os.path.splitext(safe)
+                _n = 2
+                while "%s_%d%s" % (_stem, _n, _ext) in items:
+                    _n += 1
+                safe = "%s_%d%s" % (_stem, _n, _ext)
             if isinstance(payload, (bytes, bytearray)):
                 items[safe] = bytes(payload)
             else:
@@ -4456,13 +4667,18 @@ def import_qmn(qmn_path, dest_dir):
         script_path = os.path.join(dest_dir, display + ".Q")
         with open(script_path, "wb") as fh:
             fh.write(zf.read(script_name))
+        # 防 zip bomb：總解壓大小上限 200MB
+        if sum(zf.getinfo(n).file_size for n in names) > 200 * 1024 * 1024:
+            raise ValueError("qmn 封裝解壓後過大（>200MB），拒絕匯入")
         extracted = []
+        _seen_attach = set()
         for entry in names:
             if not entry.startswith("attachments/") or entry.endswith("/"):
                 continue
             safe = os.path.basename(entry)
-            if not safe:
-                continue
+            if not safe or safe in _seen_attach:
+                continue  # 重複條目不覆蓋先解出者
+            _seen_attach.add(safe)
             target = os.path.join(dest_dir, "attachments", safe)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "wb") as fh:
@@ -4585,10 +4801,13 @@ def _read_script_entry(entry):
             data = fh.read()
         return os.path.splitext(os.path.basename(entry))[0], data
     display = getattr(entry, "description", None) or "腳本"
-    path = getattr(entry, "path", None)
-    if path and os.path.isfile(path):
-        with open(path, "rb") as fh:
-            return display, fh.read()
+    # QScript 物件一律以目前內容封裝（含未存編輯/附件變更）；
+    # 舊版有 path 就讀磁碟舊檔，小精靈打包到舊版腳本
+    if not hasattr(entry, "script"):
+        path = getattr(entry, "path", None)
+        if path and os.path.isfile(path):
+            with open(path, "rb") as fh:
+                return display, fh.read()
     import tempfile
     try:
         from qm_script import save_q
@@ -4610,7 +4829,8 @@ def make_package(qscript, out_zip, name=None, description_text=None,
                  scripts=None, selected_index=0, auto_run_enabled=None,
                  history_version="1", history_versions=None,
                  icon_file=None, tray_icon_file=None, elf_title=None,
-                 elf_type=None, build_mode="zip", extra_settings=None):
+                 elf_type=None, build_mode="zip", extra_settings=None,
+                 background_image=None):
     """把腳本（可多個）與引擎檔案打包成小精靈 zip，回傳 out_zip 路徑。
 
     qscript 可為單一 .Q 路徑/QScript，或 list/tuple 多腳本；亦可用
@@ -4626,7 +4846,9 @@ def make_package(qscript, out_zip, name=None, description_text=None,
     entries = [e for e in entries if e not in (None, "")]
     if not entries:
         raise ValueError("製作小精靈至少需要一個腳本。")
-    entries = entries[:100]     # STRING 62326 製作小精靈的腳本不能超過100個
+    if len(entries) > 100:
+        # STRING 62326；對話框已詢問截斷至前100，直接呼叫則明確報錯
+        raise ValueError("製作小精靈的腳本不能超過100個")
     try:
         selected = int(selected_index or 0)
     except (TypeError, ValueError):
@@ -4663,6 +4885,8 @@ def make_package(qscript, out_zip, name=None, description_text=None,
     tray_bytes = _icon_bytes(tray_icon_file, None) if tray_icon_file else None
 
     missing = []
+    _parent = os.path.dirname(os.path.abspath(out_zip))
+    os.makedirs(_parent, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         for (_display, data), (_disp, arc) in zip(read, script_arcs):
             zf.writestr(arc, data)
@@ -4692,6 +4916,13 @@ def make_package(qscript, out_zip, name=None, description_text=None,
             zf.writestr("elf.ico", icon_bytes)
         if tray_bytes:
             zf.writestr("tray.ico", tray_bytes)
+        # 自定義背景圖（STRING 62168）：舊版對話框收了欄位卻不打包
+        _bg_arc = ""
+        if background_image and os.path.isfile(str(background_image)):
+            _bg_arc = "background" + (os.path.splitext(
+                str(background_image))[1].lower() or ".bmp")
+            with open(str(background_image), "rb") as _fh:
+                zf.writestr(_bg_arc, _fh.read())
         bat = ("@echo off\r\nchcp 65001 >nul\r\ncd /d %~dp0\r\n"
                "python qm_runner.py\r\npause\r\n")
         zf.writestr("啟動小精靈.bat", bat.encode("utf-8"))
@@ -4715,6 +4946,7 @@ def make_package(qscript, out_zip, name=None, description_text=None,
                 "history_version": str(history_version or "1"),
                 "history_versions": ",".join(hist_values),
                 "icon_file": "elf.ico" if icon_bytes else "",
+                "background_image": _bg_arc,
                 "tray_icon_file": "tray.ico" if tray_bytes else "",
                 "elf_type": elf_type or "",
                 "build_mode": build_mode or "zip",
@@ -5102,9 +5334,9 @@ class PackageDialog(tk.Toplevel):
         self.transient(parent)
         self.resizable(False, False)
         self.result = None
-        self.geometry("664x704")
+        self.geometry("800x730")  # Step14I 原圖可見寬807(右裁切),原664過窄
         # 藍色橫幅照原圖（bmp458）：按鍵小精靈 / 分享腳本的快樂＋人物
-        banner = tk.Frame(self, bg="#0a4d99", height=54)
+        banner = tk.Frame(self, bg="#0a4d99", height=66)  # Step14I 量測橫幅66px
         banner.pack(fill="x")
         banner.pack_propagate(False)
         _banner_img = _elf_banner_image(self)
@@ -5155,7 +5387,7 @@ class PackageDialog(tk.Toplevel):
             height=8, selectmode="browse", style="Elf.Treeview")
         self.scripts_list.heading("seq", text="序號")
         self.scripts_list.heading("path", text="腳本檔案路徑", anchor="w")
-        self.scripts_list.column("seq", width=52, minwidth=52,
+        self.scripts_list.column("seq", width=55, minwidth=55,
                                  stretch=False, anchor="center")
         self.scripts_list.column("path", width=500, minwidth=200,
                                  anchor="w")
@@ -5172,7 +5404,7 @@ class PackageDialog(tk.Toplevel):
         for _tip, _icon_name, _text, _fg, _cmd in (
                 ("增加腳本", "plus", "＋", "#3aa655",
                  self._package_add_script),
-                ("移除", None, "✕", "#888888",
+                ("移除", "delete", "✕", "#888888",
                  lambda: self._package_move_script(0)),
                 ("移除所有", "img_delete", "✕", "#d43a2f",
                  lambda: self._package_move_script(9)),
@@ -5195,6 +5427,8 @@ class PackageDialog(tk.Toplevel):
                   font=FONT_SMALL, wraplength=42,
                   justify="center").pack(pady=(6, 0))
         self._package_refresh_count()
+        self.scripts_list.bind("<Delete>",
+                               lambda _e: self._package_move_script(0))
         # DIALOG 352 同一列：啟動小精靈後過 N 秒自動執行上面選中的腳本
         # ＋ 默認中止熱鍵 F12
         row = ttk.Frame(form)
@@ -5507,7 +5741,11 @@ class PackageDialog(tk.Toplevel):
             # STRING 62136 腳本檔案(*.Q)
             filetypes=[("腳本檔案(*.Q)", "*.Q"), ("所有檔", "*.*")])
         item = None
+        _existing = set(self._package_scripts())
         for path in paths or ():
+            if path in _existing:
+                continue  # 同一腳本不重複加入清單
+            _existing.add(path)
             item = self.scripts_list.insert(
                 "", "end",
                 values=(len(self.scripts_list.get_children()) + 1, path))
@@ -5656,9 +5894,14 @@ class PackageDialog(tk.Toplevel):
                     parent=self):
                 return
         try:
-            auto_secs = max(0, int(self.auto_run_var.get() or 0))
+            auto_secs = int(self.auto_run_var.get() or 0)
+            if not 0 <= auto_secs <= 3600:
+                raise ValueError
         except ValueError:
-            auto_secs = 0
+            messagebox.showwarning("製作按鍵小精靈",
+                                   "自動執行秒數請輸入 0~3600 的整數。",
+                                   parent=self)
+            return
         # 舊消費者語意：auto_run_seconds>0 才自動；新欄位另給開關＋原始秒數
         auto_run = auto_secs if self.auto_run_enabled.get() else 0
         _sel = self.scripts_list.selection()

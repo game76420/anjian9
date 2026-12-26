@@ -1,4 +1,4 @@
-按鍵精靈9 — Python 復刻版 Step13
+按鍵精靈9 — Python 復刻版 Step14
 ================================
 
 【這是什麼】
@@ -16,7 +16,7 @@ Q 語言（VBScript 超集）直譯執行，舊腳本的 Plugin.X.Y() 寫法也�
 
 把你原版的 QMScript 資料夾內容複製進本程式的 QMScript/ 即可沿用舊腳本。
 
-【Step13N 新增】補未做到功能（工人N）
+【Step14N 新增】補未做到功能（工人N）
 - Web 插件 22 方法（HtmlClick/HtmlInput/HtmlCheck/HtmlSelect/HtmlGet/
   HtmlExists/RunJS/Back/Forward/Refresh/TabNew/TabGoto/TabClose/
   ScrollTo/GetURL/GetTitle/GetHwnd/GetDialogContent/SetSize/
@@ -39,7 +39,7 @@ Q 語言（VBScript 超集）直譯執行，舊腳本的 Plugin.X.Y() 寫法也�
   引擎/插件對齊為每通道容差 tol=int((1-sim)*255)（推定公式），
   移除插件版舊「允許壞像素」雙重放寬。
 
-【Step13 新增】整個關閉停止腳本（join全部引擎/子執行緒/熱鍵/托盤/錄製/抓抓/調試）；
+【Step14 新增】整個關閉停止腳本（join全部引擎/子執行緒/熱鍵/托盤/錄製/抓抓/調試）；
 反編譯修正200+項（清單 反編譯修正清單3.md）；基本命令連續捲動+捲軸、編輯器多分頁、
 設計器/附件/小精靈/抓抓照原圖影片對齊；神盾六型用戶態降級（原版內核驅動無法複刻）；
 小精靈多腳本+PyInstaller打包路徑；Web22方法CDP、GetProcessID/OCR/qmn/H-S補齊降級明標。
@@ -198,7 +198,7 @@ test_engine 401項全過，截圖42張。
 - 硬件/超級模擬（KeyPressH/S 等 H/S 後綴、SetSimMode 1/2）為
   SendInput 掃描碼＋隨機延遲擬人化降級，非真硬件（需要驅動）。
 - Web 插件改連本機 Chrome 除錯埠（CDP）：需以 --remote-debugging-port
-  啟動 Chrome（見 Step13N）；ClearHistory 無 API 明確報錯。
+  啟動 Chrome（見 Step14N）；ClearHistory 無 API 明確報錯。
 - Office 插件：有 Excel COM 時用 COM，否則 CSV 降級（僅第一張表）。
 - FindPic 相似度公式為推定（tol=int((1-sim)*255)），與原版可能不一致；IfColor 近似容差、
   FindColorEx 查找方式為推定值。
@@ -206,7 +206,7 @@ test_engine 401項全過，截圖42張。
 - 輸出加密腳本 .Qe 為本復刻版封裝格式，原版無法開啟。
 - Repeat Type 對應（0=按次數、1=到停止鍵）依原版範例推定。
 
-【神盾（Step13，用戶態降級）】
+【神盾（Step14，用戶態降級）】
 主視窗/編輯器工具列「神盾」下拉六型選單，文字照原版 MENU 264
 （青銅級A型（穩定性好）/青銅級B型/白銀級A型/白銀級B型/
 黃金級A型/黃金級B型（功能強大）），並記錄上次使用型號。

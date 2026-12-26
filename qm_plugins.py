@@ -63,6 +63,27 @@ def _str(v):
     return str(v)
 
 
+def _sim(v, default=0.9):
+    """相似度參數（plugin/*.ini「相似度」）：範例值 0.9/1（顏色Color插件.Q、
+    全面測試.Q CountColor(...,1)）；省略時預設值無 ini 證據，模糊找色類
+    採 0.9（推定，比照基本命令 FindColorEx/FindPic 模板），並夾 0~1，
+    避免傳入 90（百分比）被當成容差 0 的精確比對。"""
+    return max(0.0, min(1.0, _num(v, default)))
+
+
+def _region(v, start=0):
+    """區域座標 (x1,y1,x2,y2) 正規化：ini 簽名為左上/右下，但使用者
+    傳反（右下,左上）時 backend.capture_region 會交換座標擷取，
+    呼叫端若仍以原 x1/y1 加偏移會回錯座標，故先在此交換。"""
+    x1, y1, x2, y2 = (_int(v[start]), _int(v[start + 1]),
+                      _int(v[start + 2]), _int(v[start + 3]))
+    if x2 < x1:
+        x1, x2 = x2, x1
+    if y2 < y1:
+        y1, y2 = y2, y1
+    return x1, y1, x2, y2
+
+
 def _trace(engine, text):
     fn = getattr(engine, "trace", None)
     if callable(fn):
@@ -91,16 +112,24 @@ def _backend(engine):
 
 
 def _resolve(engine, path):
-    """相對路徑以 engine.base_dir 為基準（若有）。"""
+    """Step14K（E轉交）：與引擎 _resolve_win_path 同一映射。
+
+    非 Windows 時反斜線→斜線、`C:\\x`→`<base_dir>/C/x`、相對路徑
+    以 base_dir 為基準；原實作把 `C:\\` 當相對路徑產生字面檔名，
+    File/Pic/ColorEx/Encrypt 等插件與引擎 LogStart/FSO 不一致。
+    引擎函數延遲 import 避免循環（qm_engine 延遲 import 本模組）。
+    """
     path = _str(path)
     if not path:
         return path
-    if os.path.isabs(path):
-        return path
     base = getattr(engine, "base_dir", "") or ""
-    if base:
-        return os.path.join(base, path)
-    return path
+    try:
+        from qm_engine import _resolve_win_path
+        return _resolve_win_path(path, base)
+    except Exception:
+        if os.path.isabs(path):
+            return path
+        return os.path.join(base, path) if base else path
 
 
 def _read_text_file(path):
@@ -604,6 +633,31 @@ def _find_pic_in(screen, sw, sh, x1, y1, x2, y2, pic, sim, direction=0):
     return (-1, -1)
 
 
+def _capture_region(engine, backend, x1, y1, x2, y2):
+    """擷取區域；ColorEx 已 PrintScreen 截圖且本次呼叫來自 ColorEx 時，
+    改從截圖快照裁切（ColorEx.ini「屏幕範圍截圖[圖片下標]」＋
+    「釋放屏幕截圖信息」顯示截圖為有狀態資源，後續找色/找圖應以
+    截圖為準；快照外座標補黑，語意為推定）。其餘即時擷取。"""
+    snap = getattr(engine, "_colorex_snapshot", None)
+    if not snap or not getattr(engine, "_colorex_use_snapshot", False):
+        return backend.capture_region(x1, y1, x2, y2)
+    ox, oy, sw, sh, data = snap[0], snap[1], snap[2], snap[3], snap[4]
+    w, h = x2 - x1 + 1, y2 - y1 + 1
+    out = bytearray(w * h * 3)
+    for yy in range(h):
+        sy = y1 + yy - oy
+        if not (0 <= sy < sh):
+            continue
+        sx0 = max(0, x1 - ox)
+        sx1 = min(sw - 1, x2 - ox)
+        if sx1 < sx0:
+            continue
+        src = (sy * sw + sx0) * 3
+        dst = (yy * w + (sx0 + ox - x1)) * 3
+        out[dst:dst + (sx1 - sx0 + 1) * 3] = data[src:src + (sx1 - sx0 + 1) * 3]
+    return w, h, bytes(out)
+
+
 # ---------- Color / ColorEx 顏色插件 ----------
 def _color_plugin(engine, method, refs):
     v = _vals(refs)
@@ -614,10 +668,12 @@ def _color_plugin(engine, method, refs):
                              "colortorgb", "colortohsl", "free",
                              "releasecapture", "freecapture",
                              "release") else _backend(engine)
-    if m == "getrgb":  # GetRGB(R,G,B) -> BGR 字串
-        return _bgr(_int(v[0]), _int(v[1]), _int(v[2]))
-    if m in ("rgbtocolor", "getcolor"):
-        return _bgr(_int(v[0]), _int(v[1]), _int(v[2]))
+    if m in ("getrgb", "rgbtocolor", "getcolor"):
+        # GetRGB(R<10進制>,G<10進制>,B<10進制>)[返回16進制顏色]（Color.ini）；
+        # 分量超出 0~255 時夾值（推定，比照 VB RGB 函數），不以 &0xFF 繞回
+        return _bgr(max(0, min(255, _int(v[0]))),
+                    max(0, min(255, _int(v[1]))),
+                    max(0, min(255, _int(v[2]))))
     if m == "colortorgb":  # ColorToRGB(顏色,R,G,B) ByRef 輸出
         r, g, b = _parse_bgr(v[0])
         if len(refs) >= 4:
@@ -631,11 +687,18 @@ def _color_plugin(engine, method, refs):
             refs[1].value, refs[2].value, refs[3].value = hv, sv, lv
         return "%d|%d|%d" % (hv, sv, lv)
     if m == "getpixelcolor":
+        # Color.ini「得到指定點顏色(屏幕X坐標,屏幕Y坐標,模式)」：模式
+        # 取值 ini 未載明、範例未用此法；省略/0 為一般取色，非 0 模式
+        # 無證據不編造語意，降級同 0 並提示（推定/降級明標）
+        mode = v[2] if len(v) > 2 else None
+        if mode not in (None, "", 0, "0"):
+            _trace(engine, "Color.GetPixelColor（得到指定點顏色）模式 %s "
+                   "無原版證據，降級以模式 0 取色" % _str(mode))
         return backend.get_pixel_color(_int(v[0]), _int(v[1]))
     if m == "countcolor":  # CountColor(x1,y1,x2,y2,顏色,相似度)
-        x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
-        sim = _num(v[5], 1.0) if len(v) > 5 else 1.0
-        w, h, data = backend.capture_region(x1, y1, x2, y2)
+        x1, y1, x2, y2 = _region(v)
+        sim = _sim(v[5]) if len(v) > 5 else 0.9
+        w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         target = _parse_bgr(v[4])
         count = 0
         for i in range(0, w * h * 3, 3):
@@ -643,14 +706,14 @@ def _color_plugin(engine, method, refs):
                 count += 1
         return count
     if m in ("findcolor", "findcolorex", "findcentercolor"):
-        x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
+        x1, y1, x2, y2 = _region(v)
         sim, direction = 1.0, 0
         if m == "findcolorex":
             direction = _int(v[5]) if len(v) > 5 else 0
-            sim = _num(v[6], 0.9) if len(v) > 6 else 0.9
+            sim = _sim(v[6]) if len(v) > 6 else 0.9
         if m == "findcentercolor":
             direction = 2
-        w, h, data = backend.capture_region(x1, y1, x2, y2)
+        w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         fx, fy = _find_color_in(data, w, h, 0, 0, w - 1, h - 1, v[4], sim, direction)
         if fx < 0:
             return "-1|-1"
@@ -660,15 +723,15 @@ def _color_plugin(engine, method, refs):
         # FindMutiColor(x1,y1,x2,y2,起點顏色,"dx|dy|顏色,...",相似度[,方向])
         # FindMutiColorEx 同參數帶查找方式（證據：Color.ini 區域多點找色
         # 查找方向版、Color.dll 字串 FindMutiColorEx）
-        x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
-        sim = _num(v[6], 1.0) if len(v) > 6 else 1.0
+        x1, y1, x2, y2 = _region(v)
+        sim = _sim(v[6]) if len(v) > 6 else 0.9
         direction = _int(v[7]) if len(v) > 7 else 0
         offsets = []
         for part in _str(v[5]).split(","):
             bits = part.strip().split("|")
             if len(bits) == 3:
                 offsets.append((_int(bits[0]), _int(bits[1]), _parse_bgr(bits[2])))
-        w, h, data = backend.capture_region(x1, y1, x2, y2)
+        w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         first = _parse_bgr(v[4])
         points = [(x, y) for y in range(h) for x in range(w)]
         if direction == 1:
@@ -693,15 +756,15 @@ def _color_plugin(engine, method, refs):
     if m == "findshape":
         # FindShape(x1,y1,x2,y2,"dx|dy|1或0,...",相似度[,查找方式])：
         # 1=與起點同色、0=不同色；查找方式 1=右下往左上（ColorEx.ini）
-        x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
-        sim = _num(v[5], 1.0) if len(v) > 5 else 1.0
+        x1, y1, x2, y2 = _region(v)
+        sim = _sim(v[5]) if len(v) > 5 else 0.9
         direction = _int(v[6]) if len(v) > 6 else 0
         offsets = []
         for part in _str(v[4]).split(","):
             bits = part.strip().split("|")
             if len(bits) == 3:
                 offsets.append((_int(bits[0]), _int(bits[1]), _int(bits[2])))
-        w, h, data = backend.capture_region(x1, y1, x2, y2)
+        w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         points = [(x, y) for y in range(h) for x in range(w)]
         if direction == 1:
             points.reverse()
@@ -725,21 +788,22 @@ def _color_plugin(engine, method, refs):
     if m in ("findpic", "findpicex"):
         # ColorEx.FindPic(x1,y1,x2,y2,圖片,相似度,查找方式)：回傳 "x|y"
         # （查找方式見 ColorEx.ini：0 左上往右下、1 右下往左上，推定）
-        x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
-        sim = _num(v[5], 0.9) if len(v) > 5 else 0.9
+        x1, y1, x2, y2 = _region(v)
+        sim = _sim(v[5]) if len(v) > 5 else 0.9
         direction = _int(v[6]) if len(v) > 6 else 0
         pic = _load_pic(engine, v[4])
-        w, h, data = backend.capture_region(x1, y1, x2, y2)
+        w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         fx, fy = _find_pic_in(data, w, h, 0, 0, w - 1, h - 1, pic, sim,
                                direction)
         if fx < 0:
             return "-1|-1"
         return "%d|%d" % (fx + x1, fy + y1)
     if m in ("capture", "printscreen", "screencapture"):
-        # ColorEx 截圖：原版回傳圖片下標供後續找圖；此處擷取並回傳 1，
+        # 截圖：ColorEx.PrintScreen 由 _colorex_plugin 攔截存快照並回
+        # 圖片下標；此處為 Color/Pic 別名路徑，擷取後回傳 1，
         # 若有第 5 參數路徑則另存 BMP。
-        x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
-        w, h, data = backend.capture_region(x1, y1, x2, y2)
+        x1, y1, x2, y2 = _region(v)
+        w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         if len(v) > 4 and _str(v[4]):
             path = _resolve(engine, v[4])
             parent = os.path.dirname(os.path.abspath(path))
@@ -822,12 +886,15 @@ def _file_plugin(engine, method, refs):
             except UnicodeDecodeError:
                 continue
         return line.decode("utf-8", "replace").rstrip("\r\n")
-    if m == "writeline":  # WriteLine(代碼, 內容) 寫一行
+    if m == "writeline":  # WriteLine(文件句柄, 寫入內容) 寫一行（File.ini）
         f = _handle()
+        text = _str(v[1])
+        if not text.endswith("\n"):
+            text += "\r\n"      # 已帶行尾者不重複補，避免多一空行
         try:
-            data = (_str(v[1]) + "\r\n").encode("big5")
+            data = text.encode("big5")
         except UnicodeEncodeError:
-            data = (_str(v[1]) + "\r\n").encode("utf-8")
+            data = text.encode("utf-8")
         f.write(data)
         f.flush()
         return 1
@@ -837,10 +904,23 @@ def _file_plugin(engine, method, refs):
             return ""
         return _read_text_file(path)
     if m == "writefileex":  # WriteFileEx(路徑, 內容) 附加寫入（不存在則建立）
-        # File.ini 說明「向文件$1追加一行文本$2」：補行尾，連續呼叫逐行
+        # File.ini 說明「向文件$1追加一行文本$2」：補行尾，連續呼叫逐行。
+        # 範例變體：獲取窗口信息.Q WriteFileEx(fileHandle, ...) 第一參數
+        # 為 OpenFile 句柄（數值）時改寫入該開啟檔案，不建立名為句柄
+        # 數字的新檔。
         text = _str(v[1])
         if text and not text.endswith("\n"):
             text += "\r\n"
+        if isinstance(v[0], (int, float)) and not isinstance(v[0], bool) \
+                and _int(v[0]) in _open_files:
+            f = _open_files[_int(v[0])]
+            try:
+                data = text.encode("big5")
+            except UnicodeEncodeError:
+                data = text.encode("utf-8")
+            f.write(data)
+            f.flush()
+            return 1
         _write_text_file(_resolve(engine, v[0]), text, append=True)
         return 1
     if m in ("isfileexit", "isfileexist", "existfile"):
@@ -922,8 +1002,11 @@ def _file_plugin(engine, method, refs):
                 out.append(line)
             elif ("=" in line and current.lower() == section.lower()
                     and line.partition("=")[0].strip().lower() == key.lower()):
-                out.append("%s=%s" % (key, value))
-                done = True
+                if not done:
+                    out.append("%s=%s" % (key, value))
+                    done = True
+                # 同小節重複鍵：只保留第一筆更新後的值，其餘刪除，
+                # 避免 ReadINI 讀到舊值（讀取取第一筆）
             else:
                 out.append(line)
         if not done:
@@ -1327,11 +1410,11 @@ def _bkgnd_plugin(engine, method, refs):
         return b.bkgnd_pixel_color(hwnd, _int(v[1]), _int(v[2]))
     if m in ("findcolor", "findcolorex", "findcentercolor"):
         # FindColor(hwnd,x1,y1,x2,y2,顏色) / FindColorEx(...,方向,相似度)
-        x1, y1, x2, y2 = _int(v[1]), _int(v[2]), _int(v[3]), _int(v[4])
+        x1, y1, x2, y2 = _region(v, 1)
         sim, direction = 1.0, 0
         if m == "findcolorex":
             direction = _int(v[6]) if len(v) > 6 else 0
-            sim = _num(v[7], 0.9) if len(v) > 7 else 0.9
+            sim = _sim(v[7]) if len(v) > 7 else 0.9
         if m == "findcentercolor":
             direction = 2
         w, h, data = b.bkgnd_capture(hwnd)
@@ -1346,8 +1429,8 @@ def _bkgnd_plugin(engine, method, refs):
         # 回傳 "x|y"（窗口客戶區座標）；有 intX/intY 時同時 ByRef 寫回，
         # 找不到寫 -1,-1。原版 Bkgnd.ini 未列找圖，此為 Step2 補齊功能，
         # 參數順序比照 Bkgnd.FindColorEx 與基本命令 FindPic。
-        x1, y1, x2, y2 = _int(v[1]), _int(v[2]), _int(v[3]), _int(v[4])
-        sim = _num(v[6], 0.9) if len(v) > 6 else 0.9
+        x1, y1, x2, y2 = _region(v, 1)
+        sim = _sim(v[6]) if len(v) > 6 else 0.9
         direction = 0
         xy_index = 7
         if m == "findpicex" and len(v) > 7:
@@ -1643,7 +1726,8 @@ def _ocr_winrt(engine, bmp_bytes):
 def _media_plugin(engine, method, refs):
     v = _vals(refs)
     m = method.lower()
-    if m == "beep":  # Beep(頻率, 毫秒)（Media.ini 蜂鳴器）
+    if m == "beep":  # Beep(音頻頻率,時間)（Media.ini 蜂鳴器，時間為毫秒）；
+        # 省略時頻率 800/時間 200 為推定預設（ini 無預設值，範例皆給全）
         if _int(v[0], 800) <= 0 or \
                 (len(v) > 1 and v[1] is not None and _int(v[1]) <= 0):
             raise PluginError("Media.Beep（蜂鳴器）音頻頻率與持續時間"
@@ -1671,8 +1755,12 @@ def _media_plugin(engine, method, refs):
             import ctypes
             ctypes.windll.winmm.PlaySoundW(None, None, 0)
         return 1
-    if m == "vol":  # Vol(0~100)
-        level = max(0, min(100, _int(v[0])))
+    if m == "vol":  # Vol(音量值)（Media.ini 設置系統音量）；值域 0~100
+        # 為推定（範例 Vol(50)），超出明確報錯不默默夾值
+        if v[0] is None or not (0 <= _num(v[0], -1) <= 100):
+            raise PluginError("Media.Vol（設置系統音量）音量值應為 "
+                              "0~100，收到 %s（Media.ini）" % _str(v[0]))
+        level = _int(v[0])
         if IS_WINDOWS:
             import ctypes
             vol = int(level / 100.0 * 0xFFFF)
@@ -1773,10 +1861,41 @@ def _console_plugin(engine, method, refs):
         _trace(engine, text)
         return 1
     if m == "readline":
-        try:
-            return input()
-        except EOFError:
-            return ""
+        # Step14K（E轉交）：stdin 阻塞時 stop 喚不醒（控制台Console
+        # 插件.Q:7 實跑 stuck）。改 daemon 執行緒讀一行＋主執行緒
+        # 輪詢引擎 stop 事件；停止時回 ""，下一語句 checkpoint
+        # 即拋 EndScript。降級明標：被遺棄的讀取執行緒可能吃掉
+        # 之後輸入的一行（同引擎 WaitKey 作法）。
+        import threading
+        result = {}
+
+        def _read():
+            # 用 os.read 逐位元組讀，避免 input() 持有 stdin 緩衝鎖，
+            # 被遺棄的 daemon 執行緒會卡住直譯器關閉 flush stdin
+            try:
+                fd = sys.stdin.fileno()
+                buf = b""
+                while not buf.endswith(b"\n"):
+                    chunk = os.read(fd, 1)
+                    if not chunk:
+                        break
+                    buf += chunk
+                result["line"] = buf.decode(
+                    "utf-8", "replace").rstrip("\r\n")
+            except Exception:
+                try:
+                    result["line"] = input()
+                except Exception:
+                    result["line"] = ""
+
+        worker = threading.Thread(target=_read, daemon=True)
+        worker.start()
+        stop_event = getattr(engine, "_stop_event", None)
+        while worker.is_alive():
+            if stop_event is not None and stop_event.is_set():
+                return ""
+            worker.join(0.05)
+        return result.get("line", "")
     if m == "waitkey":
         backend = getattr(engine, "backend", None)
         if backend is not None:
@@ -1814,8 +1933,10 @@ def _pic_plugin(engine, method, refs):
             _trace(engine, "Pic.PrintScreen（屏幕範圍截圖，支持jpg和bmp）：JPG 編碼尚未支援，已以 BMP 格式內容存入 %s" % path)
         return 1
     if m in ("findpic", "findpicex"):
-        x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
-        sim = _num(v[5], 0.9) if len(v) > 5 else 0.9
+        # Pic.ini 僅列 PrintScreen；FindPic 為別名擴充（推定簽名同
+        # ColorEx.FindPic 前 6 參數），不列入 PLUGIN_UI
+        x1, y1, x2, y2 = _region(v)
+        sim = _sim(v[5]) if len(v) > 5 else 0.9
         pic = _load_pic(engine, v[4])
         b = _backend(engine)
         w, h, data = b.capture_region(x1, y1, x2, y2)
@@ -1841,12 +1962,22 @@ def _net_plugin(engine, method, refs):
             raise PluginError("Net.DialUp（撥號遠程網絡連接）需要網絡"
                               "連接名字（Net.ini）")
         if not IS_WINDOWS:
-            raise PluginError("Net.DialUp（撥號遠程網絡連接）僅支援 Windows 撥號，目前環境無法執行（原版失敗返回 False、成功返回 True）")
-        ret = subprocess.call(["rasdial", name])
+            # Step14K（E轉交）：範例註解「失敗返回 False」且以
+            # Goto 重撥（網絡Net插件.Q:3-6）；拋錯會整支停掉，
+            # 改回 False＋TracePrint 明說降級。
+            _trace(engine, "Net.DialUp：此環境非 Windows 無法撥號，"
+                           "依原版失敗語意返回 False")
+            return False
+        try:
+            ret = subprocess.call(["rasdial", name])
+        except OSError:
+            return False
         return ret == 0
     if m == "hangup":
         if not IS_WINDOWS:
-            raise PluginError("Net.HangUp（斷開遠程網絡連接）僅支援 Windows 撥號，目前環境無法執行")
+            _trace(engine, "Net.HangUp：此環境非 Windows 無法斷開撥號，"
+                           "返回 False")
+            return False
         name = _str(v[0]) if v else ""
         ret = subprocess.call(["rasdial", name, "/disconnect"] if name
                               else ["rasdial", "/disconnect"])
@@ -1908,6 +2039,7 @@ def _memory_plugin(engine, method, refs):
                  "read32bit": ("<I", 4), "readsingle": ("<f", 4),
                  "readdouble": ("<d", 8)}
         if m == "readstring":
+            # 長度省略預設 255（推定，Memory.ini 簽名含長度參數）
             length = _int(v[2], 255) if len(v) > 2 else 255
             if length < 0:
                 raise PluginError("Memory.ReadString（根據地址讀取指定"
@@ -1944,10 +2076,17 @@ def _memory_plugin(engine, method, refs):
         return b.process_write(hwnd, addr, data)
     if m in ("find8bit", "find16bit", "find32bit", "findstring"):
         # Find*(hwnd, 值/字串, 起始位址, 結束位址, 步長) -> 第一個符合位址，找不到 0
+        # 步長值域先驗證（非 Windows 也先報參數錯，同 SetProcessLive 等級驗證）
+        _step = _int(v[4], 1) if len(v) > 4 and v[4] is not None else 1
+        if _step < 1:
+            raise PluginError("Memory.%s（%s）移動步長應為正數，收到 %s"
+                              "（Memory.ini）"
+                              % (method, plugin_display_name("Memory", method),
+                                 _step))
         _require_windows(method)
         hwnd = _int(v[0])
         start, end = _int(v[2]), _int(v[3])
-        step = max(1, _int(v[4], 1)) if len(v) > 4 else 1
+        step = _step  # 省略預設 1（推定，Memory.ini「移動步長」）
         if m == "findstring":
             try:
                 needle = _str(v[1]).encode("big5")
@@ -1996,6 +2135,11 @@ def _memory_plugin(engine, method, refs):
             raise PluginError("Memory.FindBinary（搜索二進制數據並返回該"
                               "數據的地址）第 7 參數改值要大於等於1，"
                               "收到 %s（Memory.ini）" % _str(v[6]))
+        _step = _int(v[5], 1) if len(v) > 5 and v[5] is not None else 1
+        if _step < 1:
+            raise PluginError("Memory.FindBinary（搜索二進制數據並返回該"
+                              "數據的地址）移動步長應為正數，收到 %s"
+                              "（Memory.ini）" % _step)
         _require_windows(method)
         hwnd = _int(v[0])
         raw = _str(v[1]).replace(" ", "").replace("|", "")
@@ -2010,7 +2154,7 @@ def _memory_plugin(engine, method, refs):
         if match_len > 0:
             needle = needle[:match_len]
         start, end = _int(v[3]), _int(v[4])
-        step = max(1, _int(v[5], 1)) if len(v) > 5 else 1
+        step = _step
         if not needle:
             return 0
         addr = start
@@ -2108,7 +2252,18 @@ def _office_plugin(engine, method, refs):
         _office_state["rows"] = rows
         return 1
     if m in ("readxls", "writexls"):
-        # ReadXls(工作表,列,欄) / WriteXls(工作表,列,欄,內容)（皆 1 起算）
+        # ReadXls(工作表頁,行,列) / WriteXls(工作表頁,行,列,寫入內容)
+        # （Office.ini，皆 1 起算）；範例變體：全面測試.Q
+        # WriteXls(1,1,1,Text,XmlPath)/ReadXls(1,1,1,XmlPath) 末參數
+        # 為文件路徑——與目前開啟檔不同時先 OpenXls 該路徑再讀寫，
+        # 不可忽略而寫到先前開啟的檔案。
+        path_arg = v[4] if m == "writexls" and len(v) > 4 else \
+            (v[3] if m == "readxls" and len(v) > 3 else None)
+        if path_arg is not None and _str(path_arg).strip():
+            want = _resolve(engine, path_arg)
+            if _office_state.get("path") != want:
+                _office_plugin(engine, "OpenXls",
+                               [type("R", (), {"value": path_arg})()])
         sheet, row, col = _int(v[0], 1), _int(v[1], 1), _int(v[2], 1)
         # Office.ini「(工作表頁,行,列)」皆 1 起算；0/負數不可默認改寫末列
         if sheet < 1 or row < 1 or col < 1:
@@ -2798,19 +2953,45 @@ def _colorex_plugin(engine, method, refs):
     多點找色、找形狀、查找圖片。FindColor 參數順序與 Color 不同：
     ColorEx.FindColor(x1,y1,x2,y2,顏色,相似度,查找方式)，
     其餘方法與 Color 共用實作。"""
-    if method.lower() == "findcolor":
-        v = _vals(refs)
+    m = method.lower()
+    v = _vals(refs)
+    if m == "printscreen":
+        # ColorEx.ini「屏幕範圍截圖(左上X,左上Y,右下X,右下Y)[圖片下標]」：
+        # 存快照供後續 FindColor/FindMultiColor/FindShape/FindPic 使用，
+        # 回傳遞增圖片下標（起始 1，推定）；Free 後改回即時擷取。
         backend = _backend(engine)
-        x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
-        sim = _num(v[5], 0.9) if len(v) > 5 else 0.9
-        direction = _int(v[6]) if len(v) > 6 else 0
+        x1, y1, x2, y2 = _region(v)
         w, h, data = backend.capture_region(x1, y1, x2, y2)
+        index = int(getattr(engine, "_colorex_index", 0)) + 1
+        engine._colorex_index = index
+        engine._colorex_snapshot = (x1, y1, w, h, data, index)
+        return index
+    if m in ("free", "releasecapture", "freecapture", "release"):
+        # ColorEx.ini「釋放屏幕截圖信息」無參數；範例/測試有 Free(下標)
+        # 寫法，參數接受但不核對（推定），釋放目前快照。
+        engine._colorex_snapshot = None
+        return 1
+    if m == "findcolor":
+        backend = _backend(engine)
+        x1, y1, x2, y2 = _region(v)
+        sim = _sim(v[5]) if len(v) > 5 else 0.9
+        direction = _int(v[6]) if len(v) > 6 else 0
+        engine._colorex_use_snapshot = True
+        try:
+            w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
+        finally:
+            engine._colorex_use_snapshot = False
         fx, fy = _find_color_in(data, w, h, 0, 0, w - 1, h - 1, v[4],
                                 sim, direction)
         if fx < 0:
             return "-1|-1"
         return "%d|%d" % (fx + x1, fy + y1)
-    return _color_plugin(engine, method, refs)
+    # 其餘方法與 Color 共用實作，但擷取來源改用 ColorEx 快照（若有）
+    engine._colorex_use_snapshot = True
+    try:
+        return _color_plugin(engine, method, refs)
+    finally:
+        engine._colorex_use_snapshot = False
 
 
 # ---------- 插件命令 UI 顯示資料（編輯器插件命令面板） ----------
@@ -2831,7 +3012,7 @@ PLUGIN_UI = (
         ("CountColor", "區域搜索顏色數量(左,上,右,下,16進制顏色值,相似度)[顏色數量]",
          "統計顏色為$5的點的數量，指定區域（左：$1，上：$2，右：$3，下：$4），相似度$6"),
         ("FindMutiColor", "區域多點找色(屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,起點16進制顏色值,符合偏移點顏色組(相對第1點位置偏移X坐標|相對第1點位置偏移Y坐標|16進制顏色),相似度)[左上角第1點顏色位置坐標]",
-         "查找顏色為$5的點的坐標，指定區域（左：$1，上：$2，右：$3，下：$4），多點特徵串$6，相似度$7"),
+         "查找顏色為$5的點的坐標，從指定區域（左：$1，上：$2，右：$3，下：$4）左上往右下，多點特徵串$6，相似度$7"),
         ("FindShape", "區域多點找形狀(屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,符合偏移形狀組(相對第1點位置偏移X坐標|相對第1點位置偏移Y坐標|條件),相似度)[左上角第1點位置坐標]",
          "查找形狀的坐標，指定區域（左：$1，上：$2，右：$3，下：$4），形狀特徵串$5，相似度$6"),
         ("FindMutiColorEx", "區域多點找色(屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,起點16進制顏色值,符合偏移點顏色組(相對第1點位置偏移X坐標|相對第1點位置偏移Y坐標|16進制顏色),相似度,查找方向)[左上角第1點顏色位置坐標]",
@@ -2872,7 +3053,7 @@ PLUGIN_UI = (
         ("SeekFile", "設置文件的當前讀寫位置(文件句柄,讀寫位置)", "定位到文件$1的第$2個字節處"),
         ("ReadLine", "從文件當前的讀寫位置讀一行內容(文件句柄)", "從文件$1中讀取一行內容"),
         ("WriteLine", "寫文本內容(文件句柄,寫入內容)", "向文件$1寫入一行文本$2"),
-        ("ReadFileEx", "讀文本內容(目標文件路徑)[文本內容]", "讀取文件$1裡的所有內容"),
+        ("ReadFileEx", "讀文本內容(目標文件路徑)[文本內容]", "讀取文件$1里的所有內容"),
         ("WriteFileEx", "寫文本內容(目標文件路徑,寫入內容)", "向文件$1追加一行文本$2"),
         ("ReadFile", "從文件當前的讀寫位置讀取一定長度的內容(文件句柄,讀取長度)",
          "從文件$1中讀取$2個字節的內容"),
@@ -2904,7 +3085,6 @@ PLUGIN_UI = (
         ("MousePoint", "得到鼠標指向的窗口句柄[窗口句柄]", "得到鼠標指向的窗口"),
         ("Active", "激活窗口(窗口句柄)", "激活窗口$1"),
         ("Close", "退出窗口(窗口句柄)", "退出窗口$1"),
-        ("CloseEx", "關閉窗口(窗口句柄)", "完全關閉窗口$1"),
         ("Max", "最大化窗口(窗口句柄)", "最大化窗口$1"),
         ("Min", "最小化窗口(窗口句柄)", "最小化窗口$1"),
         ("Restore", "還原窗口(窗口句柄)", "還原窗口$1"),
@@ -2926,6 +3106,10 @@ PLUGIN_UI = (
         ("SendKeyPress", "模擬按鍵(窗口句柄,按鍵碼)", "在窗口$1中，按鍵$2"),
         ("SendKeyDown", "模擬按下(窗口句柄,按鍵碼)", "在窗口$1中，按下鍵盤$2"),
         ("SendKeyUp", "模擬彈起(窗口句柄,按鍵碼)", "在窗口$1中，彈起鍵盤$2"),
+        # Window.ini 順序：退出/關閉在前段、完全關閉在 SendKeyUp 之後；
+        # DLL 僅 Close/CloseEx 兩方法，Close=退出、CloseEx=完全關閉
+        # 為依 ini 順序對映（推定），中段「關閉窗口」與 CloseEx 同指
+        ("CloseEx", "完全關閉窗口(窗口句柄)", "完全關閉窗口$1"),
         ("SetClientSize", "改變窗口客戶區大小(窗口句柄,寬,高)", "設置窗口$1客戶區大小為（$2，$3）"),
         ("SetText", "改變窗口標題(窗口句柄,字符串)", "設置窗口$1標題為$2"),
         ("SearchEx", "遍歷符合窗口標題保存到數組裡(窗口類名,窗口標題,查找方式)[返回字符串]",
@@ -3114,6 +3298,22 @@ _PLUGIN_UI_INSERT_PARAMS = {
     ("Color", "FindShape"): "屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,形狀特徵串,相似度",
     ("ColorEx", "FindMultiColor"): "屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,起點16進制顏色值,多點特徵串,相似度,查找方式",
     ("ColorEx", "FindShape"): "屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,形狀特徵串,相似度,查找方式",
+    # ini 簽名參數含 <10進制>、讀/寫/顯示/隱藏、0註銷、1關機、2重啟、
+    # 置頂/取消、<16進制>、<wav,mp3,mid>、等級1-6、正常刷新/強制刷新
+    # 等說明文字，直接插入會成非法語法（< > / 、 - 與多餘逗號）；
+    # 插入改用合法占位/範例預設，簽名顯示仍照 ini 原文：
+    # GetRGB(R,G,B)、SetAttrib 預設"讀"、ExitOS 模式占位（不預設
+    # 0註銷以免誤執行）、Top 0=置頂（全面測試.Q）、ShowScrTXT 字體
+    # 顏色"0000FF"（範例）、Play"音樂路徑"、SetProcessLive 進程等級、
+    # Refresh 0=正常刷新（Web.ini）
+    ("Color", "GetRGB"): "R,G,B",
+    ("File", "SetAttrib"): '目標文件,"讀"',
+    ("Sys", "ExitOS"): "模式",
+    ("Window", "Top"): "窗口句柄,0",
+    ("Msg", "ShowScrTXT"): '左上角X坐標,左上角Y坐標,右下角X坐標,右下角Y坐標,填寫內容,"0000FF"',
+    ("Media", "Play"): '"音樂路徑"',
+    ("Memory", "SetProcessLive"): "窗口句柄,進程等級",
+    ("Web", "Refresh"): "0",
 }
 # ini 簽名無 [回傳] 標註、但名稱/說明明示有回傳值者（Step12 逐項核對）：
 # Color.GetPixelColor 得到指定點顏色、File.OpenFile 打開以備讀寫（句柄）/

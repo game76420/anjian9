@@ -26,6 +26,20 @@ from dataclasses import dataclass, field
 __all__ = [
     "QScript", "load_q", "save_q", "new_script", "decode_text",
     "parse_uservars", "hotkey_name", "vk_name", "KEY_NAMES", "parse_key",
+    # Step14D 原版設定/說明檔
+    "QMACRO_DEFAULTS", "QMACRO_SECTIONS", "ATTACH_VIEW_MODES",
+    "qmacro_defaults", "parse_qmacro_ini", "dump_qmacro_ini",
+    "load_qmacro_ini", "save_qmacro_ini", "qmacro_get", "qmacro_get_int",
+    "qmacro_get_bool", "expand_qmacro_path", "qmacro_external_tools",
+    "qmacro_window_rect", "qmacro_hotkeys", "qmacro_state",
+    "ANNOTATION_COLORS", "parse_annotation_xml", "load_annotation_colors",
+    "dump_annotation_xml", "annotation_spans",
+    "SYNTAX_COLORS", "SYNTAX_WORD_DELIMITERS",
+    "SYNTAX_SPECIAL_DELIMITERS", "SYNTAX_INTELLISENSE_CHARS",
+    "SYNTAX_HYPERLINK_PREFIXES", "SYNTAX_OUTLINE_BLOCKS",
+    "SYNTAX_OUTLINE_IGNORE", "COMMAND_ONLY_KEYWORDS",
+    "highlight_spans", "outline_blocks",
+    "parse_command_ini", "WHATSNEW_LATEST", "parse_whatsnew",
 ]
 
 # ---------------------------------------------------------------- 鍵名表
@@ -516,27 +530,64 @@ def parse_uservars(code):
         kind = "value"
         options = []
         default = ""
-        dm = re.match(r"(?i)DropList\s*\{(.*)\}\s*(?:=\s*(\d+))?\s*(.*)$", rest)
+        # Step14D：command.ini [UserVar] 下拉型格式/舉例用全形冒號
+        # DropList{"選項0"："值0"|...}=2，範例 .Q 用半形冒號，兩者皆收。
+        # 大括號以引號外配對找結尾，標籤/說明含 } 不誤切（舊貪婪 .* 會
+        # 把說明裡的 } 也吞進選項）。
+        dm = re.match(r"(?i)DropList\s*\{", rest)
+        body = tail = None
         if dm:
+            depth, in_str, i = 1, False, dm.end()
+            while i < len(rest) and depth:
+                ch = rest[i]
+                if in_str:
+                    if ch == '"':
+                        if i + 1 < len(rest) and rest[i + 1] == '"':
+                            i += 1
+                        else:
+                            in_str = False
+                elif ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                i += 1
+            if depth == 0:
+                body, tail = rest[dm.end():i - 1], rest[i:].strip()
+        if body is not None:
             kind = "droplist"
-            # command.ini 下拉型：DropList{"選項0":"值0"|...}，標籤/值皆
-            # 引號字串，內含 | 或 : 不可誤切（原實作直接 split）
-            for part in _split_outside_quotes(dm.group(1), "|"):
+            for part in _split_outside_quotes(body, "|"):
                 part = part.strip()
                 if not part:
                     continue
-                pair = _split_outside_quotes(part, ":")
-                if len(pair) >= 2:
-                    label, value = ":".join(pair[:-1]), pair[-1]
+                # 標籤:值 分隔半形/全形冒號皆可；取引號外最後一個冒號，
+                # 標籤引號內的 :/： 原樣保留
+                cut, in_q, j = -1, False, 0
+                while j < len(part):
+                    if in_q:
+                        if part[j] == '"':
+                            if j + 1 < len(part) and part[j + 1] == '"':
+                                j += 1
+                            else:
+                                in_q = False
+                    elif part[j] == '"':
+                        in_q = True
+                    elif part[j] in ":：":
+                        cut = j
+                    j += 1
+                if cut >= 0:
+                    label, value = part[:cut], part[cut + 1:]
                 else:
                     label, value = part, part
                 options.append((_literal_value(label.strip()),
                                 _literal_value(value.strip())))
-            idx = int(dm.group(2) or 0)
+            im = re.match(r"=\s*(\d+)\s*(.*)$", tail)
+            idx = int(im.group(1)) if im else 0
             if options:
                 idx = max(0, min(idx, len(options) - 1))
                 default = options[idx][1]
-            desc = _desc_from_tail(dm.group(3))
+            desc = _desc_from_tail(im.group(2) if im else tail)
         else:
             # 值（字串或數字）+ 可選的 "說明"
             vm = re.match(r'^("(?:[^"]|"")*"|-?[\d.]+|True|False)\s*(.*)$',
@@ -549,3 +600,576 @@ def parse_uservars(code):
         result.append({"name": name, "default": default, "desc": desc,
                        "kind": kind, "options": options})
     return result
+
+
+# ================================================================ Step14D
+# 原版設定/說明檔正規解析（證據：evidence/original/QuickMacroPortable/
+# qmacro.ini、annotation.xml、doc/command.ini、doc/syntax.xml、
+# doc/whatsnew.txt，皆 Big5/CP950 位元組，annotation/syntax 宣告
+# gb2312 不實）。主視窗/編輯器設定目前散在 按鍵精靈9.py / qm_editor.py
+# / qm_tools.py / qm_help.py 且多用自創鍵名（qmacro_py.ini [General]
+# stop_hotkey、[Tools]、[Annotation]…），本節提供原版鍵名的唯一真相
+# 來源與純函數，供整合時接線；未接線前不宣稱 UI 行為已改變。
+
+# ---------------------------------------------------------------- qmacro.ini
+# 原版 qmacro.ini 全部 13 區段 39 鍵（原文順序/大小寫/值）。
+# 注意 [SysHokey] 是原版拼字（少 t），不可「修正」成 SysHotkey，
+# 否則與原版互讀失效。視窗位置值為該台機器狀態（編輯器最大化
+# Left=-8/Top=-8 為 Windows 最大化邊框），僅作格式證據，整合時
+# 應以使用者上次位置覆寫、不可把 1928x1048 當預設視窗大小硬套。
+QMACRO_DEFAULTS = (
+    ("BeginnerHelpShow", (("HelpShowState", "1"), ("NewShowState", "1"))),
+    ("Upgrade", (("AutoCheck", "1"),)),
+    ("ExternalProgramToolbar", (
+        ("Name0", "記事本"), ("Path0", r"$WindowsPath\notepad.exe"),
+        ("Name1", "計算器"), ("Path1", r"$SystemPath\calc.exe"),
+        ("Name2", "畫圖"), ("Path2", r"$SystemPath\mspaint.exe"),
+        ("Name3", "腳本對比"),
+        ("Path3", r"$EXEPath\tools\Merge\bin\TortoiseMerge.exe"))),
+    ("Position", (("Position0X", "358"), ("Position0Y", "230"),
+                  ("Color0", "15921906"))),
+    ("MacroEditor", (("ScriptLineRecomposeTips", "1"),)),
+    ("CEditMacroMainFrameLastPos", (
+        ("Maximize", "1"), ("Left", "-8"), ("Top", "-8"),
+        ("Right", "1928"), ("Bottom", "1048"))),
+    ("MacroAttach", (("MacroAttachViewMode", "0"),)),
+    ("Backup", (("LastRevision", "5"),)),
+    ("CQMacroMainFrameLastPos", (
+        ("Maximize", "0"), ("Left", "705"), ("Top", "348"),
+        ("Right", "1545"), ("Bottom", "948"))),
+    ("MacroMgr", (("ActiveTab", "0"),)),
+    ("General", (("EndHotkey", "123"), ("EndHotkeyMod", "0"))),
+    ("SysHokey", (("StepInHotkey", "145"), ("StepInHotkeyMod", "0"),
+                  ("StepOverHotkey", "145"), ("StepOverHotkeyMod", "4"))),
+    ("CDialogLastPos", (
+        ("Maximize", "0"), ("Left", "82"), ("Top", "359"),
+        ("Right", "348"), ("Bottom", "859"))),
+)
+QMACRO_SECTIONS = tuple(name for name, _ in QMACRO_DEFAULTS)
+# 附件檢視模式（MENU 256 四種：大圖示/小圖示/列表/詳細資訊）；
+# 原版 MacroAttachViewMode=0 對應哪一種無直接證據，順序照編輯器
+# 現行選單（推定，整合時以截圖核對）。
+ATTACH_VIEW_MODES = ("大圖示", "小圖示", "列表", "詳細資訊")
+
+
+def qmacro_defaults():
+    """原版 qmacro.ini 預設值 {區段: {鍵: 值}}（深拷貝，可安全修改）。"""
+    return {sec: dict(items) for sec, items in QMACRO_DEFAULTS}
+
+
+def parse_qmacro_ini(data):
+    """解析 qmacro.ini（bytes 或 str）→ {區段: {鍵: 值}}。
+
+    保留區段/鍵原大小寫與出現順序、未知區段/鍵原樣保留；
+    值不做 % 插值（路徑含 % 不炸）、不展開 $WindowsPath 等變數；
+    無區段的鍵歸入 "" 區段；重複鍵後者勝（Windows INI 行為）。
+    """
+    text = decode_text(data) if isinstance(data, (bytes, bytearray)) \
+        else (data or "")
+    out, section = {}, ""
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        if not line or line[0] in ";#":
+            continue
+        m = re.match(r"^\[([^\]]+)\]$", line)
+        if m:
+            section = m.group(1).strip()
+            out.setdefault(section, {})
+            continue
+        if "=" in line:
+            key, value = line.split("=", 1)
+            out.setdefault(section, {})[key.strip()] = value.strip()
+    return out
+
+
+def dump_qmacro_ini(data, include_defaults=False):
+    """{區段:{鍵:值}} → qmacro.ini 文字（CRLF，鍵名原大小寫）。
+
+    include_defaults=True 時補齊原版 13 區段缺漏鍵（既有值不覆寫），
+    區段順序照原版、未知區段殿後。
+    """
+    merged = {sec: dict(items) for sec, items in (data or {}).items()}
+    if include_defaults:
+        for sec, items in QMACRO_DEFAULTS:
+            target = merged.setdefault(sec, {})
+            for key, value in items:
+                target.setdefault(key, value)
+    order = [s for s in QMACRO_SECTIONS if s in merged]
+    order += [s for s in merged if s not in QMACRO_SECTIONS and s]
+    lines = []
+    for sec in ([""] if "" in merged else []) + order:
+        if sec:
+            lines.append("[%s]" % sec)
+        for key, value in merged.get(sec, {}).items():
+            lines.append("%s=%s" % (key, value))
+    return "\r\n".join(lines) + "\r\n"
+
+
+def load_qmacro_ini(path):
+    """讀 qmacro.ini 檔；不存在/讀不到回 {}（呼叫端自行套預設）。"""
+    try:
+        with open(path, "rb") as fh:
+            return parse_qmacro_ini(fh.read())
+    except OSError:
+        return {}
+
+
+def save_qmacro_ini(path, data, include_defaults=False):
+    """寫 qmacro.ini（CP950 優先，同 .Q 存檔編碼策略）。回傳路徑。"""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(_encode_text(dump_qmacro_ini(data, include_defaults)))
+    return str(path)
+
+
+def qmacro_get(data, section, key, default=""):
+    """大小寫不敏感取鍵（原版鍵名大小寫仍以 QMACRO_DEFAULTS 為準）。"""
+    for sec, items in (data or {}).items():
+        if sec.lower() == section.lower():
+            for k, v in items.items():
+                if k.lower() == key.lower():
+                    return v
+    return default
+
+
+def qmacro_get_int(data, section, key, default=0):
+    try:
+        return int(float(qmacro_get(data, section, key, "")))
+    except (TypeError, ValueError):
+        return default
+
+
+def qmacro_get_bool(data, section, key, default=False):
+    raw = str(qmacro_get(data, section, key, "")).strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def expand_qmacro_path(path, exe_dir="", windows_dir="", system_dir=""):
+    """展開 ExternalProgramToolbar 路徑變數 $EXEPath/$WindowsPath/
+    $SystemPath（原版 Path0..3 用法）。未給目錄時保留變數原文，
+    不編造路徑；大小寫不敏感。"""
+    out = str(path or "")
+    for var, folder in (("EXEPath", exe_dir), ("WindowsPath", windows_dir),
+                        ("SystemPath", system_dir)):
+        if folder:
+            out = re.sub(r"\$" + var + r"\b",
+                         lambda _m, f=folder.rstrip("\\/"): f, out,
+                         flags=re.I)
+    return out
+
+
+def qmacro_external_tools(data, exe_dir="", windows_dir="", system_dir=""):
+    """[ExternalProgramToolbar] Name{i}/Path{i} → [(名稱, 路徑)]，
+    依序號連續讀取（缺號即停，同主視窗自訂工具讀法）；無資料時
+    回原版四工具（記事本/計算器/畫圖/腳本對比）。"""
+    tools, index = [], 0
+    while True:
+        name = qmacro_get(data, "ExternalProgramToolbar",
+                          "Name%d" % index, None)
+        if name is None:
+            break
+        tools.append((name, expand_qmacro_path(
+            qmacro_get(data, "ExternalProgramToolbar",
+                       "Path%d" % index, ""),
+            exe_dir, windows_dir, system_dir)))
+        index += 1
+    if not tools:
+        return qmacro_external_tools(qmacro_defaults(), exe_dir,
+                                     windows_dir, system_dir)
+    return tools
+
+
+def qmacro_window_rect(data, section):
+    """視窗位置區段 → dict(maximize,left,top,right,bottom,width,
+    height)；缺鍵/尺寸不合理（Right<=Left 等）回 None。
+    適用 CEditMacroMainFrameLastPos/CQMacroMainFrameLastPos/
+    CDialogLastPos 三區段（格式相同）。"""
+    vals = {}
+    for key in ("Maximize", "Left", "Top", "Right", "Bottom"):
+        raw = qmacro_get(data, section, key, None)
+        if raw is None:
+            return None
+        try:
+            vals[key.lower()] = int(float(raw))
+        except (TypeError, ValueError):
+            return None
+    if vals["right"] <= vals["left"] or vals["bottom"] <= vals["top"]:
+        return None
+    vals["maximize"] = bool(vals["maximize"])
+    vals["width"] = vals["right"] - vals["left"]
+    vals["height"] = vals["bottom"] - vals["top"]
+    return vals
+
+
+def qmacro_hotkeys(data):
+    """原版三組系統熱鍵 → {end/step_in/step_over: (vk, mod, 顯示名)}。
+    證據：[General] EndHotkey=123(F12)/Mod=0；
+    [SysHokey] StepIn=145(ScrollLock)/Mod=0、
+    StepOver=145/Mod=4(Shift，mod 位元照 hotkey_name 既有推定)。
+    缺鍵套原版預設。"""
+    defaults = qmacro_defaults()
+    spec = (("end", "General", "EndHotkey"),
+            ("step_in", "SysHokey", "StepInHotkey"),
+            ("step_over", "SysHokey", "StepOverHotkey"))
+    out = {}
+    for name, section, key in spec:
+        vk = qmacro_get_int(data, section, key,
+                            int(defaults[section][key]))
+        mod = qmacro_get_int(data, section, key + "Mod",
+                             int(defaults[section][key + "Mod"]))
+        out[name] = (vk, mod, hotkey_name(vk, mod))
+    return out
+
+
+def qmacro_state(data):
+    """qmacro.ini 其餘狀態鍵一次取齊（缺鍵套原版值、越界夾限）：
+    新手幫助/新功能顯示、自動檢查升級、腳本行重組提示、
+    附件檢視模式(0-3)、備份 LastRevision、主視窗 ActiveTab、
+    抓抓儲存點 Position0。"""
+    d = qmacro_defaults()
+    def _int(sec, key):
+        return qmacro_get_int(data, sec, key, int(d[sec][key]))
+    def _bool(sec, key):
+        return qmacro_get_bool(data, sec, key, d[sec][key] == "1")
+    view = max(0, min(_int("MacroAttach", "MacroAttachViewMode"),
+                      len(ATTACH_VIEW_MODES) - 1))
+    return {
+        "help_show": _bool("BeginnerHelpShow", "HelpShowState"),
+        "new_show": _bool("BeginnerHelpShow", "NewShowState"),
+        "auto_check_upgrade": _bool("Upgrade", "AutoCheck"),
+        "script_line_recompose_tips":
+            _bool("MacroEditor", "ScriptLineRecomposeTips"),
+        "attach_view_mode": view,
+        "attach_view_name": ATTACH_VIEW_MODES[view],
+        "backup_last_revision": _int("Backup", "LastRevision"),
+        "active_tab": max(0, _int("MacroMgr", "ActiveTab")),
+        "position0": (_int("Position", "Position0X"),
+                      _int("Position", "Position0Y"),
+                      _int("Position", "Color0")),
+    }
+
+
+# ---------------------------------------------------------------- annotation.xml
+# 原版九色（color/tag 原文順序）；前三為推薦色（變量/常量/過程），
+# 後六自定義。編輯器批註高亮色票照此；qm_tools.ANNOTATION_COLORS
+# 為同表副本，整合時應改 import 本表避免雙份漂移。
+ANNOTATION_COLORS = (
+    ("變量（推薦顏色）", "#ff00ff"), ("常量（推薦顏色）", "#ffaa00"),
+    ("過程（推薦顏色）", "#0066ff"), ("自定義1", "#007777"),
+    ("自定義2", "#770077"), ("自定義3", "#777700"),
+    ("自定義4", "#55aa55"), ("自定義5", "#aa5555"),
+    ("自定義6", "#5555aa"),
+)
+
+
+def parse_annotation_xml(data):
+    """解析 annotation.xml（bytes/str）→ [(tag, #rrggbb)]。
+
+    比 qm_tools.load_annotation_colors 的正規式寬容：屬性順序可換、
+    單/雙引號、color 可帶 #、非自閉合標籤、XML entity 還原；
+    無效 color 的 item 略過；同 tag 重複保留第一個。
+    解析不到任何 item 回原版九色（同既有退路行為）。
+    """
+    text = decode_text(data) if isinstance(data, (bytes, bytearray)) \
+        else (data or "")
+    items, seen = [], set()
+    for tag_match in re.finditer(r"<item\b([^>]*)>", text, re.I):
+        attrs = {}
+        for am in re.finditer(r"""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+                              tag_match.group(1)):
+            attrs[am.group(1).lower()] = \
+                am.group(2) if am.group(2) is not None else am.group(3)
+        color = (attrs.get("color") or "").strip().lstrip("#").lower()
+        tag = (attrs.get("tag") or "").strip()
+        tag = (tag.replace("&quot;", '"').replace("&apos;", "'")
+               .replace("&lt;", "<").replace("&gt;", ">")
+               .replace("&amp;", "&"))
+        if not re.fullmatch(r"[0-9a-f]{6}", color) or not tag \
+                or tag in seen:
+            continue
+        seen.add(tag)
+        items.append((tag, "#" + color))
+    return items or list(ANNOTATION_COLORS)
+
+
+def load_annotation_colors(path=None):
+    """讀 annotation.xml 檔；無檔/失敗回原版九色（介面同 qm_tools 版，
+    供編輯器改 import 時無痛替換）。"""
+    if path and os.path.isfile(path):
+        try:
+            with open(path, "rb") as fh:
+                return parse_annotation_xml(fh.read())
+        except OSError:
+            pass
+    return list(ANNOTATION_COLORS)
+
+
+def dump_annotation_xml(colors):
+    """[(tag,#rrggbb)] → annotation.xml 文字（照原版結構/縮排，
+    color 不帶 #；tag 做 XML 跳脫）。"""
+    lines = ['<?xml version="1.0" encoding="gb2312"?>', "<Annotation>",
+             "\t<Colors>"]
+    for tag, color in colors:
+        safe = (str(tag).replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace('"', "&quot;"))
+        lines.append('\t\t<item color="%s" tag="%s"/>'
+                     % (str(color).lstrip("#").lower(), safe))
+    lines += ["\t</Colors>", "</Annotation>"]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def annotation_spans(code, annotations):
+    """批註高亮區間 [(start, end, color)]：annotations 為
+    {內容: #rrggbb}。與編輯器現行 _apply_annotations 差異：
+    英文/數字內容只比對完整詞（前後非 [A-Za-z0-9_]），避免批註
+    「Var」把「Variable」半截上色；中文內容照子字串（whatsnew
+    8.11 批注中文名）；字串/註釋內的出現不算（syntax.xml BLOCKS
+    優先）。長內容優先、區間不重疊。"""
+    if not code or not annotations:
+        return []
+    blocked = [(s, e) for s, e, kind in highlight_spans(code)
+               if kind in ("string", "comment")]
+    spans = []
+    for content, color in sorted(annotations.items(),
+                                 key=lambda kv: -len(kv[0])):
+        if not content:
+            continue
+        start = 0
+        while True:
+            pos = code.find(content, start)
+            if pos < 0:
+                break
+            end = pos + len(content)
+            start = end
+            if re.fullmatch(r"[A-Za-z0-9_]+", content):
+                before = code[pos - 1] if pos else ""
+                after = code[end] if end < len(code) else ""
+                if re.match(r"[A-Za-z0-9_]", before or " ") or \
+                        re.match(r"[A-Za-z0-9_]", after or " "):
+                    continue
+            if any(pos < be and end > bs for bs, be in
+                   blocked + [(s, e) for s, e, _c in spans]):
+                continue
+            spans.append((pos, end, color))
+    return sorted(spans)
+
+
+# ---------------------------------------------------------------- syntax.xml
+# doc/syntax.xml 原文設定（OPTIONS/COLOR_DATA/OUTLINE_DATA/HYPERLINKS）。
+# WordDelimeters 原文以 LT/GT/AMP 佔位 <>&（XML 跳脫替代寫法）；
+# 編輯器現行字串色 #c00000、註釋色 #008000 與原文 darkgray/
+# darkgreen 不符，整合時照 SYNTAX_COLORS 改（見清單4_D）。
+SYNTAX_COLORS = {"keyword": "#0000ff",      # <KEYWORDS><Color>0000ff
+                 "string": "#a9a9a9",       # darkgray
+                 "comment": "#006400"}      # darkgreen
+SYNTAX_WORD_DELIMITERS = " \t\n,/?<>;.:\"'{[}]~`%^&*()-+=!"
+SYNTAX_SPECIAL_DELIMITERS = ";.{}\n"
+SYNTAX_INTELLISENSE_CHARS = "."
+SYNTAX_HYPERLINK_PREFIXES = ("http://", "ftp://", "mailto:", "file://",
+                             "telnet://", "gopher://")
+# OUTLINE_DATA 折疊區塊（Start, End, ReplaceString)；Exit X 五項
+# Ignore=True 不成區塊。IgnoreOneLineBlocks=False、WholeWords=True、
+# CaseSensitive=False、IncludeSpaceLines=True。
+SYNTAX_OUTLINE_BLOCKS = (
+    ("While", "Wend", "While..."), ("For", "Next", "For..."),
+    ("With", "End With", "With..."), ("Sub", "End Sub", None),
+    ("Function", "End Function", None), ("Event", "End Event", None),
+    ("Do", "Loop", "Do...Loop"), ("VBSBegin", "VBSEnd", "VBSBegin...VBSEnd"),
+)
+SYNTAX_OUTLINE_IGNORE = ("Exit For", "Exit Do", "Exit Sub",
+                         "Exit Function", "Exit Event")
+# command.ini 有節、syntax.xml <KEYWORDS> 無的四字（編輯器額外關鍵字
+# 現只補 Randomize/Preserve，缺 UBound/Replace 高亮與補全）。
+COMMAND_ONLY_KEYWORDS = ("Preserve", "UBound", "Randomize", "Replace")
+
+
+def highlight_spans(code, keywords=()):
+    """依 syntax.xml COLOR_DATA 切高亮區間 [(start,end,kind)]，
+    kind=keyword/string/comment/hyperlink，區間不重疊、依位置排序。
+
+    BLOCKS 優先序照原文：字串 "..."（"" 為跳脫引號）、多行註釋
+    /*...*/（WholeText=true，可跨行；whatsnew 9.10 新增）、
+    // 與 ' 行註釋。關鍵字 CaseSensitive=False、完整詞比對
+    （中文識別字不誤切）。hyperlink 照 HYPERLINKS 六前綴，
+    字串/註釋內不另標。keywords 由呼叫端傳入（qm_engine.
+    SYNTAX_KEYWORDS，避免 qm_script 反向 import 引擎造成循環）。
+    """
+    if not code:
+        return []
+    kw = {str(w).lower() for w in keywords}
+    spans, i, n = [], 0, len(code)
+    while i < n:
+        if code.startswith("/*", i):
+            end = code.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            spans.append((i, end, "comment"))
+            i = end
+        elif code.startswith("//", i) or code[i] == "'":
+            end = code.find("\n", i)
+            end = n if end < 0 else end
+            spans.append((i, end, "comment"))
+            i = end
+        elif code[i] == '"':
+            j = i + 1
+            while j < n and code[j] != "\n":
+                if code[j] == '"':
+                    if j + 1 < n and code[j + 1] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            spans.append((i, j, "string"))
+            i = j
+        else:
+            link = None
+            for prefix in SYNTAX_HYPERLINK_PREFIXES:
+                if code[i:i + len(prefix)].lower() == prefix:
+                    m = re.match(r"[^\s\"'<>]+", code[i:])
+                    link = i + len(m.group(0)) if m else i
+                    break
+            if link:
+                spans.append((i, link, "hyperlink"))
+                i = link
+                continue
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", code[i:])
+            if m:
+                word = m.group(0)
+                if word.lower() in kw:
+                    spans.append((i, i + len(word), "keyword"))
+                i += len(word)
+            else:
+                i += 1
+    return spans
+
+
+def outline_blocks(code):
+    """依 syntax.xml OUTLINE_DATA 找折疊區塊
+    [(start_line, end_line, label)]（1-based，含起訖行）。
+
+    支援巢狀（堆疊配對）；Exit X 為 Ignore 不開/關區塊；
+    字串/註釋內的關鍵字不算；While/For/With/Do/VBSBegin 為
+    編輯器現行 _fold_starts 缺漏（只折 Sub/Function/Event）。
+    未配對的起始不回傳。"""
+    if not code:
+        return []
+    lines = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    # 遮罩字串/註釋內容（保留長度與換行）避免誤判區塊邊界
+    masked = list(code.replace("\r\n", "\n").replace("\r", "\n"))
+    for s, e, kind in highlight_spans(code):
+        if kind in ("string", "comment"):
+            for pos in range(s, min(e, len(masked))):
+                if masked[pos] != "\n":
+                    masked[pos] = " "
+    masked_lines = "".join(masked).split("\n")
+    starts = {s.lower(): (s, e, label)
+              for s, e, label in SYNTAX_OUTLINE_BLOCKS}
+    ends = {e.lower(): s for s, e, _label in SYNTAX_OUTLINE_BLOCKS}
+    stack, out = [], []
+    for lineno, line in enumerate(masked_lines, 1):
+        text = re.sub(r"\s+", " ", line.strip().lower())
+        if any(text == ig.lower() or text.startswith(ig.lower() + " ")
+               for ig in SYNTAX_OUTLINE_IGNORE):
+            continue
+        first = text.split(" ")[0] if text else ""
+        # 結束詞優先（End Sub/Next/Wend/Loop/VBSEnd…）
+        end_key = None
+        for key in sorted(ends, key=len, reverse=True):
+            if text == key or text.startswith(key + " "):
+                end_key = key
+                break
+        if end_key and stack and \
+                stack[-1][1].lower() == ends[end_key].lower():
+            start_line, _name, label = stack.pop()
+            if lineno > start_line:
+                out.append((start_line, lineno,
+                            label or lines[start_line - 1].strip()))
+            continue
+        if first in starts:
+            name, _end, label = starts[first]
+            # Do While/Do Until、For Each 皆以首詞開區塊（command.ini
+            # [Do]/[For] 格式）；單行 If…Then 不在 OUTLINE 表內不折。
+            stack.append((lineno, name, label))
+    return sorted(out)
+
+
+# ---------------------------------------------------------------- command.ini
+def parse_command_ini(data):
+    """解析 doc/command.ini（122 節）→ {節名: {format, explain,
+    example, remark, body}}。104 節有「格式：」行（共 105 行，
+    [UserVar] 標準型/下拉型各一）、18 節無
+    （End If/Exit Do/Preserve/UBound/True/False/Randomize/Replace/
+    Beep/DimEnv 等，format 回 ""）；多行格式（如 IfColor/Select）
+    收至「解釋：」前。節名保留原文（含 "End If" 空格）。"""
+    text = decode_text(data) if isinstance(data, (bytes, bytearray)) \
+        else (data or "")
+    out, name, buf = {}, None, []
+    def flush():
+        if name is None:
+            return
+        body = "\n".join(buf).strip("\n")
+        fields = {"format": "", "explain": "", "example": "",
+                  "remark": "", "body": body.strip()}
+        current = None
+        for line in body.split("\n"):
+            m = re.match(r"^(格式|解釋|舉例|備註)：(.*)$", line.strip())
+            if m:
+                current = {"格式": "format", "解釋": "explain",
+                           "舉例": "example", "備註": "remark"}[m.group(1)]
+                # [UserVar] 有標準型/下拉型兩段「格式：+解釋：+舉例：」，
+                # 後段串接保留，不可覆寫前段
+                if fields[current] and m.group(2).strip():
+                    fields[current] += "\n" + m.group(2).strip()
+                elif m.group(2).strip():
+                    fields[current] = m.group(2).strip()
+            elif current and line.strip():
+                fields[current] = (fields[current] + "\n"
+                                   + line.strip()).strip()
+        out[name] = fields
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        m = re.match(r"^\[(.+)\]\s*$", raw.strip())
+        if m:
+            flush()
+            name, buf = m.group(1).strip(), []
+        elif name is not None:
+            buf.append(raw.rstrip())
+    flush()
+    return out
+
+
+# ---------------------------------------------------------------- whatsnew.txt
+WHATSNEW_LATEST = ("9.51.11790", "2013.02.26")  # 首條版本/日期
+
+
+def parse_whatsnew(data):
+    """解析 doc/whatsnew.txt → [{version, date, sections:
+    {分類: [條目…]}}]（10 版，9.51.11790→8.00.6874）。
+    條目去除「|-- 」前綴原文保留；「特別提示」尾段不屬任何版本。"""
+    text = decode_text(data) if isinstance(data, (bytes, bytearray)) \
+        else (data or "")
+    versions, current, section = [], None, ""
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        m = re.match(r"^(\d+\.\d+\.\d+)版\s+(\d{4}\.\d{2}\.\d{2})$", line)
+        if m:
+            current = {"version": m.group(1), "date": m.group(2),
+                       "sections": {}}
+            versions.append(current)
+            section = ""
+            continue
+        if current is None:
+            continue
+        if line.startswith("\\"):
+            section = line.lstrip("\\").strip()
+            current["sections"].setdefault(section, [])
+        elif line.startswith("|--"):
+            current["sections"].setdefault(section, []).append(
+                line[3:].strip())
+        elif line.startswith("特別提示"):
+            current = None
+    return versions

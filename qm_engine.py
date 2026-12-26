@@ -136,7 +136,10 @@ def array_get(base, args, line=0):
     for arg in args:
         if not isinstance(value, list):
             raise QMError("陣列維度不符：索引參數過多", line)
-        idx = int(to_number(arg, line))
+        # Step14E：VBScript 陣列索引轉 Long 用銀行家捨入（a(1.6)=a(2)），
+        # 原 int() 截斷與 CInt/字串函數不一致（範例 Cor(s)/MyArray(i) 皆整數，
+        # 但 sin/cos 座標類浮點索引應同 VB 語意）。
+        idx = _bankers_int(arg, line)
         if idx < 0 or idx >= len(value):
             raise QMError("陣列索引超出範圍：%d（大小 %d）"
                           % (idx, len(value)), line)
@@ -151,7 +154,7 @@ def array_ref(base, args, line=0):
     parent = array_get(base, args[:-1], line) if len(args) > 1 else base
     if not isinstance(parent, list):
         raise QMError("陣列維度不符：索引參數過多", line)
-    idx = int(to_number(args[-1], line))
+    idx = _bankers_int(args[-1], line)
     if idx < 0 or idx >= len(parent):
         raise QMError("陣列索引超出範圍：%d（大小 %d）"
                       % (idx, len(parent)), line)
@@ -748,6 +751,17 @@ class _Parser:
                     return ("callstmt", line, self._parse_postfix(target))
         else:
             target = self._parse_target()
+        # Step14E：無 Call 的陳述式呼叫，第一參數可加括號分組：
+        # wshshell.run ("%comspec% /c ..."),0,True（全面測試.Q:105）。
+        # 原 parser 把 (cmd) 當完整參數列、後面 ,0,True 又當新呼叫，
+        # 執行時報「此值不可呼叫」。括號分組同時是 VB 的強制 ByVal。
+        if target[0] == "call" and len(target[3]) == 1 and \
+                self.peek().type == "op" and self.peek().value == ",":
+            self.next()
+            rest = self._parse_arg_list()
+            first = ("paren", line, target[3][0])
+            return ("callstmt", line,
+                    ("call", line, target[2], [first] + rest))
         if self.accept_op("="):
             return ("assign", line, target, self.parse_expr())
         if self.at_eol() or self.word() == "else":
@@ -1390,6 +1404,10 @@ def check_syntax(code):
 class QMObject:
     """CreateObject 產生的物件基底：成員存取大小寫不分。"""
 
+    # Step14E：TypeName 回傳的原版型別名（全面測試.Q:507 以
+    # TypeName(oExcel)="Application" 判斷；原回傳 _FSO 等內部類名外洩）。
+    qm_type_name = "Object"
+
     def get_member(self, name, line=0):
         raise QMError("物件沒有屬性：%s" % name, line)
 
@@ -1437,6 +1455,7 @@ def _parse_date(text, line=0):
 
 
 class _Dictionary(QMObject):
+    qm_type_name = "Dictionary"
     def __init__(self):
         self._data = {}          # 正規化 key -> (原 key, value)
         self.compare_mode = 0
@@ -1525,11 +1544,55 @@ class _Dictionary(QMObject):
         self._data = rebuilt
 
 
+def _resolve_win_path(path, base_dir=""):
+    """Step14E：範例腳本的 Windows 路徑在非 Windows 上正規化。
+
+    證據：建立備忘錄.Q:4-9 SpecialFolders("desktop") & "\\備忘錄.txt"、
+    查找相同顏色.Q:28-35 desk & "\\測試結果.txt"、全面測試.Q:89
+    "c:\\sys.txt"、日誌演示.Q:2 LogStart "C:\\a.log"、VB插件測試.Q:1
+    PutAttachment ".\\plugin"。原實作在 Linux 產生字面反斜線檔名
+    （如 ~/Desktop\\備忘錄.txt），檔案不在預期位置。
+    規則（非 Windows）：反斜線→斜線；磁碟機路徑 C:\\x 映射到
+    <base_dir>/C/x（base_dir 缺省 cwd）；相對路徑以 base_dir 為基準
+    （與 qm_plugins._resolve 一致）。Windows 上維持原路徑，
+    相對路徑同樣以 base_dir 為基準（腳本目錄）。
+    """
+    p = str(path)
+    if not p:
+        return p
+    base = base_dir or os.getcwd()
+    if os.name == "nt":
+        if os.path.isabs(p):
+            return p
+        return os.path.normpath(os.path.join(base, p))
+    p = p.replace("\\", "/")
+    m = re.match(r"^([A-Za-z]):/(.*)$", p)
+    if m:
+        # rest 去前導斜線，否則 join 會把它當絕對路徑丟棄 base
+        # （腳本寫 c:\\sys.txt 雙反斜線時 rest="/sys.txt"）
+        return os.path.normpath(os.path.join(
+            base, m.group(1).upper(), m.group(2).lstrip("/")))
+    m = re.match(r"^([A-Za-z]):$", p)
+    if m:
+        return os.path.normpath(os.path.join(base, m.group(1).upper()))
+    if p.startswith("/"):
+        return os.path.normpath(p)
+    return os.path.normpath(os.path.join(base, p))
+
+
 class _TextStream(QMObject):
+    qm_type_name = "TextStream"
     def __init__(self, path, mode, create=False):
         # mode: 1 讀、2 寫（覆寫）、8 附加
+        # Step14E：寫入改增量 append 到已開啟的檔案控制代碼。
+        # 原實作每 WriteLine 把整個 buffer 重寫一遍（O(n^2)），
+        # 查找相同顏色.Q:62-65 寫 7931 行座標時明顯拖慢；
+        # 且 CreateTextFile 後檔案要等第一次寫入/Close 才出現，
+        # FileExists 立刻檢查會得到 False（VB 語意為立即建檔）。
         self.path = path
         self.mode = mode
+        self._fh = None
+        self._closed = False
         if mode == 1:
             with open(path, "rb") as f:
                 self._text = decode_text(f.read())
@@ -1537,23 +1600,26 @@ class _TextStream(QMObject):
             self._line = 1
             self._buf = None
         else:
-            if mode == 8 and os.path.exists(path):
-                with open(path, "rb") as f:
-                    self._buf = decode_text(f.read())
-            else:
-                self._buf = ""
+            folder = os.path.dirname(os.path.abspath(path))
+            os.makedirs(folder, exist_ok=True)
+            # mode 2 立即截斷建檔；mode 8 立即建立（不存在時）後附加
+            self._fh = open(path, "wb" if mode == 2 else "ab")
+            self._buf = ""
             self._text = None
+            self._pos = 0
+            self._line = 1
+
+    def _write_chunk(self, text):
+        try:
+            data = text.encode("big5")
+        except UnicodeEncodeError:
+            data = text.encode("utf-8")
+        self._fh.write(data)
+        self._fh.flush()
 
     def _flush(self):
-        if self._buf is not None:
-            folder = os.path.dirname(os.path.abspath(self.path))
-            os.makedirs(folder, exist_ok=True)
-            try:
-                data = self._buf.encode("big5")
-            except UnicodeEncodeError:
-                data = self._buf.encode("utf-8")
-            with open(self.path, "wb") as f:
-                f.write(data)
+        if self._fh is not None and not self._closed:
+            self._fh.flush()
 
     def get_member(self, name, line=0):
         n = name.lower()
@@ -1584,8 +1650,13 @@ class _TextStream(QMObject):
             self._line += out.count("\n")
             return out
         if n == "readline":
-            if self._pos >= len(self._text):
-                return ""
+            if self._text is None or self._pos >= len(self._text):
+                # Step14E：VBScript ReadLine 讀過結尾為錯誤 62
+                # （Input past end of file）；範例皆以 AtEndOfStream
+                # 守衛（查找相同顏色.Q:40、論壇格式.Q:57），
+                # 原回傳 "" 會讓漏守衛的迴圈無限跑下去而不自知。
+                raise QMError("讀取已超過檔案結尾（Input past end of file）",
+                              line, err_number=62)
             end = self._text.find("\n", self._pos)
             if end < 0:
                 out = self._text[self._pos:]
@@ -1604,25 +1675,37 @@ class _TextStream(QMObject):
             self.call_member("ReadLine", [], line)
             return EMPTY
         if n in ("write", "writeline", "writeblanklines"):
-            if self._buf is None:
+            if self._fh is None:
                 raise QMError("檔案以唯讀方式開啟，不可寫入", line)
+            if self._closed:
+                raise QMError("檔案已關閉，不可寫入", line)
             if n == "write":
-                self._buf += to_string(vals[0], line)
+                chunk = to_string(vals[0], line)
             elif n == "writeline":
-                self._buf += (to_string(vals[0], line) if vals else "") + "\r\n"
+                chunk = (to_string(vals[0], line) if vals else "") + "\r\n"
             else:
-                self._buf += "\r\n" * int(to_number(vals[0], line))
-            self._flush()
+                chunk = "\r\n" * _bankers_int(vals[0], line)
+            self._write_chunk(chunk)
+            self._line += chunk.count("\n")
             return EMPTY
         if n == "close":
-            self._flush()
+            if self._fh is not None and not self._closed:
+                self._fh.flush()
+                self._fh.close()
+            self._closed = True
             return EMPTY
         return super().call_member(name, refs, line)
 
 
 class _FileObj(QMObject):
-    def __init__(self, path):
+    qm_type_name = "File"
+    def __init__(self, path, engine=None):
         self.path = path
+        self.engine = engine
+
+    def _resolve(self, path):
+        base = getattr(self.engine, "base_dir", "") if self.engine else ""
+        return _resolve_win_path(path, base)
 
     def get_member(self, name, line=0):
         n = name.lower()
@@ -1644,7 +1727,8 @@ class _FileObj(QMObject):
         if n == "type":
             return os.path.splitext(self.path)[1]
         if n == "parentfolder":
-            return _FolderObj(os.path.dirname(os.path.abspath(self.path)))
+            return _FolderObj(os.path.dirname(os.path.abspath(self.path)),
+                              self.engine)
         return super().get_member(name, line)
 
     def call_member(self, name, refs, line=0):
@@ -1652,11 +1736,18 @@ class _FileObj(QMObject):
         vals = _vals(refs)
         if n == "copy":
             import shutil
-            shutil.copyfile(self.path, to_string(vals[0], line))
+            dest = self._resolve(to_string(vals[0], line))
+            if os.path.isdir(dest):
+                dest = os.path.join(dest, os.path.basename(self.path))
+            shutil.copyfile(self.path, dest)
             return EMPTY
         if n == "move":
             import shutil
-            shutil.move(self.path, to_string(vals[0], line))
+            dest = self._resolve(to_string(vals[0], line))
+            if os.path.isdir(dest):
+                dest = os.path.join(dest, os.path.basename(self.path))
+            shutil.move(self.path, dest)
+            self.path = dest
             return EMPTY
         if n == "delete":
             os.remove(self.path)
@@ -1692,8 +1783,14 @@ class _Collection(QMObject):
 
 
 class _FolderObj(QMObject):
-    def __init__(self, path):
+    qm_type_name = "Folder"
+    def __init__(self, path, engine=None):
         self.path = path
+        self.engine = engine
+
+    def _resolve(self, path):
+        base = getattr(self.engine, "base_dir", "") if self.engine else ""
+        return _resolve_win_path(path, base)
 
     def get_member(self, name, line=0):
         n = name.lower()
@@ -1707,7 +1804,7 @@ class _FolderObj(QMObject):
                 for fn in sorted(os.listdir(self.path)):
                     fp = os.path.join(self.path, fn)
                     if os.path.isfile(fp):
-                        items.append(_FileObj(fp))
+                        items.append(_FileObj(fp, self.engine))
             return _Collection(items)
         if n == "subfolders":
             items = []
@@ -1715,7 +1812,7 @@ class _FolderObj(QMObject):
                 for fn in sorted(os.listdir(self.path)):
                     fp = os.path.join(self.path, fn)
                     if os.path.isdir(fp):
-                        items.append(_FolderObj(fp))
+                        items.append(_FolderObj(fp, self.engine))
             return _Collection(items)
         if n == "size":
             total = 0
@@ -1732,7 +1829,8 @@ class _FolderObj(QMObject):
                   "datelastaccessed": st.st_atime}[n]
             return datetime.datetime.fromtimestamp(ts)
         if n == "parentfolder":
-            return _FolderObj(os.path.dirname(os.path.abspath(self.path)))
+            return _FolderObj(os.path.dirname(os.path.abspath(self.path)),
+                              self.engine)
         if n == "isrootfolder":
             return os.path.dirname(os.path.abspath(self.path)) == \
                 os.path.abspath(self.path)
@@ -1742,7 +1840,12 @@ class _FolderObj(QMObject):
         n = name.lower()
         vals = _vals(refs)
         if n == "createtextfile":
-            path = os.path.join(self.path, to_string(vals[0], line))
+            name = to_string(vals[0], line)
+            # 絕對/磁碟機路徑照 FSO 規則解析，純檔名接在資料夾下
+            if re.match(r"^[A-Za-z]:", name) or name.startswith(("\\", "/")):
+                path = self._resolve(name)
+            else:
+                path = os.path.join(self.path, name.replace("\\", "/"))
             return _TextStream(path, 2, create=True)
         if n == "delete":
             import shutil
@@ -1750,17 +1853,21 @@ class _FolderObj(QMObject):
             return EMPTY
         if n == "copy":
             import shutil
-            shutil.copytree(self.path, to_string(vals[0], line),
+            shutil.copytree(self.path,
+                            self._resolve(to_string(vals[0], line)),
                             dirs_exist_ok=True)
             return EMPTY
         if n == "move":
             import shutil
-            shutil.move(self.path, to_string(vals[0], line))
+            dest = self._resolve(to_string(vals[0], line))
+            shutil.move(self.path, dest)
+            self.path = dest
             return EMPTY
         return super().call_member(name, refs, line)
 
 
 class _DriveObj(QMObject):
+    qm_type_name = "Drive"
     def __init__(self, path):
         self.path = path
 
@@ -1785,89 +1892,120 @@ class _DriveObj(QMObject):
 
 
 class _FSO(QMObject):
+    qm_type_name = "FileSystemObject"
+
+    def __init__(self, engine=None):
+        # Step14E：帶 engine 以 base_dir 解析 Windows 路徑
+        # （備忘錄.Q:9 desktop & "\\備忘錄.txt"、全面測試.Q:89 c:\\sys.txt）。
+        self.engine = engine
+
+    def _resolve(self, path):
+        base = getattr(self.engine, "base_dir", "") if self.engine else ""
+        return _resolve_win_path(path, base)
+
     def call_member(self, name, refs, line=0):
         n = name.lower()
         vals = _vals(refs)
         s = lambda i: to_string(vals[i], line) if i < len(vals) else ""
+        r = lambda i: self._resolve(s(i))
         if n == "createtextfile":
             overwrite = truthy(_arg(refs, 1, True), line)
-            if os.path.exists(s(0)) and not overwrite:
+            if os.path.exists(r(0)) and not overwrite:
                 raise QMError("檔案已存在：%s" % s(0), line)
-            return _TextStream(s(0), 2, create=True)
+            return _TextStream(r(0), 2, create=True)
         if n == "opentextfile":
-            mode = int(to_number(_arg(refs, 1, 1), line))
+            mode = _bankers_int(_arg(refs, 1, 1), line)
             create = truthy(_arg(refs, 2, False), line)
-            if mode == 1 and not os.path.exists(s(0)):
+            # Step14E：create=True 時先建檔再開（論壇格式.Q:55
+            # OpenTextFile(fSourceName, ForReading, True)）；原實作
+            # mode=1 不存在先 raise，create 永遠走不到。
+            if create and not os.path.exists(r(0)):
+                folder = os.path.dirname(os.path.abspath(r(0)))
+                os.makedirs(folder, exist_ok=True)
+                open(r(0), "wb").close()
+            if mode == 1 and not os.path.exists(r(0)):
                 raise QMError("檔案不存在：%s" % s(0), line)
-            if create and not os.path.exists(s(0)):
-                open(s(0), "wb").close()
-            return _TextStream(s(0), mode)
+            return _TextStream(r(0), mode)
         if n == "fileexists":
-            return os.path.isfile(s(0))
+            return os.path.isfile(r(0))
         if n == "folderexists":
-            return os.path.isdir(s(0))
+            return os.path.isdir(r(0))
         if n == "driveexists":
-            return os.path.exists(s(0))
+            if re.match(r"^[A-Za-z]:", s(0)) and os.name != "nt":
+                return True      # 磁碟機映射目錄視為存在
+            return os.path.exists(r(0))
         if n == "createfolder":
-            os.makedirs(s(0), exist_ok=True)
-            return _FolderObj(s(0))
+            os.makedirs(r(0), exist_ok=True)
+            return _FolderObj(r(0), self.engine)
         if n == "deletefile":
-            for path in _glob_paths(s(0)):
+            for path in _glob_paths(r(0)):
                 os.remove(path)
             return EMPTY
         if n == "deletefolder":
             import shutil
-            shutil.rmtree(s(0), ignore_errors=True)
+            shutil.rmtree(r(0), ignore_errors=True)
             return EMPTY
         if n == "copyfile":
             import shutil
-            for path in _glob_paths(s(0)):
-                dest = s(1)
+            for path in _glob_paths(r(0)):
+                dest = r(1)
                 if os.path.isdir(dest):
                     dest = os.path.join(dest, os.path.basename(path))
+                folder = os.path.dirname(os.path.abspath(dest))
+                os.makedirs(folder, exist_ok=True)
                 shutil.copyfile(path, dest)
             return EMPTY
         if n == "copyfolder":
             import shutil
-            shutil.copytree(s(0), s(1), dirs_exist_ok=True)
+            shutil.copytree(r(0), r(1), dirs_exist_ok=True)
             return EMPTY
         if n == "movefile":
             import shutil
-            shutil.move(s(0), s(1))
+            dest = r(1)
+            if os.path.isdir(dest):
+                dest = os.path.join(dest, os.path.basename(r(0)))
+            shutil.move(r(0), dest)
             return EMPTY
         if n == "movefolder":
             import shutil
-            shutil.move(s(0), s(1))
+            shutil.move(r(0), r(1))
             return EMPTY
         if n == "getfile":
-            return _FileObj(s(0))
+            return _FileObj(r(0), self.engine)
         if n == "getfolder":
-            return _FolderObj(s(0))
+            return _FolderObj(r(0), self.engine)
         if n == "getdrive":
-            return _DriveObj(s(0))
+            return _DriveObj(r(0))
         if n == "buildpath":
-            return os.path.join(s(0), s(1))
+            # BuildPath("C:\\a","b.txt") 應得到可用路徑而非反斜線字面
+            return self._resolve(s(0).rstrip("\\/") + "\\" + s(1))
         if n == "getabsolutepathname":
-            return os.path.abspath(s(0))
+            return r(0)
         if n == "getbasename":
-            return os.path.splitext(os.path.basename(s(0)))[0]
+            return os.path.splitext(
+                os.path.basename(s(0).replace("\\", "/")))[0]
         if n == "getextensionname":
-            return os.path.splitext(s(0))[1].lstrip(".")
+            return os.path.splitext(s(0).replace("\\", "/"))[1].lstrip(".")
         if n == "getfilename":
-            return os.path.basename(s(0).rstrip("\\/"))
+            return os.path.basename(s(0).replace("\\", "/").rstrip("/"))
         if n == "getparentfoldername":
-            return os.path.dirname(os.path.abspath(s(0)))
+            return os.path.dirname(r(0))
         if n == "getdrivename":
-            return os.path.splitdrive(os.path.abspath(s(0)))[0]
+            m = re.match(r"^([A-Za-z]:)", s(0))
+            if m:
+                return m.group(1).upper()
+            return os.path.splitdrive(r(0))[0]
         if n == "getspecialfolder":
-            kind = int(to_number(vals[0], line))
+            kind = _bankers_int(vals[0], line)
             if kind == 0:
-                return _FolderObj(os.environ.get("WINDIR", "C:\\Windows"))
+                return _FolderObj(self._resolve(
+                    os.environ.get("WINDIR", "C:\\Windows")), self.engine)
             if kind == 1:
-                return _FolderObj(os.path.join(
-                    os.environ.get("WINDIR", "C:\\Windows"), "System32"))
+                return _FolderObj(self._resolve(os.path.join(
+                    os.environ.get("WINDIR", "C:\\Windows"), "System32")),
+                    self.engine)
             import tempfile
-            return _FolderObj(tempfile.gettempdir())
+            return _FolderObj(tempfile.gettempdir(), self.engine)
         if n == "gettempname":
             import tempfile
             fd, path = tempfile.mkstemp(prefix="rad", suffix=".tmp")
@@ -1945,6 +2083,7 @@ class _ShellExec(QMObject):
 
 
 class _WshShell(QMObject):
+    qm_type_name = "WshShell"
     def __init__(self, engine):
         self.engine = engine
 
@@ -2007,6 +2146,39 @@ class _WshShell(QMObject):
         }
         return table.get(name.lower().replace(" ", ""), home)
 
+    def _translate_cmd(self, cmd):
+        """Step14E：非 Windows 上翻譯 WshShell.Run 的 cmd 指令。
+
+        證據全面測試.Q:88 ws.run "cmd /c systeminfo >>c:\\sys.txt",0,true
+        與 105-107 "%comspec% /c regsvr32 /s scrrun.dll" 等。原實作直接
+        交給 sh：cmd 不存在、c:\\sys.txt 不建立，下一句 OpenTextFile
+        就報檔案不存在整支停掉。翻譯：展開 %comspec%/%VAR%、剝除
+        cmd /c 前綴、把磁碟機路徑改寫到 _resolve_win_path 映射位置
+        （並先建父目錄讓 >> 轉向成功）。systeminfo 等 Windows 指令
+        本身不存在時 sh 仍會建立轉向檔案、回傳非零碼，腳本可續行
+        （降級：內容為空，非真實硬體資訊）。
+        """
+        if os.name == "nt":
+            return cmd
+        env = {k.upper(): v for k, v in os.environ.items()}
+        env.setdefault("COMSPEC", "cmd")
+        cmd = re.sub(r"%([^%]+)%",
+                     lambda m: env.get(m.group(1).upper(), m.group(0)), cmd)
+        cmd = re.sub(r"^\s*(?:cmd(?:\.exe)?)\s+/[ck]\s+", "", cmd,
+                     flags=re.IGNORECASE)
+        base = getattr(self.engine, "base_dir", "") if self.engine else ""
+
+        def _map(m):
+            mapped = _resolve_win_path(m.group(0), base)
+            folder = os.path.dirname(os.path.abspath(mapped))
+            try:
+                os.makedirs(folder, exist_ok=True)
+            except OSError:
+                pass
+            return mapped
+        cmd = re.sub(r"[A-Za-z]:\\[^\s\"'<>|]*", _map, cmd)
+        return cmd
+
     def call_member(self, name, refs, line=0):
         n = name.lower()
         vals = _vals(refs)
@@ -2020,8 +2192,12 @@ class _WshShell(QMObject):
             cmd = to_string(vals[0], line)
             wait = truthy(_arg(refs, 2, False), line)
             if eng is not None and eng.backend is not None and not wait:
-                return eng.backend.run_app(cmd)
-            proc = subprocess.Popen(cmd, shell=True)
+                eng.backend.run_app(cmd)
+                # Step14E：WshShell.Run 未等待時回傳 0（等待才回傳
+                # 結束碼）；原回傳 backend 的 pid，範例雖未用回傳值
+                # （全面測試.Q:88/105-107），語意仍應對齊 VB。
+                return 0
+            proc = subprocess.Popen(self._translate_cmd(cmd), shell=True)
             if wait:
                 return proc.wait()
             return 0
@@ -2033,10 +2209,23 @@ class _WshShell(QMObject):
         if n == "popup":
             text = to_string(vals[0], line)
             title = to_string(_arg(refs, 2, "按鍵精靈"), line)
-            buttons = int(to_number(_arg(refs, 3, 0), line))
-            if eng is not None:
-                return eng._msgbox(text, title, buttons)
-            return 1
+            buttons = _bankers_int(_arg(refs, 3, 0), line)
+            # Step14E：Popup(text, 秒數, title, buttons) 逾時自動關閉
+            # 並回傳 -1（獲取窗口信息.Q:13「3秒後窗口自動關閉」）；
+            # 原實作忽略秒數、無限等使用者按鈕。降級：逾時後對話框
+            # 本體由 UI bridge 決定是否還留著，引擎先回傳 -1 繼續。
+            timeout = to_number(_arg(refs, 1, 0), line)
+            if eng is None:
+                return 1
+            if timeout and timeout > 0:
+                box = []
+                th = threading.Thread(
+                    target=lambda: box.append(
+                        eng._msgbox(text, title, buttons)), daemon=True)
+                th.start()
+                th.join(timeout)
+                return box[0] if box else -1
+            return eng._msgbox(text, title, buttons)
         if n == "sendkeys":
             if eng is None or eng.backend is None:
                 raise QMError("SendKeys 需要鍵盤滑鼠裝置", line)
@@ -2191,6 +2380,7 @@ def _send_keys(backend, text):
 
 
 class _AdoStream(QMObject):
+    qm_type_name = "Stream"
     """ADODB.Stream 內建實作（文字模式為主，二進位模式基本支援）。
 
     Type 1=二進位、2=文字；Charset 指定文字編碼；Open/Close、
@@ -2360,6 +2550,7 @@ class _AdoStream(QMObject):
 
 
 class _Match(QMObject):
+    qm_type_name = "Match"
     def __init__(self, match):
         self._m = match
 
@@ -2395,6 +2586,7 @@ class _Match(QMObject):
 
 
 class _Matches(QMObject):
+    qm_type_name = "Matches"
     def __init__(self, matches):
         self._matches = matches
 
@@ -2416,6 +2608,7 @@ class _Matches(QMObject):
 
 
 class _RegExp(QMObject):
+    qm_type_name = "RegExp"
     def __init__(self):
         self.pattern = ""
         self.ignore_case = False
@@ -2482,6 +2675,7 @@ class _RegExp(QMObject):
 
 
 class _ErrObject(QMObject):
+    qm_type_name = "Err"
     def __init__(self, engine):
         self.engine = engine
         self.number = 0
@@ -2947,6 +3141,7 @@ class QMEngine:
         self.breakpoints = set()
         self.on_break = None
         self._step_armed = False     # 單步：下一條語句前再觸發 on_break
+        self._step_over_depth = None  # 步過：frame 深度 <= 此值才再停
         self._at_break = False       # 目前是否停在斷點等待決定
         self.break_line = 0          # 目前停住的行號（未停時 0）
         self._debug_action = None    # UI 決定："resume" / "step"
@@ -2965,6 +3160,11 @@ class QMEngine:
         self._local = threading.local()
         self._lock = threading.RLock()
         self._mouse_locked = False
+        # Step14E：EndScript/主線程 ExitScript 設 True，供 runner
+        # 判斷「腳本要求結束」而非依 Repeat 設定再跑一輪
+        # （QQ消息發送器.Q Repeat Type=1 且 L27 EndScript）。
+        self.exit_requested = False
+        self._log_fh = None
         self._reset_state()
 
     # ------------------------------------------------------------ 狀態
@@ -2980,6 +3180,8 @@ class QMEngine:
         self.err = _ErrObject(self)
         self._threads = {}           # tid -> _ThreadCtx
         self._next_tid = 1
+        if getattr(self, "_log_fh", None) is not None:
+            self._close_log()    # RestartScript 前關閉舊日誌控制代碼
         self._log_file = None
         self._sim_mode = 0
         self._saved_mouse = None
@@ -3016,7 +3218,20 @@ class QMEngine:
         if self._at_break:
             self._debug_action = "resume"
             self._step_armed = False
+            self._step_over_depth = None
             self._debug_event.set()
+
+    def step_over(self):
+        """步過（Step14K D26，qmacro.ini StepOverHotkey=Shift+ScrollLock）：
+        執行目前語句，子程序內部不停，回到同層（或更外層）下一條
+        語句前停住。未停在斷點時武裝：以主線程目前 frame 深度為準。"""
+        self._pause_event.set()
+        if self._at_break:
+            self._debug_action = "step_over"
+            self._debug_event.set()
+        else:
+            ctx = self._main_ctx
+            self._step_over_depth = len(ctx.frames) if ctx else 1
 
     def step_once(self):
         """單步：執行下一條語句後再次觸發 on_break（步入子程序）。
@@ -3123,8 +3338,11 @@ class QMEngine:
             else:
                 if not loop_head:
                     self._suppress_loop_line = 0
-                if self._step_armed or line in self.breakpoints:
+                if self._step_armed or line in self.breakpoints or \
+                        (self._step_over_depth is not None and
+                         len(ctx.frames) <= self._step_over_depth):
                     self._step_armed = False
+                    self._step_over_depth = None
                     if not loop_head:
                         self._suppress_loop_line = line
                     self._break_here(line)
@@ -3159,6 +3377,9 @@ class QMEngine:
         self._debug_action = None
         if action == "step" and not self._stop_event.is_set():
             self._step_armed = True
+        if action == "step_over" and not self._stop_event.is_set():
+            # 目前語句所在層深度：子程序內（更深）不停
+            self._step_over_depth = max(1, len(self._ctx().frames))
         if self._stop_event.is_set():
             raise _EndScript()
 
@@ -3178,17 +3399,29 @@ class QMEngine:
             self.trace(text)
         except Exception:
             pass
-        if self.log is not None:
+        # Step14E：log 與 trace 為同一 callback 時只送一次
+        # （runner 曾兩者都傳 bridge.trace，TracePrint 輸出兩遍）。
+        if self.log is not None and self.log != self.trace:
             try:
                 self.log(text)
             except Exception:
                 pass
-        if self._log_file:
+        if self._log_fh is not None:
             try:
-                with open(self._log_file, "a", encoding="utf-8") as f:
-                    f.write(text + "\n")
-            except OSError:
+                self._log_fh.write(text + "\n")
+                self._log_fh.flush()
+            except (OSError, ValueError):
                 pass
+
+    def _close_log(self):
+        if self._log_fh is not None:
+            try:
+                self._log_fh.flush()
+                self._log_fh.close()
+            except (OSError, ValueError):
+                pass
+            self._log_fh = None
+        self._log_file = None
 
     def _msgbox(self, text, title="按鍵精靈", buttons=0):
         if self._msgbox_cb is not None:
@@ -3212,6 +3445,7 @@ class QMEngine:
         if self.is_running:
             raise QMError("腳本已在執行中")
         self.is_running = True
+        self.exit_requested = False
         self._stop_event.clear()
         self._pause_event.set()
         self._step_armed = False
@@ -3255,6 +3489,7 @@ class QMEngine:
                         self.backend.unlock_mouse()
                 except Exception:
                     pass
+            self._close_log()
             self.is_running = False
             self.current_line = 0
 
@@ -3320,23 +3555,29 @@ class QMEngine:
         self._main_ctx = ctx
         ctx.frames.append(_Frame())
         restart = False
+        pending = None
         try:
             if "onscriptload" in self.procs:
                 self._call_proc("onscriptload", [], 0)
             self._exec_block(stmts)
         except _Goto as g:
-            raise QMError("Goto 找不到標記（不可跳入區塊內）：%s"
-                          % g.label, g.line)
+            pending = QMError("Goto 找不到標記（不可跳入區塊內）：%s"
+                              % g.label, g.line)
         except _Gosub as g:
-            raise QMError("Gosub 找不到副程式或標記：%s" % g.label, g.line)
+            pending = QMError("Gosub 找不到副程式或標記：%s" % g.label, g.line)
         except _Return as r:
-            raise QMError("Return 沒有對應的 Gosub", r.line)
+            pending = QMError("Return 沒有對應的 Gosub", r.line)
         except _ExitLoop as e:
-            raise QMError("Exit %s 不在對應的循環內" % e.what, e.line)
+            pending = QMError("Exit %s 不在對應的循環內" % e.what, e.line)
         except _RestartScript:
             restart = True
         except (_EndScript, _ExitThread):
             pass
+        except BaseException as e:
+            # Step14E：執行期錯誤也先跑 OnScriptExit 再往外拋
+            # （OnScriptExit子程序.Q:11-14 還原滑鼠位置類收尾不應
+            # 因錯誤被跳過）；原實作錯誤直接穿透、收尾子程序不執行。
+            pending = e
         finally:
             # 主線程結束：通知並等待子線程收尾
             for tctx in list(self._threads.values()):
@@ -3363,6 +3604,8 @@ class QMEngine:
                 self._in_exit_handler = False
                 if saved_stop:
                     self._stop_event.set()
+        if pending is not None:
+            raise pending
 
     def _register_procs(self, stmts):
         for stmt in stmts:
@@ -3525,7 +3768,7 @@ class QMEngine:
     def _make_array(self, dims, line):
         if not dims:
             return []
-        size = int(to_number(self._eval(dims[0]), line))
+        size = _bankers_int(self._eval(dims[0]), line)
         if size < 0:
             raise QMError("陣列大小不可為負數", line)
         if len(dims) == 1:
@@ -3942,16 +4185,32 @@ class QMEngine:
 
     def _member_ref(self, obj, name, line):
         if isinstance(obj, QMObject):
+            # Step14E：快取第一次讀到的值。參數 Ref 會被多次存取
+            # （_NULL_PROPAGATE 檢查＋內建函數本體），getter 若是
+            # 無括號方法呼叫（如 Trim(f.ReadLine)）會被重複執行、
+            # 多吃一行甚至 EOF 報錯。VB 傳屬性 ByRef 本就是
+            # copy-in/copy-out，快取語意一致。
+            box = {}
+
             def getter():
+                if "v" in box:
+                    return box["v"]
                 try:
-                    return obj.get_member(name, line)
+                    box["v"] = obj.get_member(name, line)
                 except QMError as e:
                     # 只在「沒有屬性/需要呼叫方式」時退回無括號方法呼叫；
                     # Import 找不到檔案等真錯誤不可被遮罩成「沒有方法」
                     if "沒有屬性" in e.message or "需要呼叫方式" in e.message:
-                        return obj.call_member(name, [], line)
-                    raise
-            return Ref(getter, lambda v: obj.set_member(name, v, line))
+                        box["v"] = obj.call_member(name, [], line)
+                    else:
+                        raise
+                return box["v"]
+
+            def setter(v):
+                box["v"] = v
+                obj.set_member(name, v, line)
+
+            return Ref(getter, setter)
         if isinstance(obj, dict):
             return Ref(lambda: obj.get(name, EMPTY),
                        lambda v: obj.__setitem__(name, v))
@@ -4332,7 +4591,7 @@ class QMEngine:
             stem = os.path.splitext(os.path.basename(path))[0].lower()
             self.registered_plugins.add(stem)
             return EMPTY
-        candidates = [path,
+        candidates = [_resolve_win_path(path, self.base_dir), path,
                       os.path.join(self.base_dir, path),
                       os.path.join(os.getcwd(), path),
                       os.path.join(self.base_dir, "lib", os.path.basename(path)),
@@ -4404,6 +4663,13 @@ class QMEngine:
             except OSError:
                 continue
         if dll is None:
+            # Step14E：DLL 不可用（非 Windows）時，常用 Win32 API
+            # 以 backend 模擬，讓調用API演示.Q 能跑完（降級明標）；
+            # 不認識的 API 仍明確報錯，不假裝成功。
+            handled, value = self._emulate_declared(alias or name, refs,
+                                                    line)
+            if handled:
+                return value
             raise QMError("無法載入 DLL「%s」（Declare %s）；"
                           "此功能需要 Windows 環境" % (lib, name), line)
         func_name = alias or name
@@ -4418,17 +4684,18 @@ class QMEngine:
             t = ptype.lower()
             if t == "string":
                 text = "" if value is EMPTY else to_string(value, line)
-                if byval:
-                    c_args.append(text.encode("mbcs", errors="replace")
-                                  if os.name == "nt" else
-                                  text.encode("utf-8"))
-                else:
-                    buf = ctypes.create_string_buffer(
-                        text.encode("mbcs", errors="replace")
-                        if os.name == "nt" else text.encode("utf-8"), 4096)
-                    c_args.append(buf)
-                    if i < len(refs) and refs[i] is not None:
-                        writebacks.append((refs[i], buf))
+                # Step14E：VB 的 ByVal String 傳的是字串緩衝區位址，
+                # API 可寫入且呼叫端看得到（調用API演示.Q:10/53
+                # GetWindowText hwd, 標題, 255，標題=Space(255)）。
+                # 原 ByVal 傳 immutable bytes 且不寫回，Windows 真機
+                # 上標題永遠是空白、遍歷窗口永遠找不到。
+                encoded = text.encode("mbcs", errors="replace") \
+                    if os.name == "nt" else text.encode("utf-8")
+                buf = ctypes.create_string_buffer(
+                    encoded, max(4096, len(encoded) + 1))
+                c_args.append(buf)
+                if i < len(refs) and refs[i] is not None:
+                    writebacks.append((refs[i], buf))
             elif t in ("double",):
                 c_args.append(ctypes.c_double(to_number(value, line)))
             elif t in ("single",):
@@ -4456,6 +4723,81 @@ class QMEngine:
         if isinstance(result, bytes):
             return decode_text(result)
         return result if result is not None else EMPTY
+
+    def _emulate_declared(self, func_name, refs, line):
+        """DLL 不可用時以 backend 模擬常用 Win32 API（Step14E）。
+
+        回傳 (handled, value)。證據：調用API演示（測試）.Q:7
+        URLDownloadToFile、9 GetForegroundWindow、10 GetWindowTextA、
+        11 GetWindow（Alias）。其餘為同類常用 API。
+        """
+        fn = func_name.lower()
+        vals = [r.value if r is not None else EMPTY for r in refs]
+        backend = self.backend
+
+        def num(i, default=0):
+            return to_number(vals[i], line) if i < len(vals) else default
+
+        if fn == "getforegroundwindow":
+            return True, backend.window_foreground() if backend else 0
+        if fn in ("getwindowtexta", "getwindowtextw", "getwindowtext"):
+            hwnd = int(num(0))
+            cch = int(num(2, 255))
+            text = ""
+            if backend is not None and hwnd:
+                try:
+                    text = backend.window_text(hwnd) or ""
+                except Exception:
+                    text = ""
+            if cch > 0:
+                text = text[:cch - 1]
+            if len(refs) > 1 and refs[1] is not None:
+                refs[1].value = text
+            return True, len(text)
+        if fn in ("getwindow", "getnextwindow"):
+            # backend 無 Z-order 遍歷：回 0 結束遍歷迴圈（降級）
+            return True, 0
+        if fn == "sleep":
+            self._delay(num(0), line)
+            return True, EMPTY
+        if fn == "gettickcount":
+            return True, int(time.monotonic() * 1000) & 0x7FFFFFFF
+        if fn in ("messageboxa", "messageboxw", "messagebox"):
+            text = to_string(vals[1], line) if len(vals) > 1 else ""
+            title = to_string(vals[2], line) if len(vals) > 2 else "按鍵精靈"
+            buttons = int(num(3))
+            return True, self._msgbox(text, title, buttons)
+        if fn in ("urldownloadtofilea", "urldownloadtofilew",
+                  "urldownloadtofile"):
+            # 不在降級環境真的下載：回非零失敗碼，腳本以 =0 判斷
+            # 成功時自然跳過（調用API演示.Q:19-25），並明說原因。
+            self._trace("Declare URLDownloadToFile：此環境無 urlmon，"
+                        "未下載並回傳失敗碼（降級）")
+            return True, 1
+        if fn == "setcursorpos":
+            if backend is not None:
+                backend.mouse_move(int(num(0)), int(num(1)))
+            return True, 1
+        if fn == "getcursorpos" and len(refs) >= 2:
+            x, y = backend.get_cursor_pos() if backend else (0, 0)
+            if refs[0] is not None:
+                refs[0].value = x
+            if refs[1] is not None:
+                refs[1].value = y
+            return True, 1
+        if fn == "getasynckeystate":
+            vk = int(num(0))
+            last = backend.get_last_key() if backend else 0
+            return True, -32768 if last == vk else 0
+        if fn == "keybd_event":
+            if backend is not None:
+                vk, flags = int(num(0)), int(num(2))
+                if flags & 2:      # KEYEVENTF_KEYUP
+                    backend.key_up(vk)
+                else:
+                    backend.key_down(vk)
+            return True, EMPTY
+        return False, EMPTY
 
     # ------------------------------------------------------------ 多線程
     def _begin_thread(self, proc_name, line):
@@ -4528,7 +4870,10 @@ def _num(refs, i, line, default=0):
 
 
 def _int(refs, i, line, default=0):
-    return int(_num(refs, i, line, default))
+    # Step14E：命令整數參數（座標/次數）轉 Long 用銀行家捨入，
+    # 與 CInt 一致；原 int() 截斷使 MoveTo sin/cos 浮點座標
+    # （OnScriptExit.Q:5-6、鼠標熱鍵.Q:6-8）系統性偏小 1。
+    return _bankers_int(_arg(refs, i, default), line)
 
 
 def _str(refs, i, line, default=""):
@@ -5120,6 +5465,10 @@ def _b_typename(eng, refs, line):
         return "Date"
     if isinstance(value, _ClassInstance):
         return value.class_name
+    if isinstance(value, QMObject):
+        # Step14E：回原版型別名（FileSystemObject/Application…），
+        # 不外洩 _FSO 等內部類名（全面測試.Q:508 型別判斷）。
+        return value.qm_type_name
     return type(value).__name__
 
 
@@ -5498,7 +5847,20 @@ def _b_getobject(eng, refs, line):
     progid = _arg(refs, 1, EMPTY)
     if progid is not EMPTY:
         return eng._create_object(to_string(progid, line), line)
-    raise QMError("GetObject 僅支援指定 ProgID 的用法", line)
+    text = "" if path is EMPTY else to_string(path, line)
+    if "winmgmts" in text.lower():
+        # Step14E：WMI moniker（全面測試.Q:109 GetObject("winmgmts:\\"
+        # & strComputer & "\\root\\cimv2")、164 GetObject("WinMgmts:")）。
+        # Windows 有 win32com 時用真 WMI；否則降級空集合服務，
+        # For Each 無項目、腳本續行並在 TracePrint 明說（非真硬體資訊）。
+        try:
+            import win32com.client
+            return _ComWrapper(win32com.client.GetObject(text))
+        except Exception:
+            eng._trace("GetObject WMI：此環境無 WMI，ExecQuery/InstancesOf "
+                       "回傳空集合（降級）")
+            return _WmiService()
+    raise QMError("GetObject 僅支援指定 ProgID 或 winmgmts: 的用法", line)
 
 
 @_builtin("Eval")
@@ -5541,11 +5903,126 @@ def _b_loadpicture(eng, refs, line):
     return _str(refs, 0, line)
 
 
+class _WmiService(QMObject):
+    """WMI 降級服務：查詢回空集合（全面測試.Q:111-150/165）。"""
+    qm_type_name = "SWbemServices"
+
+    def call_member(self, name, refs, line=0):
+        if name.lower() in ("execquery", "instancesof", "associators",
+                            "references", "subclassesof"):
+            coll = _Collection([])
+            coll.qm_type_name = "SWbemObjectSet"
+            return coll
+        return super().call_member(name, refs, line)
+
+
+class _ExcelWorkbook(QMObject):
+    qm_type_name = "Workbook"
+
+    def __init__(self, path=""):
+        self.path = path
+        self.props = {"name": os.path.basename(path) if path else "Book1"}
+
+    def get_member(self, name, line=0):
+        n = name.lower()
+        if n in self.props:
+            return self.props[n]
+        if n == "worksheets":
+            coll = _Collection([])
+            coll.qm_type_name = "Sheets"
+            return coll
+        return EMPTY
+
+    def set_member(self, name, value, line=0):
+        self.props[name.lower()] = value
+
+    def call_member(self, name, refs, line=0):
+        if name.lower() in ("close", "save", "saveas", "activate"):
+            return EMPTY
+        return EMPTY
+
+
+class _ExcelApp(QMObject):
+    """Excel.Application 降級物件（全面測試.Q:507-508）。
+
+    只保證 TypeName="Application" 與常見屬性/Workbooks/Quit 不報錯，
+    讓腳本走進 Office 插件路徑；不做真試算表運算（明標降級）。
+    """
+    qm_type_name = "Application"
+
+    def __init__(self, engine=None):
+        self.engine = engine
+        self.props = {"visible": False, "displayalerts": True}
+
+    def get_member(self, name, line=0):
+        n = name.lower()
+        if n in self.props:
+            return self.props[n]
+        if n == "workbooks":
+            app = self
+
+            class _Books(QMObject):
+                qm_type_name = "Workbooks"
+
+                def call_member(self, m, refs, line=0):
+                    vals = _vals(refs)
+                    if m.lower() == "open":
+                        return _ExcelWorkbook(
+                            to_string(vals[0], line) if vals else "")
+                    if m.lower() == "add":
+                        return _ExcelWorkbook()
+                    return EMPTY
+
+                def get_member(self, m, line=0):
+                    return 0 if m.lower() == "count" else EMPTY
+            return _Books()
+        if n in ("activeworkbook", "activesheet"):
+            return _ExcelWorkbook()
+        return super().get_member(name, line)
+
+    def set_member(self, name, value, line=0):
+        self.props[name.lower()] = value
+
+    def call_member(self, name, refs, line=0):
+        if name.lower() in ("quit", "calculate"):
+            return EMPTY
+        return EMPTY
+
+
+class _CommonDialog(QMObject):
+    """UserAccounts.CommonDialog 降級物件（論壇格式.Q:20-29）。
+
+    無 COM 時 ShowOpen/ShowSave 回傳 0（視同取消），腳本走
+    Else 結束分支而非整支報錯；Filter/InitialDir/FileName 屬性可存取。
+    """
+    qm_type_name = "CommonDialog"
+
+    def __init__(self):
+        self.props = {"filename": "", "filter": "", "initialdir": "",
+                      "title": "", "filterindex": 1}
+
+    def get_member(self, name, line=0):
+        # 未知屬性要拋錯，引擎才會改以無參數方法呼叫
+        # （論壇格式.Q:23 objDialog.ShowOpen 不加括號）
+        if name.lower() in self.props:
+            return self.props[name.lower()]
+        return super().get_member(name, line)
+
+    def set_member(self, name, value, line=0):
+        self.props[name.lower()] = value
+
+    def call_member(self, name, refs, line=0):
+        if name.lower() in ("showopen", "showsave", "showcolor",
+                            "showfont", "showprinter", "showhelp"):
+            return 0
+        return EMPTY
+
+
 # CreateObject 實作掛在引擎上（需要 engine 參照）
 def _engine_create_object(self, progid, line=0):
     key = progid.strip().lower()
     if key == "scripting.filesystemobject":
-        return _FSO()
+        return _FSO(self)
     if key == "scripting.dictionary":
         return _Dictionary()
     if key == "wscript.shell":
@@ -5569,6 +6046,17 @@ def _engine_create_object(self, progid, line=0):
                     return os.environ.get("USERDOMAIN", "")
                 return super().get_member(name, line)
         return _Network()
+    if key in ("excel.application", "useraccounts.commondialog"):
+        # Step14E：先試真 COM（Windows 已裝 Office/元件時），
+        # 失敗才降級 stub 並明說，不讓範例整支停在 CreateObject。
+        try:
+            import win32com.client
+            return _ComWrapper(win32com.client.Dispatch(progid))
+        except Exception:
+            self._trace("CreateObject %s：此環境無 COM 元件，"
+                        "以相容降級物件執行" % progid)
+            return _ExcelApp(self) if key.startswith("excel") \
+                else _CommonDialog()
     if key in ("internetexplorer.application",):
         raise QMError("不支援 CreateObject(\"%s\")：請改用 Plugin.Web 或 "
                       "RunApp 開啟瀏覽器" % progid, line)
@@ -5633,9 +6121,42 @@ for _action in ("Press", "Down", "Up"):
         _BUILTINS[("Key" + _action + _suffix).lower()] = \
             _make_key_command(_action, _suffix.lower())
 
+def _wait_backend(eng, fn_name, line):
+    """Step14E：WaitKey/WaitClick 可被 stop() 中斷。
+
+    證據：網游帳號輸入器.Q:18 K=WaitKey() 迴圈、WQM-註冊.Q:55
+    key=WaitKey()。原實作直接呼叫 backend 阻塞等待，stop 熱鍵
+    設了旗標也喚不醒，腳本卡死、OnScriptExit 不執行。
+    作法：backend 等待放 daemon 執行緒，主執行緒輪詢 stop/pause；
+    停止時拋 _EndScript/_ExitThread（被遺棄的等待執行緒只讀鍵盤
+    狀態、無副作用，降級明標）。
+    """
+    backend = _backend(eng, line)
+    box = []
+    th = threading.Thread(
+        target=lambda: box.append(getattr(backend, fn_name)()),
+        daemon=True)
+    th.start()
+    ctx = eng._ctx()
+    while th.is_alive():
+        if ctx.stop_event.is_set() and ctx.tid != 0:
+            raise _ExitThread()
+        if eng._stop_event.is_set():
+            raise _EndScript()
+        th.join(0.02)
+    # 暫停期間等到的按鍵：等 resume 後才回傳，避免暫停中續跑
+    while not eng._pause_event.is_set() or not ctx.pause_event.is_set():
+        if eng._stop_event.is_set():
+            raise _EndScript()
+        if ctx.stop_event.is_set() and ctx.tid != 0:
+            raise _ExitThread()
+        time.sleep(0.02)
+    return box[0] if box else EMPTY
+
+
 @_builtin("WaitKey")
 def _b_waitkey(eng, refs, line):
-    return _backend(eng, line).wait_key()
+    return _wait_backend(eng, "wait_key", line)
 
 
 @_builtin("GetLastKey")
@@ -5731,7 +6252,7 @@ def _b_unlockmouse(eng, refs, line):
 
 @_builtin("WaitClick")
 def _b_waitclick(eng, refs, line):
-    return _backend(eng, line).wait_click()
+    return _wait_backend(eng, "wait_click", line)
 
 
 @_builtin("GetLastClick")
@@ -5842,16 +6363,21 @@ def _b_traceprint(eng, refs, line):
 @_builtin("LogStart")
 def _b_logstart(eng, refs, line):
     _require(refs, 1, "LogStart", line)
-    path = _str(refs, 0, line)
-    if not os.path.isabs(path):
-        path = os.path.join(eng.base_dir, path)
+    # Step14E：Windows 路徑正規化（日誌演示.Q:2 LogStart "C:\\a.log"）
+    # ＋立即建檔開控制代碼；原實作 Linux 產生字面 "C:\\a.log" 檔名，
+    # 且父目錄不存在時每句 TracePrint 靜默失敗、日誌全遺失。
+    path = _resolve_win_path(_str(refs, 0, line), eng.base_dir)
+    eng._close_log()
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    eng._log_fh = open(path, "a", encoding="utf-8")
     eng._log_file = path
     return EMPTY
 
 
 @_builtin("LogStop")
 def _b_logstop(eng, refs, line):
-    eng._log_file = None
+    eng._close_log()
     return EMPTY
 
 
@@ -5859,30 +6385,47 @@ def _b_logstop(eng, refs, line):
 def _b_putattachment(eng, refs, line):
     folder = _str(refs, 0, line, ".")
     pattern = _str(refs, 1, line, "*")
+    # Step14E：Windows 資料夾路徑正規化（VB插件測試.Q:1 ".\\plugin"、
+    # 引用其他目錄插件.Q:3 "c:\\")；原 Linux 產生字面 ".\\plugin" 目錄。
     if folder in ("", "."):
         folder = eng.base_dir
-    elif not os.path.isabs(folder):
-        folder = os.path.join(eng.base_dir, folder)
+    else:
+        folder = _resolve_win_path(folder, eng.base_dir)
     os.makedirs(folder, exist_ok=True)
     count = 0
     for name, data in eng.attachments.items():
         if fnmatch.fnmatch(name.lower(), pattern.lower()):
-            with open(os.path.join(folder, os.path.basename(name)), "wb") as f:
+            base = os.path.basename(name.replace("\\", "/"))
+            with open(os.path.join(folder, base), "wb") as f:
                 f.write(data)
             count += 1
+            # 釋放出的 DLL 插件登記名稱，之後 Plugin.<名>.方法 或
+            # <名>.方法 都能正確派送/報「第三方 DLL 無法載入」，
+            # 而非誤報未定義函數（VB插件測試.Q:1-4）。
+            if base.lower().endswith((".dll", ".ocx")):
+                eng.registered_plugins.add(
+                    os.path.splitext(base)[0].lower())
     return count
 
 
 @_builtin("EndScript")
 def _b_endscript(eng, refs, line):
+    # Step14E：EndScript＝整支腳本結束（含子執行緒呼叫時）並設
+    # exit_requested 讓 runner 不依 Repeat 再跑（QQ發送器.Q:27）。
+    eng.exit_requested = True
     eng._stop_event.set()
+    if eng._ctx().tid != 0:
+        raise _ExitThread()
     raise _EndScript()
 
 
 @_builtin("ExitScript")
 def _b_exitscript(eng, refs, line):
+    # 子執行緒 ExitScript 只結束該執行緒（多線程測試.Q:41 打字
+    # 執行緒結束、主線程無限迴圈續跑）；主線程則整支結束。
     if eng._ctx().tid != 0:
         raise _ExitThread()
+    eng.exit_requested = True
     raise _EndScript()
 
 
@@ -5975,41 +6518,94 @@ def _pixel_at(data, w, x, y):
 def _find_color(eng, refs, line, mode, similarity, center=False):
     x1, y1 = _int(refs, 0, line), _int(refs, 1, line)
     x2, y2 = _int(refs, 2, line), _int(refs, 3, line)
-    target = _color_bgr(_arg(refs, 4), line)
+    target = _color_bgr(_arg(refs, 4), line)      # (r, g, b)
     ox, oy, w, h, data = _capture(eng, x1, y1, x2, y2, line)
+    if w <= 0 or h <= 0 or not data:
+        return None
     tolerance = int((1.0 - max(0.0, min(1.0, similarity))) * 255)
-    # Step5 效能：精確比對（FindColor/FindColorEx sim=1）且非中心向外時，
-    # 以 bytes.find 找 BGR 候選，避免全螢幕逐點掃描（約 1300ms→毫秒級）。
-    if tolerance == 0 and not center and mode in (0, 2) and w > 0:
-        needle = bytes((target[2], target[1], target[0]))
-        if mode == 0:
+    needle = bytes((target[2], target[1], target[0]))   # BGR
+
+    def aligned_matches():
+        """所有符合像素的 (x, y)（相對座標），C 速度掃描。
+
+        Step14E：原實作建 786k 點 list＋sort（中心向外）或逐點
+        Python 迴圈（模糊），全螢幕找不到要 ~1.2 秒；數組區域查找
+        多色.Q:14 連找 3 色、區域模糊找色.Q:1 皆因此拖慢/逾時。
+        精確用 bytes.find；模糊用 bytes regex 通道範圍候選，
+        再驗證像素對齊（pos % 3 == 0）。
+        """
+        if tolerance == 0:
             pos = data.find(needle)
             while pos != -1:
                 if pos % 3 == 0:
-                    return (ox + (pos // 3) % w, oy + (pos // 3) // w)
+                    idx = pos // 3
+                    yield idx % w, idx // w
                 pos = data.find(needle, pos + 1)
-        else:
-            pos = data.rfind(needle)
-            while pos != -1:
-                if pos % 3 == 0:
-                    return (ox + (pos // 3) % w, oy + (pos // 3) // w)
-                pos = data.rfind(needle, 0, pos)
-        return None
-    points = [(x, y) for y in range(h) for x in range(w)]
+            return
+        classes = []
+        for channel in (target[2], target[1], target[0]):   # B, G, R
+            lo = max(0, channel - tolerance)
+            hi = min(255, channel + tolerance)
+            if lo == hi:
+                classes.append(re.escape(bytes([lo])))
+            else:
+                classes.append(b"[" + re.escape(bytes([lo])) + b"-" +
+                               re.escape(bytes([hi])) + b"]")
+        pattern = re.compile(b"(?=" + b"".join(classes) + b")")
+        for m in pattern.finditer(data):
+            pos = m.start()
+            if pos % 3 == 0:
+                idx = pos // 3
+                yield idx % w, idx // w
+
     if center or mode == 1:
         cx, cy = w // 2, h // 2
-        points.sort(key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
-    elif mode == 2:
-        points.reverse()
-    found = None
-    for x, y in points:
-        r, g, b = _pixel_at(data, w, x, y)
-        if abs(r - target[0]) <= tolerance and \
-                abs(g - target[1]) <= tolerance and \
-                abs(b - target[2]) <= tolerance:
-            found = (ox + x, oy + y)
-            break
-    return found
+
+        def matches_at(x, y):
+            off = (y * w + x) * 3
+            return (abs(data[off] - target[2]) <= tolerance and
+                    abs(data[off + 1] - target[1]) <= tolerance and
+                    abs(data[off + 2] - target[0]) <= tolerance)
+
+        # 先環掃中心附近：顏色常見時立刻找到最近點，不必掃全圖；
+        # 環半徑超過目前最佳距離後不可能有更近點，可停。
+        best = None
+        best_d2 = None
+        max_ring = min(128, max(w, h))
+        for ring in range(max_ring + 1):
+            if best_d2 is not None and ring * ring > best_d2:
+                break
+            if ring == 0:
+                ring_points = [(cx, cy)]
+            else:
+                ring_points = []
+                for dx in range(-ring, ring + 1):
+                    ring_points.append((cx + dx, cy - ring))
+                    ring_points.append((cx + dx, cy + ring))
+                for dy in range(-ring + 1, ring):
+                    ring_points.append((cx - ring, cy + dy))
+                    ring_points.append((cx + ring, cy + dy))
+            for x, y in ring_points:
+                if 0 <= x < w and 0 <= y < h and matches_at(x, y):
+                    d2 = (x - cx) ** 2 + (y - cy) ** 2
+                    if best_d2 is None or d2 < best_d2:
+                        best, best_d2 = (x, y), d2
+        if best is not None and best_d2 <= max_ring * max_ring:
+            return ox + best[0], oy + best[1]
+        # 中心附近沒有（或最佳點在環掃範圍外）：全圖候選取最近
+        for x, y in aligned_matches():
+            d2 = (x - cx) ** 2 + (y - cy) ** 2
+            if best_d2 is None or d2 < best_d2:
+                best, best_d2 = (x, y), d2
+        return (ox + best[0], oy + best[1]) if best else None
+    if mode == 2:
+        found = None
+        for point in aligned_matches():
+            found = point
+        return (ox + found[0], oy + found[1]) if found else None
+    for x, y in aligned_matches():
+        return ox + x, oy + y
+    return None
 
 
 def _write_xy(refs, idx, found):
@@ -6047,8 +6643,13 @@ def _load_pic_bytes(eng, path, line):
         for key, data in eng.attachments.items():
             if os.path.basename(key).lower() == os.path.basename(name).lower():
                 return data
-        raise QMError("附件中找不到圖片：%s" % name, line)
-    candidates = [path, os.path.join(eng.base_dir, path),
+        # Step14E：找不到圖檔回傳 None，由 _find_pic 設座標 -1,-1
+        # （全面測試.Q:575-580、附件查找.Q:5-11 皆以 intX>0 判斷，
+        # Else 分支就是為「沒找到」設計；原 raise 讓整支腳本停掉）。
+        eng._trace("FindPic：附件中找不到圖片 %s，視為未找到" % name)
+        return None
+    # Step14E：".\\pic.bmp" 等 Windows 相對路徑正規化後再找
+    candidates = [_resolve_win_path(path, eng.base_dir), path,
                   os.path.join(os.getcwd(), path)]
     for cand in candidates:
         if os.path.isfile(cand):
@@ -6056,9 +6657,10 @@ def _load_pic_bytes(eng, path, line):
                 return f.read()
     # 找不到檔案時再試附件同名檔
     for key, data in eng.attachments.items():
-        if os.path.basename(key).lower() == os.path.basename(path).lower():
+        if os.path.basename(key.replace("\\", "/")).lower() == os.path.basename(path.replace("\\", "/")).lower():
             return data
-    raise QMError("找不到圖片檔案：%s" % path, line)
+    eng._trace("FindPic：找不到圖片檔案 %s，視為未找到" % path)
+    return None
 
 
 def _find_pic(eng, refs, line, xy_index, transparent=None):
@@ -6080,6 +6682,8 @@ def _find_pic(eng, refs, line, xy_index, transparent=None):
         # BMP/PNG 共用解析（qm_plugins.parse_image）；插件模組缺檔時
         # 退回引擎內建 BMP 解析，PNG 則明確報錯
         pic_bytes = _load_pic_bytes(eng, path, line)
+        if pic_bytes is None:
+            continue
         try:
             import qm_plugins
             pw, ph, pdata, alpha = qm_plugins.parse_image(pic_bytes)

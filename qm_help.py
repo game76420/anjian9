@@ -506,11 +506,54 @@ def show_about(parent):
     return win
 
 
+def _qmacro_cfg_path():
+    import os
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "qmacro.ini")
+
+
+def _read_qmacro_value(section, key, fallback=None):
+    """讀 qmacro.ini 原版鍵；缺檔/缺鍵退回舊 qmacro_py.ini 同區段鍵。"""
+    import configparser
+    import os
+    try:
+        from qm_script import load_qmacro_ini, qmacro_get
+        value = qmacro_get(load_qmacro_ini(_qmacro_cfg_path()),
+                           section, key, None)
+        if value is not None:
+            return value
+    except Exception:
+        pass
+    parser = configparser.ConfigParser()
+    parser.optionxform = str
+    try:
+        parser.read(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "qmacro_py.ini"),
+            encoding="utf-8")
+        return parser.get(section, key, fallback=fallback)
+    except Exception:
+        return fallback
+
+
+def _write_qmacro_value(section, key, value):
+    """寫 qmacro.ini 原版鍵（保留未知區段/鍵，CP950 存檔）。"""
+    try:
+        from qm_script import load_qmacro_ini, save_qmacro_ini
+        path = _qmacro_cfg_path()
+        data = load_qmacro_ini(path)
+        data.setdefault(section, {})[key] = str(value)
+        save_qmacro_ini(path, data)
+        return True
+    except Exception:
+        return False
+
+
 def show_whatsnew(parent):
     """升級說明窗口（doc/whatsnew.txt 9.51.11790 段）。
 
     DIALOG 1003「啟動時自動檢查升級」勾選，預設勾選照
-    qmacro.ini [Upgrade] AutoCheck=1，存 qmacro_py.ini 同區段同鍵。
+    qmacro.ini [Upgrade] AutoCheck=1（Step14K D26 改存原版檔，
+    舊 qmacro_py.ini 值讀取相容）。
     """
     import configparser
     import os
@@ -528,30 +571,382 @@ def show_whatsnew(parent):
     text.insert("1.0", WHATSNEW)
     text.configure(state="disabled")
     text.pack(padx=8, pady=8)
-    cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "qmacro_py.ini")
-    parser = configparser.ConfigParser()
-    parser.optionxform = str
-    try:
-        parser.read(cfg_path, encoding="utf-8")
-    except Exception:
-        pass
-    auto = tk.BooleanVar(value=parser.getboolean(
-        "Upgrade", "AutoCheck", fallback=True))
+    auto = tk.BooleanVar(value=str(_read_qmacro_value(
+        "Upgrade", "AutoCheck", "1")).strip() not in ("0", "False", "false"))
 
     def _save_auto():
-        if not parser.has_section("Upgrade"):
-            parser.add_section("Upgrade")
-        parser.set("Upgrade", "AutoCheck", "1" if auto.get() else "0")
-        try:
-            with open(cfg_path, "w", encoding="utf-8") as fh:
-                parser.write(fh)
-        except OSError:
-            pass
+        _write_qmacro_value("Upgrade", "AutoCheck",
+                            "1" if auto.get() else "0")
 
     ttk.Checkbutton(win, text="啟動時自動檢查升級", variable=auto,
                     command=_save_auto).pack(anchor="w", padx=8)
     ttk.Button(win, text="確定", width=12,
                command=win.destroy).pack(pady=(4, 8))
+    win.grab_set()
+    return win
+
+
+# ---------------------------------------------------------------- 輔助程式靜態字串
+# Step14A：Help.exe / Importer.exe / update.exe / wqm.exe 僅靜態解析
+# （strings + PE 資源 STRING/DIALOG/MENU，lang 1028），未執行。
+# 以下原文照證據保留（含原版錯字處加註），推定處明標。
+
+# Help.exe：VB 表單 Big5 標題三條 + UTF-16 URL/ini 鍵；
+# VS_VERSION CompanyName/LegalCopyright=anjian、FileVersion=1.00。
+# 表單含 ShockwaveFlash.ShockwaveFlash 控件（Flash 動畫）與
+# LoadMovie/open；本復刻不內嵌 Flash，改以連結開啟（降級，推定對應）。
+BEGINNER_HELP = {
+    "title": "按鍵精靈-新手幫助",  # 主程式 STRING 62224
+    "topics": ("什麼是小精靈？", "官方視頻教程", "按鍵會員有什麼好處？"),
+    "urls": {
+        "video_manual": "http://zy.anjian.com/videomanual/index.html",
+        "my_macro": "http://www.vrbrothers.com/cn/qmacro/mymacro/mymacro.htm",
+        "bbs": "http://bbs.vrbrothers.com/viewthread.php?tid=113817",
+    },
+    "version": "1.00",
+    "company": "anjian",
+    # qmacro.ini [BeginnerHelpShow] HelpShowState=1 / NewShowState=1；
+    # Help.exe UTF-16 含 \\qmacro.ini、BeginnerHelpShow、NewShowState、
+    # CQMacroMainFrameLastPos/Left/Top（讀主視窗位置，推定）。
+    "ini_section": "BeginnerHelpShow",
+    "ini_keys": ("HelpShowState", "NewShowState"),
+}
+
+
+def beginner_help_defaults():
+    """新手幫助 ini 預設（qmacro.ini 原值皆 1）。"""
+    return {"HelpShowState": True, "NewShowState": True}
+
+
+# Importer.exe：STRING 101-118（lang 1028）原文。
+# STRING 102 原文「按鍵8QMScript」疑為原版錯字（應為按鍵精靈
+# QMScript 目錄），證據字典保留原文，顯示用文字另行修正。
+IMPORTER_STRINGS = {
+    101: "關於 Import(&A)...",
+    102: ("/?\t獲取命令列幫助\n"
+          "/file:<檔路徑>\t導入指定路徑的檔到按鍵8QMScript目錄下\n"
+          "/install\t檢查安裝目錄下的Script資料夾，並將可以導入的檔添加到嚮導中。\n"
+          "/import:<檔路徑>\t導入指定的檔到按鍵8QMScript目錄下\n"),
+    103: "指令檔(*.txt;*.Q)|*.txt;*.Q|命令庫文件(*.qml)|*.qml||",
+    104: "沒有選擇導入的檔！",
+    105: "第%d行:不用轉換:%s",
+    106: "檔成功導入到：%s\r\n用時%d毫秒，轉換成功%d條，轉換失敗%d條",
+    107: "第%d行:%s ==> %s",
+    108: "第%d行:轉換失敗:%s",
+    109: "轉換出錯:%s",
+    110: "開始導入:%s",
+    111: "導入完成",
+    112: "第%d行:不能識別:%s",
+    113: "檔導入成功！",
+    114: ("指令檔%s已經存在\n\n如果您想放棄導入腳本，請選擇“中止”\n\n"
+          "如果您想換個檔案名導入，請選擇“重試”\n\n"
+          "如果您想放棄導入當前腳本，請選擇“忽略”"),
+    115: "指令檔%s不存在！",
+    116: "%s導入失敗",
+    117: "1.可以直接拖進資料夾或檔進行添加。\n2.按兩下檔列表可以直接查看原始檔案。",
+    118: "按兩下檔可以查看導入前後改動",
+}
+# DIALOG 100/130/132/133（400x214 嚮導三步，宋體 9）
+IMPORTER_WIZARD = {
+    "about_title": "關於 Import",
+    "about_version": "Import 1.0 版",       # DIALOG 100
+    "about_copyright": "版權所有 (C) 2010",  # DIALOG 100
+    "file_version": "1.1.0.9541",            # VS_VERSION
+    "description": "QMacro's macro importer.",
+    "steps": ("導入工具嚮導-添加腳本", "導入工具嚮導-正在導入",
+              "導入工具嚮導-完成"),
+    "welcome": ("歡迎使用按鍵精靈腳本導入工具，本工具可以導入.txt、"
+                ".Q和.qml格式的按鍵精靈腳本。"),
+    "add_label": "添加需要導入的腳本",
+    "buttons": ("增加腳本", "增加資料夾", "移除", "全部移除"),
+    "importing": "正在導入",
+    "done": "導入完成",
+    "view_log": "查看日誌檔",
+    "extensions": (".txt", ".Q", ".qml"),
+    "log_file": "Import.log",               # ASCII 字串
+    "progress_format": "%d/%d",             # ASCII 字串（另有 0/%d）
+    # ASCII：Syntconv.dll ConvertScriptFile/SetNotifyHwnd（轉換引擎）、
+    # RefreshMacroList（通知主程式刷新）、IMPORTERRUNING/VxQMRunning
+    # （單例/主程式運行偵測，推定）、TortoiseMerge /base:/theirs:
+    # （STRING 118 按兩下看改動的對比工具，推定）。
+    "convert_dll": "Syntconv.dll",
+    "notify": "RefreshMacroList",
+}
+
+
+def parse_importer_args(argv):
+    """Importer 命令列（STRING 102 + ASCII /CURRENTFOLDER）。
+
+    回傳 dict：help/install/current_folder 布林、file/import 路徑或 None。
+    大小寫不分（ASCII 字串同時有 /IMPORT、/INSTALL 大寫形）。
+    """
+    result = {"help": False, "install": False, "current_folder": False,
+              "file": None, "import": None}
+    for arg in argv or []:
+        text = str(arg)
+        low = text.lower()
+        if low in ("/?", "/help", "-help", "--help"):
+            result["help"] = True
+        elif low == "/install":
+            result["install"] = True
+        elif low == "/currentfolder":
+            result["current_folder"] = True
+        elif low.startswith("/file:"):
+            result["file"] = text[6:]
+        elif low.startswith("/import:"):
+            result["import"] = text[8:]
+    return result
+
+
+def importer_conflict_text(filename):
+    """同名衝突提示（STRING 114）。注意與主程式 STRING 61927 不同：
+    Importer 的「忽略」=放棄導入當前腳本，主程式的「忽略」=覆蓋。"""
+    return IMPORTER_STRINGS[114] % filename
+
+
+def format_import_log(source, dest, elapsed_ms, ok, fail, lines=()):
+    """Import.log 格式（STRING 105-112/110/111 + ASCII 分隔線）。
+
+    lines 為 (行號, 種類, 原文[, 轉換後])，種類：skip/ok/fail/unknown。
+    """
+    out = [IMPORTER_STRINGS[110] % source]
+    for item in lines:
+        lineno, kind, text = item[0], item[1], item[2]
+        if kind == "skip":
+            out.append(IMPORTER_STRINGS[105] % (lineno, text))
+        elif kind == "ok":
+            out.append(IMPORTER_STRINGS[107] % (lineno, text, item[3]))
+        elif kind == "fail":
+            out.append(IMPORTER_STRINGS[108] % (lineno, text))
+        elif kind == "unknown":
+            out.append(IMPORTER_STRINGS[112] % (lineno, text))
+    out.append(IMPORTER_STRINGS[106] % (dest, elapsed_ms, ok, fail))
+    out.append(IMPORTER_STRINGS[111])
+    out.append("-" * 84)  # ASCII 字串分隔線（84 個 '-'）
+    return "\r\n".join(out)
+
+
+# update.exe：STRING 105 唯一中文訊息；ASCII PatchUpgradeProfile.INI、
+# update\\ 目錄、.bak、[Files]/MainAppName 鍵、QMRunning（主程式運行
+# 偵測，推定）、'"%s%s" -%s'（重啟主程式命令格式，推定）。
+# VS_VERSION：QMacro's updater / Updater 1.0.0.1 / (C) 2013。
+UPDATER = {
+    "error": "發生錯誤，檔更新失敗。",   # STRING 105
+    "profile": "PatchUpgradeProfile.INI",
+    "staging_dir": "update\\",
+    "backup_suffix": ".bak",
+    "profile_section": "Files",
+    "profile_main_app_key": "MainAppName",
+    "version": "1.0.0.1",
+    "description": "QMacro's updater",
+}
+# 主程式 STRING 未用升級訊息（對應 update 流程，推定對應關係）
+UPGRADE_MESSAGES = {
+    "offline": "網路連接失敗，無法升級，請確定您可以上網，稍後重試。",  # 62104
+    "available": "已檢測到新版本，點擊下面的“升級”按鈕開始升級",        # 62105
+    "latest": "當前已經是最新版本，不需要升級",                          # 62106
+    "bad_package": "#1027：升級檔出錯，請重新啟動軟體升級或訪問官方網站下載最新版本使用。",  # 62107
+    "downloaded": "升級檔下載完畢。點擊“確認”按鈕後，將關閉按鍵精靈並安裝最新版本",      # 62117
+    "download_error": "下載發生錯誤，請關閉按鍵精靈後重試！",              # 117
+}
+
+
+def upgrade_status_text(state):
+    """升級狀態文字；未知狀態回 update.exe STRING 105 錯誤訊息。"""
+    return UPGRADE_MESSAGES.get(state, UPDATER["error"])
+
+
+# wqm.exe（網頁按鍵精靈）：DIALOG 241 關於、MENU 176/190/215/249、
+# DIALOG 191/205/216/220/228/266、STRING 103-151/208/61447-61498、
+# .rdata UTF-16 URL 與 IPC 名。VS_VERSION Web Quick Macro。
+WQM = {
+    "about_title": "關於WQM",
+    "version": "1.20.691",               # DIALOG 241 版本號：1.20.691
+    "version_short": "WQM 1.20",         # STRING 128
+    "copyright": ("Copyright (c) 2009-2012 vrBrothers.com 保留所有權利\n"
+                  "WQM（網頁按鍵精靈）是按鍵精靈旗下作品"),
+    "urls": {
+        "index": "http://www.vrbrothers.com/cn/wqm/index.htm",
+        "help": "http://www.vrbrothers.com/cn/wqm/help.htm",
+        "get_script": "http://www.vrbrothers.com/cn/wqm/getscript.htm",
+        "navi": "http://www.vrbrothers.com/cn/wqm/navi.htm",
+        "baidu": "http://www.baidu.com/baidu?word=",
+        "google": ("http://www.google.cn/search?client=pub-1493862618766358"
+                   "&forid=1&ie=&oe=UTF-8&hl=zh-CN&q="),
+    },
+    "search_labels": ("點這裡用 百度 搜索", "點這裡用 穀歌 搜索"),  # STRING 208/110
+    # STRING 149-151；MENU 249 第二項作「調試模式」、MENU 190 作
+    # 「開發模式」，兩處原文並存（非筆誤修正對象）。
+    "modes": ("瀏覽模式", "開發模式", "運行模式"),
+    "tray_modes": ("瀏覽模式", "調試模式", "運行模式"),
+    "ini_file": "WQM.ini",
+    "picker": "picker.exe",              # MENU 215 抓點抓色（推定啟動 picker）
+    "ipc": ("GetMacroList", "RunMacro", "AddMacroContent",
+            "RefreshMacroList"),
+    # .rdata 模板：WQM 運行腳本前先綁定主程式進程
+    "bind_template": ('ProcessID=Plugin.Web.Bind("%s.exe")\n'
+                      "Delay 2000\n"
+                      "If ProcessID=0 then\n"
+                      '  MessageBox "%s"\n'
+                      "  EndScript\n"
+                      "End If"),
+    "messages": {
+        "already_running": "WQM正在運行！",          # STRING 127
+        "not_running": "網頁按鍵精靈沒有運行",        # STRING 137
+        "info_title": "WQM資訊提示",                 # STRING 138
+        "script_started": "腳本開始運行",            # STRING 139
+        "script_stopped": "腳本停止運行",            # STRING 140
+        "download_done": "腳本下載完成",             # STRING 142
+        "download_fail": "下載失敗",                 # STRING 143
+        "wait_page": "請先耐心等待當前頁面載入完全!",  # STRING 109
+        "bind_first": "請先綁定按鍵精靈目錄後再開始錄製",  # STRING 119
+        "bind_wrong": "您選擇的不是按鍵精靈目錄，綁定按鍵精靈失敗",  # 61491
+        "empty_name": "腳本名不能為空",              # STRING 123
+    },
+    # DIALOG 216 設置錄製模式
+    "record_modes": {
+        "web": ("網頁模式",
+                "用HTML元素控制的方式來錄製，精確度最高，"
+                "但對於帶有FLASH的頁面是無法生效。"),
+        "simulate": ("模擬模式",
+                     "純粹依靠鍵盤滑鼠的操作來錄製，模擬度最高，"
+                     "重播精度不如網頁模式，支援最小化後臺操作。"),
+        "options": ("記錄鍵盤操作", "記錄滑鼠點擊", "記錄滑鼠軌跡"),
+        "simulate_settings": "模擬模式錄製設定",
+    },
+}
+
+
+def wqm_bind_script(exe_name, fail_message):
+    """WQM 綁定腳本模板（.rdata UTF-16 原文，%s 為進程名/失敗訊息）。"""
+    return WQM["bind_template"] % (exe_name, fail_message)
+
+
+# 主程式 STRING 未用：幫助主題路徑（62059-62113，::\\ 為原版
+# 本機幫助根目錄寫法）與編輯器小技巧（61892，編輯器已用其熱鍵，
+# 全文此前未入 qm_help）。
+HELP_TOPICS = {
+    "intro": "::\\intro-qmacro.htm",                              # 62059
+    "mouse_howto": "::\\commandpanel\\mouse\\howtouse9.html",      # 62063
+    "mouse_example": "::\\commandpanel\\mouse\\example9.html",    # 62064
+    "control_howto": "::\\commandpanel\\control\\howtouse9.html",  # 62065
+    "control_example": "::\\commandpanel\\control\\example9.html",  # 62066
+    "other_howto": "::\\commandpanel\\other\\howtouse9.html",      # 62067
+    "other_example": "::\\commandpanel\\other\\example9.html",    # 62068
+    "vbs_howto": "::\\commandpanel\\vbs\\howtouse.html",           # 62069
+    "vbs_example": "::\\commandpanel\\vbs\\example.html",          # 62070
+    "plugin_howto": "::\\commandpanel\\plugin\\howtouse9.html",    # 62071
+    "plugin_example": "::\\commandpanel\\plugin\\example9.html",  # 62072
+    "shield": "::\\manual\\maindlg_bar_magicsheild.html",         # 62074
+    "setup": "::\\manual\\maindlg_bar_setup9.html",               # 62075
+    "flash_tutorial": "::\\manual\\flashjc0002.html",             # 62077
+    "attachment": "::\\manual\\attachment9.html",                 # 62078
+    "get_position": "::\\manual\\getposition.htm",                # 62079
+    "keyboard_howto": "::\\commandpanel\\keyboard\\howtouse9.html",    # 62109
+    "keyboard_example": "::\\commandpanel\\keyboard\\example9.html",  # 62110
+    "emulation_type": "::\\manual\\emulationtype9.html",          # 62111
+    "colorpic_howto": "::\\commandpanel\\colorpic\\howtouse9.html",    # 62112
+    "colorpic_example": "::\\commandpanel\\colorpic\\example9.html",  # 62113
+    "chm": "qmacro.chm",                                          # STRING 140
+}
+
+
+def show_beginner_help(parent):
+    """新手幫助窗口（Help.exe 三主題 + STRING 62224 標題）。
+
+    主題按鈕以系統瀏覽器開原版 URL（原版內嵌 Flash/網頁，降級）；
+    勾選存 qmacro.ini [BeginnerHelpShow] 原版鍵（Step14K；
+    勾選顯示文字無原版證據，依鍵名推定）。
+    """
+    import configparser
+    import os
+    import tkinter as tk
+    import webbrowser
+    from tkinter import ttk
+    win = tk.Toplevel(parent)
+    win.title(BEGINNER_HELP["title"])
+    win.resizable(False, False)
+    win.transient(parent)
+    try:
+        import qm_icons
+        qm_icons.set_window_icon(win, "help")
+    except Exception:
+        pass
+    urls = (BEGINNER_HELP["urls"]["my_macro"],
+            BEGINNER_HELP["urls"]["video_manual"],
+            BEGINNER_HELP["urls"]["bbs"])
+    for topic, url in zip(BEGINNER_HELP["topics"], urls):
+        ttk.Button(win, text=topic, width=32,
+                   command=lambda u=url: webbrowser.open(u)).pack(
+                       padx=16, pady=6)
+    defaults = beginner_help_defaults()
+    labels = {"HelpShowState": "啟動時顯示新手幫助（推定）",
+              "NewShowState": "顯示新功能提示（推定）"}
+    for key in BEGINNER_HELP["ini_keys"]:
+        raw = _read_qmacro_value(BEGINNER_HELP["ini_section"], key,
+                                 "1" if defaults[key] else "0")
+        var = tk.BooleanVar(value=str(raw).strip()
+                            not in ("0", "False", "false"))
+
+        def _save(k=key, v=var):
+            _write_qmacro_value(BEGINNER_HELP["ini_section"], k,
+                                "1" if v.get() else "0")
+
+        ttk.Checkbutton(win, text=labels[key], variable=var,
+                        command=_save).pack(anchor="w", padx=16)
+    ttk.Button(win, text="確定", width=12,
+               command=win.destroy).pack(pady=(8, 12))
+    win.grab_set()
+    return win
+
+
+def show_wqm_info(parent):
+    """網頁按鍵精靈 WQM 資訊窗（Step14K A接線）：關於/模式/錄製模式/
+    訊息/綁定模板照 WQM 靜態證據；原版 wqm.exe 本體未復刻，
+    連結以系統瀏覽器開啟（降級明說）。"""
+    import tkinter as tk
+    import webbrowser
+    from tkinter import ttk
+    win = tk.Toplevel(parent)
+    win.title(WQM["about_title"])
+    win.transient(parent)
+    try:
+        import qm_icons
+        qm_icons.set_window_icon(win, "app")
+    except Exception:
+        pass
+    ttk.Label(win, text="%s  版本號 %s" % (WQM["version_short"],
+                                           WQM["version"])).pack(
+        anchor="w", padx=16, pady=(12, 2))
+    ttk.Label(win, text=WQM["copyright"], justify="left").pack(
+        anchor="w", padx=16, pady=2)
+    ttk.Label(win, text="模式：%s（托盤選單作 %s）" % (
+        "/".join(WQM["modes"]), "/".join(WQM["tray_modes"])),
+        justify="left").pack(anchor="w", padx=16, pady=2)
+    for _key in ("web", "simulate"):
+        name, desc = WQM["record_modes"][_key]
+        ttk.Label(win, text="%s：%s" % (name, desc), wraplength=520,
+                  justify="left").pack(anchor="w", padx=16, pady=2)
+    ttk.Label(win, text="錄製選項：%s" % "、".join(
+        WQM["record_modes"]["options"])).pack(anchor="w", padx=16, pady=2)
+    text = tk.Text(win, width=72, height=8, wrap="word")
+    text.insert("1.0", "綁定腳本模板（WQM .rdata 原文）：\n"
+                + wqm_bind_script("瀏覽器進程名",
+                                  WQM["messages"]["bind_wrong"])
+                + "\n\n本復刻版未內含 wqm.exe 本體；網頁腳本請用"
+                  "Plugin.Web 命令（需 Chrome 除錯埠）。")
+    text.configure(state="disabled")
+    text.pack(padx=16, pady=8)
+    bar = ttk.Frame(win)
+    bar.pack(pady=(0, 12))
+    for label, url in (("WQM首頁", WQM["urls"]["index"]),
+                       ("WQM幫助", WQM["urls"]["help"]),
+                       ("獲取腳本", WQM["urls"]["get_script"])):
+        ttk.Button(bar, text=label,
+                   command=lambda u=url: webbrowser.open(u)).pack(
+            side="left", padx=4)
+    ttk.Button(bar, text="確定", width=12,
+               command=win.destroy).pack(side="left", padx=4)
+    win.bind("<Escape>", lambda _e: win.destroy())
     win.grab_set()
     return win

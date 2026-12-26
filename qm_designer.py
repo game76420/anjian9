@@ -129,6 +129,114 @@ DEFAULT_DESIGN = {"title": "腳本設置", "width": 605, "height": 246,
                   "form_name": "Form1", "visible": "是", "enabled": "是",
                   "bg": "F0F0F0", "controls": []}
 
+# Step14 工人H：video5_designer.mp4 逐控件屬性欄（f002-f063，秒數見清單4_H）
+# 每型：基本區額外欄、其他區欄位 (key, 欄名, 種類, 預設)
+# 種類 text/combo:選項/color/font；進度條影片未建立，預設為 VB 推定。
+_FONT = "MS Sans Serif(8)"
+_OTHER = {
+    "label": [("fg", "文字顏色", "color", "000000"),
+              ("bg", "背景顏色", "color", "F0F0F0"),
+              ("font", "字體", "font", _FONT),
+              ("bgstyle", "背景樣式", "combo:0-透明|1-不透明", "1-不透明"),
+              ("autosize", "自動大小", "combo:是|否", "否")],
+    "input": [("fg", "文字顏色", "color", "000000"),
+              ("bg", "背景顏色", "color", "FFFFFF"),
+              ("font", "字體", "font", _FONT),
+              ("align", "文本對齊", "combo:0-左對齊|1-右對齊|2-居中", "0-左對齊"),
+              ("password", "密碼", "combo:是|否", "否"),
+              ("multiline", "多行輸入", "combo:是|否", "否")],
+    "button": [("font", "字體", "font", _FONT)],
+    "radio": [("bg", "背景顏色", "color", "F0F0F0"),
+              ("font", "字體", "font", _FONT),
+              ("checked", "選中", "combo:是|否", "否")],
+    "check": [("bg", "背景顏色", "color", "F0F0F0"),
+              ("font", "字體", "font", _FONT),
+              ("checked", "選中", "combo:是|否", "否")],
+    "group": [("fg", "文字顏色", "color", "000000"),
+              ("bg", "背景顏色", "color", "F0F0F0"),
+              ("font", "字體", "font", _FONT)],
+    "picture": [],
+    "combo": [("bg", "背景顏色", "color", "FFFFFF"),
+              ("font", "字體", "font", _FONT),
+              ("initial", "初始選項", "text", "-1")],
+    "tab": [("font", "字體", "font", _FONT)],   # 選項區另列（見 _prop_layout）
+    "container": [("fg", "文字顏色", "color", "000000"),
+                  ("bg", "背景顏色", "color", "F0F0F0"),
+                  ("font", "字體", "font", _FONT),
+                  ("browse_style", "瀏覽樣式", "combo:0-文件|1-框架", "1-框架")],
+    "timer": [("interval", "時間間隔", "text", "0")],
+    "slider": [("max", "最大值", "text", "10"), ("min", "最小值", "text", "0"),
+               ("pos", "位置", "text", "0"), ("freq", "滑動頻率", "text", "1"),
+               ("direction", "方向", "combo:水準|垂直", "水準")],
+    # 進度條：video5 未建立（f052 滑塊後 f053 直接選列表框），VB 預設推定
+    "progress": [("max", "最大值", "text", "100"),
+                 ("min", "最小值", "text", "0"),
+                 ("pos", "位置", "text", "0")],
+    "list": [("fg", "文字顏色", "color", "000000"),
+             ("bg", "背景顏色", "color", "FFFFFF"),
+             ("font", "字體", "font", _FONT)],
+    "hotkey": [("fg", "文字顏色", "color", "000000"),
+               ("bg", "背景顏色", "color", "FFFFFF"),
+               ("font", "字體", "font", _FONT)],
+    "browse": [("fg", "文字顏色", "color", "000000"),
+               ("bg", "背景顏色", "color", "FFFFFF"),
+               ("font", "字體", "font", _FONT),
+               ("browse_style", "瀏覽樣式", "combo:0-文件|1-框架", "0-文件"),
+               ("filter", "過濾條件", "text", "所有檔|*.*")],
+}
+# 基本區第三欄起（名稱/顯示/有效之後）：(key, 欄名)
+_BASIC_EXTRA = {
+    "label": ("text", "標題"), "button": ("text", "標題"),
+    "radio": ("text", "標題"), "check": ("text", "標題"),
+    "group": ("text", "標題"), "container": ("text", "標題"),
+    "input": ("text", "文本"), "picture": ("value", "圖像路徑"),
+    "combo": ("options", "選項列表"), "list": ("options", "選項列表"),
+    "hotkey": ("value", "熱鍵"), "browse": ("value", "路徑"),
+}
+
+
+def default_props(ctype):
+    """video5 屬性欄預設值 dict（不含名稱/位置）。"""
+    return {key: default for key, _label, _kind, default
+            in _OTHER.get(ctype, [])}
+
+
+def prop_layout(ctype):
+    """屬性樹分組：[(分組, [(key,欄名,種類),...]), ...] 照 video5 幀。"""
+    if ctype == "form":
+        return [("基本", [("name", "名稱", "text"),
+                          ("visible", "顯示", "combo:是|否"),
+                          ("enabled", "有效", "combo:是|否")]),
+                ("位置", [("x", "左邊", "text"), ("y", "上邊", "text"),
+                          ("w", "寬度", "text"), ("h", "高度", "text")]),
+                ("其他", [("bg", "背景顏色", "color")])]
+    basic = [("name", "名稱", "text"), ("visible", "顯示", "combo:是|否")]
+    if ctype != "timer":      # Timer 基本只有名稱/有效（f048）
+        basic.append(("enabled", "有效", "combo:是|否"))
+    else:
+        basic = [("name", "名稱", "text"), ("enabled", "有效", "combo:是|否")]
+    if ctype in _BASIC_EXTRA:
+        key, label = _BASIC_EXTRA[ctype]
+        kind = "options" if key == "options" else "text"
+        basic.append((key, label, kind))
+    if ctype == "timer":      # 位置只有左邊/上邊/顯示順序（f048）
+        pos = [("x", "左邊", "text"), ("y", "上邊", "text"),
+               ("order", "顯示順序", "text")]
+    else:
+        pos = [("x", "左邊", "text"), ("y", "上邊", "text"),
+               ("w", "寬度", "text"), ("h", "高度", "text"),
+               ("order", "顯示順序", "text")]
+    sections = [("基本", basic), ("位置", pos)]
+    if ctype == "tab":        # 選項區在其他之前（f040）
+        sections.append(("選項", [("page_name", "選項頁名", "text"),
+                                  ("page_index", "選項頁號", "text"),
+                                  ("page_count", "選項頁數", "text"),
+                                  ("custom", "自定義", "text")]))
+    other = [(k, label, kind) for k, label, kind, _d in _OTHER.get(ctype, [])]
+    if other:
+        sections.append(("其他", other))
+    return sections
+
 
 def _to_float(value, fallback=0.0):
     try:
@@ -195,6 +303,16 @@ def parse_design(qscript):
         for key in ("visible", "enabled", "bg"):
             if ctrl.get(key):
                 item[key] = str(ctrl[key])
+        # Step14H：屬性欄 props（文字顏色/字體/選中等）往返保留，缺值補預設
+        props = default_props(ctrl["type"])
+        if isinstance(ctrl.get("props"), dict):
+            props.update({str(k): str(v)
+                          for k, v in ctrl["props"].items()})
+        if item.get("bg") and "bg" in props:
+            props["bg"] = item["bg"]
+        item["props"] = props
+        if props.get("bg"):
+            item["bg"] = props["bg"]
         # whatsnew 9.21 重名控件問題：讀回時同名自動改名，避免表單值互蓋
         if not item["name"] or any(c["name"] == item["name"]
                                    for c in design["controls"]):
@@ -239,7 +357,9 @@ def _q_literal(value):
         return "1" if value else "0"
     if isinstance(value, (int, float)):
         return repr(value)
-    return '"%s"' % str(value).replace('"', '""')
+    # 換行以 & vbCrLf & 串接，舊版原樣嵌入使賦值句斷行失效
+    parts = str(value).replace('"', '""').split("\n")
+    return " & vbCrLf & ".join('"%s"' % part.rstrip("\r") for part in parts)
 
 
 def form_values_to_code(values):
@@ -250,6 +370,10 @@ def form_values_to_code(values):
             continue
         if not re.fullmatch(r"[^\s=<>+\-*/\\&(),.\"]+", str(name)):
             continue
+        if str(name)[0].isdigit() or str(name).lower() in (
+                "if", "then", "else", "end", "for", "next", "while",
+                "sub", "function", "event", "dim", "call", "goto"):
+            continue  # 關鍵字/數字開頭不可作變數名
         lines.append("%s = %s" % (name, _q_literal(value)))
     return "\n".join(lines)
 
@@ -261,9 +385,13 @@ def prepare_run_code(qscript, values):
     event = (values or {}).get("_event") or ""
     suffix = ""
     if event and "." in event:
-        btn, _, evt = event.partition(".")
-        pattern = re.compile(r"(?im)^(\s*)Event\s+%s\.%s\b"
-                             % (re.escape(btn), re.escape(evt)))
+        # _event 為「控件名.事件」；腳本範本為 Event Form1.控件名.事件
+        # （設計器 _event_menu），舊版只比對 Event 控件名.事件永不命中
+        btn, _, evt = event.rpartition(".")
+        btn = btn.rpartition(".")[2] or btn
+        pattern = re.compile(
+            r"(?im)^(\s*)Event\s+(?:[A-Za-z_]\w*\.)?%s\.%s\b"
+            % (re.escape(btn), re.escape(evt)))
         match = pattern.search(code)
         if match:
             code = pattern.sub(r"\1Sub %s_%s" % (btn, evt), code, count=1)
@@ -285,13 +413,19 @@ class _SetupForm(tk.Toplevel):
         self._vars = {}
         self._pending_event = ""   # command.xml 界面事件（確定時帶出）
         self.title(self.design["title"])
-        self.configure(bg=COLOR_BG)
+        _bg = "#" + str(self.design.get("bg") or "F0F0F0").lstrip("#")
+        try:
+            self.configure(bg=_bg)  # 屬性面板背景顏色（舊版忽略）
+        except tk.TclError:
+            _bg = COLOR_BG
+            self.configure(bg=COLOR_BG)
+        self._form_bg = _bg
         set_window_icon(self)
         self._icon_refs = []
         self.transient(parent)
         self.resizable(False, False)
-        body = ttk.Frame(self, width=self.design["width"],
-                         height=self.design["height"])
+        body = tk.Frame(self, width=self.design["width"], bg=self._form_bg,
+                        height=self.design["height"])
         body.pack(padx=8, pady=8)
         body.pack_propagate(False)
         values = values or {}
@@ -317,17 +451,48 @@ class _SetupForm(tk.Toplevel):
 
     def _place(self, body, ctrl, values, radio_groups):
         ctype, name = ctrl["type"], ctrl["name"]
+        if str(ctrl.get("visible", "是")) in ("否", "0", "False", "false"):
+            # 隱藏控件不顯示，但值仍回傳供腳本使用
+            if ctype not in ("radio",):
+                var = tk.StringVar(value=str(values.get(
+                    name, ctrl.get("value", ""))))
+                self._vars[name] = var
+            else:
+                self._radio_vars = getattr(self, "_radio_vars", {})
+                self._radio_vars[name] = tk.StringVar(value="")
+            return
         x, y, w, h = ctrl["x"], ctrl["y"], ctrl["w"], ctrl["h"]
         default = values.get(name, ctrl.get("value", ""))
+        props = dict(default_props(ctype))
+        if isinstance(ctrl.get("props"), dict):
+            props.update(ctrl["props"])
+        _fg = "#" + str(props.get("fg") or "000000").lstrip("#")
+        _cbg = "#" + str(props.get("bg") or "F0F0F0").lstrip("#")
         widget = None
         if ctype == "label":
-            widget = ttk.Label(body, text=ctrl["text"], font=FONT)
+            widget = tk.Label(body, text=ctrl["text"], font=FONT, fg=_fg,
+                              bg=self._form_bg if str(props.get(
+                                  "bgstyle", "")).startswith("0") else _cbg,
+                              anchor="w")
             widget.bind("<Button-1>",
                         lambda _e, n=name: self._note_event(n, "Click"))
         elif ctype == "input":
+            if name not in values and not default:
+                default = ctrl.get("text", "")   # 文本欄即預設內容（f010）
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
-            widget = ttk.Entry(body, textvariable=var, font=FONT)
+            _justify = {"1": "right", "2": "center"}.get(
+                str(props.get("align", "0"))[:1], "left")
+            if str(props.get("multiline")) == "是":
+                widget = tk.Text(body, font=FONT, fg=_fg, bg=_cbg)
+                widget.insert("1.0", str(default))
+                widget.bind("<FocusOut>", lambda _e, t=widget, v=var:
+                            v.set(t.get("1.0", "end-1c")))
+            else:
+                widget = tk.Entry(body, textvariable=var, font=FONT, fg=_fg,
+                                  bg=_cbg, justify=_justify,
+                                  show="*" if str(props.get(
+                                      "password")) == "是" else "")
             widget.bind("<FocusOut>",
                         lambda _e, n=name: self._note_event(n, "Change"))
             widget.bind("<Return>",
@@ -336,7 +501,8 @@ class _SetupForm(tk.Toplevel):
             widget = ttk.Button(body, text=ctrl["text"] or name,
                                 command=lambda n=name: self._button(n))
         elif ctype == "check":
-            var = tk.BooleanVar(value=str(default) not in ("", "0", "False"))
+            var = tk.BooleanVar(value=str(default) not in ("", "0", "False", "false", "否", "No")
+                                or str(props.get("checked")) == "是")
             self._vars[name] = var
             widget = ttk.Checkbutton(
                 body, text=ctrl["text"], variable=var,
@@ -347,7 +513,8 @@ class _SetupForm(tk.Toplevel):
             if group_key not in radio_groups:
                 radio_groups[group_key] = tk.StringVar(value="")
             var = radio_groups[group_key]
-            if str(values.get(name, "")) in ("1", "True"):
+            if str(values.get(name, "")) in ("1", "True") or \
+                    (name not in values and str(props.get("checked")) == "是"):
                 var.set(name)
             self._radio_vars = getattr(self, "_radio_vars", {})
             self._radio_vars[name] = var
@@ -355,9 +522,16 @@ class _SetupForm(tk.Toplevel):
                 body, text=ctrl["text"], variable=var, value=name,
                 command=lambda n=name: self._note_event(n, "Click"))
         elif ctype == "combo":
+            if name not in values:
+                try:
+                    _init = int(props.get("initial", -1))
+                except (TypeError, ValueError):
+                    _init = -1
+                default = (ctrl["options"][_init] if 0 <= _init
+                           < len(ctrl["options"]) else "")
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
-            widget = ttk.Combobox(body, textvariable=var,
+            widget = ttk.Combobox(body, textvariable=var, state="readonly",
                                   values=ctrl["options"], font=FONT)
             widget.bind("<<ComboboxSelected>>",
                         lambda _e, n=name: self._note_event(
@@ -371,9 +545,28 @@ class _SetupForm(tk.Toplevel):
             if pic_path and os.path.isfile(pic_path):
                 try:
                     img = tk.PhotoImage(master=self, file=pic_path)
-                    self._icon_refs.append(img)
                 except Exception:
                     img = None
+                    try:  # BMP（附件圖主格式）tk 不直接吃：轉 PPM
+                        from qm_tools import _parse_bmp_simple
+                        with open(pic_path, "rb") as _fh:
+                            _w, _h, _data = _parse_bmp_simple(_fh.read())
+                        _rows = []
+                        for _y in range(_h):
+                            _row = bytearray()
+                            for _x in range(_w):
+                                _i = (_y * _w + _x) * 3
+                                _row += bytes((_data[_i + 2], _data[_i + 1],
+                                               _data[_i]))
+                            _rows.append(bytes(_row))
+                        img = tk.PhotoImage(
+                            master=self,
+                            data=b"P6\n%d %d\n255\n" % (_w, _h)
+                            + b"".join(_rows))
+                    except Exception:
+                        img = None
+                if img is not None:
+                    self._icon_refs.append(img)
             if img is not None:
                 widget = tk.Label(body, image=img, bg="white",
                                   relief="sunken", borderwidth=1)
@@ -400,18 +593,25 @@ class _SetupForm(tk.Toplevel):
             widget = ttk.Frame(body, relief="groove", borderwidth=1)
         elif ctype == "timer":
             # 定時器在設置表單僅顯示週期（事件於腳本運行時觸發，推定）
-            widget = ttk.Label(body, text="定時器 %sms" % (default or "1000"),
+            widget = ttk.Label(body, text="定時器 %sms" % (
+                props.get("interval") or default or "0"),
                                font=FONT_SMALL)
         elif ctype == "slider":
-            var = tk.DoubleVar(value=_to_float(default, 50))
+            _min = _to_float(props.get("min"), 0)
+            _max = _to_float(props.get("max"), 10)
+            var = tk.DoubleVar(value=_to_float(
+                default if str(default) != "" else props.get("pos"), 0))
             self._vars[name] = var
-            widget = ttk.Scale(body, from_=0, to=100, variable=var,
-                               orient="horizontal")
+            widget = ttk.Scale(body, from_=_min, to=_max, variable=var,
+                               orient="vertical" if str(props.get(
+                                   "direction")) == "垂直" else "horizontal")
             widget.bind("<ButtonRelease-1>",
                         lambda _e, n=name: self._note_event(n, "Slide"))
         elif ctype == "progress":
-            widget = ttk.Progressbar(body, maximum=100,
-                                     value=_to_float(default, 50))
+            widget = ttk.Progressbar(
+                body, maximum=_to_float(props.get("max"), 100),
+                value=_to_float(default if str(default) != ""
+                                else props.get("pos"), 0))
         elif ctype == "list":
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
@@ -439,14 +639,37 @@ class _SetupForm(tk.Toplevel):
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
             widget = ttk.Frame(body)
+            def _browse(v=var, props=props):
+                if str(props.get("browse_style", "")).startswith("1"):
+                    picked = filedialog.askdirectory(
+                        parent=self, title="瀏覽框")
+                else:
+                    _ft = []
+                    _parts = str(props.get("filter") or "").split("|")
+                    for _i in range(0, len(_parts) - 1, 2):
+                        _ft.append((_parts[_i], _parts[_i + 1]))
+                    picked = filedialog.askopenfilename(
+                        parent=self, title="瀏覽框",
+                        filetypes=_ft or [("所有檔", "*.*")])
+                if picked:
+                    v.set(picked)
             ttk.Button(widget, text="瀏覽...", width=8,
-                       command=lambda v=var: v.set(
-                           filedialog.askopenfilename() or v.get())).pack(
+                       command=_browse).pack(
                 side="right")
             ttk.Entry(widget, textvariable=var, font=FONT).pack(
                 side="left", fill="x", expand=True)
         if widget is not None:
             widget.place(x=x, y=y, width=w, height=h)
+            if str(ctrl.get("enabled", "是")) in ("否", "0", "False", "false"):
+                try:
+                    widget.configure(state="disabled")  # 有效=否（舊版忽略）
+                except tk.TclError:
+                    pass
+            # 無 var 的控件（標籤/按鈕/組合框/容器/定時器/進度條/圖像）
+            # 也回傳預設值，腳本引用控件名不落空
+            if name not in self._vars and ctype != "radio":
+                self._vars[name] = tk.StringVar(
+                    value=str(values.get(name, ctrl.get("value", ""))))
 
     def _note_event(self, name, event):
         """記錄界面事件（command.xml：Click/Change/SelectChange/Slide/
@@ -457,7 +680,14 @@ class _SetupForm(tk.Toplevel):
     def _capture_hotkey(self, event, var, name):
         if event.keysym not in ("Shift_L", "Shift_R", "Control_L",
                                 "Control_R", "Alt_L", "Alt_R"):
-            var.set(event.keysym)
+            mods = []
+            if event.state & 0x4:
+                mods.append("Ctrl")
+            if event.state & 0x8:
+                mods.append("Alt")
+            if event.state & 0x1:
+                mods.append("Shift")
+            var.set("+".join(mods + [event.keysym]))  # 保留修飾鍵
             self._note_event(name, "Hotkey")
         return "break"
 
@@ -513,7 +743,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.on_exit = on_exit
         self.design = parse_design(qscript)
         self._pending_type = None
-        self._selected = None        # controls 索引
+        self._selected = None        # controls 索引（主選取）
+        self._selected_set = set()   # Shift 多選（對齊/等寬/間距用）
         self._drag = None            # (索引, dx, dy)
         self._clipboard = None       # MENU 473 剪下/複製/貼上
         self._history = []
@@ -525,12 +756,19 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     # ---------- 版面（Step13 照原版截圖 designer_original_chang.png）
     _OX, _OY = 30, 28          # 畫布內窗體左上偏移（標尺區）
     _EN = {"form": "Form", "label": "Label", "input": "InputBox",
-           "button": "Button", "radio": "OptionBox", "check": "CheckBox",
+           "button": "Button", "radio": "OptionBox", "check": "Checkbox",
            "group": "GroupBox", "picture": "PictureBox",
            "combo": "ComboBox", "tab": "TabControl",
            "container": "Container", "timer": "Timer", "slider": "Slider",
            "progress": "ProgressBar", "list": "ListBox",
            "hotkey": "Hotkey", "browse": "BrowseBox"}
+    # video5 底部幫助標題中文（f005-f063；與工具箱名不同者照原版）
+    _HELP_ZH = {"form": "窗體", "label": "標籤", "input": "輸入框",
+                "button": "按鈕", "radio": "單選框", "check": "多選框",
+                "group": "下拉式列表方塊", "picture": "圖像",
+                "combo": "下拉清單", "tab": "選項卡", "container": "容器",
+                "timer": "計時器", "slider": "滑塊", "progress": "進度條",
+                "list": "清單方塊", "hotkey": "熱鍵", "browse": "瀏覽框"}
     # command.xml 界面事件（GroupBox/Container/ProgressBar/BrowseBox 無事件）
     _EVENTS = {"form": ["Load"], "label": ["Click"], "input": ["Change"],
                "button": ["Click"], "radio": ["Click"], "check": ["Click"],
@@ -575,7 +813,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             btn = tk.Button(toolbox, text=" " + label, image=img or "",
                             compound="left", anchor="w", relief="flat",
                             bg="white", activebackground="#cce8ff",
-                            font=FONT_SMALL, padx=8, pady=2, cursor="hand2",
+                            font=FONT_SMALL, padx=8, pady=3, cursor="hand2",
                             command=lambda t=ctype: self._pick_tool(t))
             btn.pack(fill="x")
             if ctype:
@@ -617,12 +855,13 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._btn_delete = icon_btn("side_delete", "刪除選取控件",
                                     self._delete_selected)
         sep()
-        icon_btn("side_cut", "剪下", self.cut_selected)
-        icon_btn("side_copy", "複製", self.copy_selected)
-        icon_btn("side_paste", "貼上", lambda: self.paste_control())
+        self._btn_cut = icon_btn("side_cut", "剪下", self.cut_selected)
+        self._btn_copy = icon_btn("side_copy", "複製", self.copy_selected)
+        self._btn_paste = icon_btn("side_paste", "貼上",
+                                   lambda: self.paste_control())
         sep()
-        icon_btn("side_undo", "撤銷", self._undo)
-        icon_btn("side_redo", "重做", self._redo)
+        self._btn_undo = icon_btn("side_undo", "撤銷", self._undo)
+        self._btn_redo = icon_btn("side_redo", "重做", self._redo)
         sep()
         # 對齊組（原圖灰色小圖示）：左/水平置中/右/上/垂直置中/下
         for kind, tip in (("left", "左對齊"), ("hcenter", "水平置中對齊"),
@@ -633,13 +872,13 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         # 等寬/等高/等大小/水平居中/垂直居中（多選功能，單選時灰色同原圖）
         for kind, tip in (("eqw", "等寬"), ("eqh", "等高"),
                           ("eqboth", "等大小")):
-            self._align_btn(top, kind, tip, None)
+            self._align_btn(top, kind, tip, lambda k=kind: self._align(k))
         sep()
         for kind, tip in (("hcenter", "水平居中"), ("vcenter", "垂直居中")):
             self._align_btn(top, kind, tip, lambda k=kind: self._align(k))
         sep()
         for kind, tip in (("hspace", "水平間距"), ("vspace", "垂直間距")):
-            self._align_btn(top, kind, tip, None)
+            self._align_btn(top, kind, tip, lambda k=kind: self._align(k))
         # ---- 中：畫布（白底＋605x246 窗體＋標尺箭頭）
         center = tk.Frame(self, bg="white", highlightthickness=1,
                           highlightbackground="#c6c6c6")
@@ -649,9 +888,14 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Button-1>", self._canvas_click)
         self.canvas.bind("<B1-Motion>", self._canvas_drag)
-        self.canvas.bind("<ButtonRelease-1>",
-                         lambda _e: setattr(self, "_drag", None))
+        self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
         self.canvas.bind("<Delete>", lambda _e: self._delete_selected())
+        self.canvas.bind("<Control-z>", lambda _e: self._undo())
+        self.canvas.bind("<Control-y>", lambda _e: self._redo())
+        for _keysym, _dx, _dy in (("Left", -1, 0), ("Right", 1, 0),
+                                  ("Up", 0, -1), ("Down", 0, 1)):
+            self.canvas.bind("<%s>" % _keysym,
+                             lambda _e, a=_dx, b=_dy: self._nudge_selected(a, b))
         self.canvas.bind("<Button-3>", self._canvas_menu)
         self.canvas.bind("<Control-x>", lambda _e: self.cut_selected())
         self.canvas.bind("<Control-c>", lambda _e: self.copy_selected())
@@ -668,44 +912,34 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                                        font=FONT_SMALL)
         self._obj_combo.pack(fill="x", padx=2, pady=2)
         self._obj_combo.bind("<<ComboboxSelected>>", self._obj_picked)
-        grid = tk.Frame(props, bg="white")
-        grid.pack(fill="x")
-        grid.columnconfigure(1, weight=1)
-        self._prop_row = 0
-        self._prop_grid = grid
-        self._section("基本")
-        self._field("name", "名稱")
-        self._field("visible", "顯示", combo=["是", "否"])
-        self._field("enabled", "有效", combo=["是", "否"])
-        self._section("位置")
-        self._field("x", "左邊")
-        self._field("y", "上邊")
-        self._field("w", "寬度")
-        self._field("h", "高度")
-        self._section("其他")
-        self._field("bg", "背景顏色", swatch=True)
-        # 選取控件時額外編輯列（標題/預設值/選項）；Form 時隱藏＝原圖灰框
-        self._extra = tk.Frame(props, bg="#f0f0f0")
-        self._extra.pack(fill="x", pady=(6, 0))
-        self._extra.columnconfigure(1, weight=1)
-        self._extra_row = 0
-        for key, label in (("text", "標題文字"), ("value", "預設值"),
-                           ("options", "選項（|分隔）")):
-            var = tk.StringVar()
-            self._prop_vars[key] = var
-            tk.Label(self._extra, text=label, font=FONT_SMALL, bg="#f0f0f0",
-                     anchor="w").grid(row=self._extra_row, column=0,
-                                      sticky="w", padx=(18, 2), pady=2)
-            entry = tk.Entry(self._extra, textvariable=var, font=FONT_SMALL,
-                             relief="flat", bg="white")
-            entry.grid(row=self._extra_row, column=1, sticky="ew", padx=2)
-            entry.bind("<FocusOut>", lambda _e: self._props_changed())
-            entry.bind("<Return>", lambda _e: self._props_changed())
-            self._extra_row += 1
-        # 下方灰框
-        self._grey = tk.Frame(props, bg="#f0f0f0", highlightthickness=1,
+        # 屬性樹（逐型分組，video5 f002-f063）：可捲動（選項卡/瀏覽框
+        # 欄位多時原版出現右側捲軸 f040/f063）
+        self._props_sig = None
+        self._collapsed = set()
+        holder = tk.Frame(props, bg="white")
+        holder.pack(fill="both", expand=True)
+        self._prop_canvas = tk.Canvas(holder, bg="white",
+                                      highlightthickness=0, width=244)
+        self._prop_canvas.pack(side="left", fill="both", expand=True)
+        self._prop_scroll = ttk.Scrollbar(
+            holder, orient="vertical", command=self._prop_canvas.yview)
+        self._prop_scroll.pack(side="right", fill="y")
+        self._prop_canvas.configure(yscrollcommand=self._prop_scroll.set)
+        self._prop_grid = tk.Frame(self._prop_canvas, bg="white")
+        self._prop_grid.columnconfigure(0, minsize=104)
+        self._prop_grid.columnconfigure(1, weight=1)
+        self._prop_win = self._prop_canvas.create_window(
+            0, 0, window=self._prop_grid, anchor="nw", width=244)
+        self._prop_grid.bind("<Configure>", self._prop_grid_configured)
+        self._prop_canvas.bind("<Configure>", lambda e: self._prop_canvas
+                               .itemconfigure(self._prop_win,
+                                              width=max(200, e.width)))
+        # 下方灰框（原圖屬性樹下方約90px 灰區）
+        self._grey = tk.Frame(props, bg="#f0f0f0", height=92,
+                              highlightthickness=1,
                               highlightbackground="#d8d8d8")
-        self._grey.pack(fill="both", expand=True, padx=2, pady=(6, 2))
+        self._grey.pack(fill="x", padx=2, pady=(2, 2))
+        self._grey.pack_propagate(False)
         ev = tk.Button(props, text="點擊這裡選擇控件的回應事件        ∨",
                        anchor="w", relief="flat", bg="#f5f5f5",
                        font=FONT_SMALL, padx=6, pady=4,
@@ -748,10 +982,17 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                          "請重啟按鍵精靈就可以刷新。",
             font=FONT_SMALL, fg="#555555", bg="#f0f0f0", anchor="w")
         self.status.pack(side="left", padx=6, pady=3)
-        for text, func in (("退出", self._exit_designer),
-                           ("恢復默認", self._restore_default),
-                           ("保存", self._save_design)):
-            ttk.Button(bottom, text=text, width=10, command=func).pack(
+        for text, func, _icon_name in (
+                ("退出", self._exit_designer, None),
+                ("恢復默認", self._restore_default, "prop_restore"),
+                ("保存", self._save_design, "prop_save")):
+            _img = get_icon(_icon_name, master=self) if _icon_name else None
+            if _img is not None:
+                self._icon_refs.append(_img)
+            # prop_save/prop_restore 圖內含文字，避免「保存 保存」重複
+            ttk.Button(bottom, text="" if _img is not None else text,
+                       width=10, command=func,
+                       image=_img or "", compound="left").pack(
                 side="right", padx=4, pady=3)
         title_entry = ttk.Entry(bottom, textvariable=self.title_var,
                                 width=16, font=FONT_SMALL)
@@ -764,42 +1005,83 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._update_help("input")   # 原圖預設顯示 InputBox 輸入框
 
     def _section(self, text):
-        tk.Label(self._prop_grid, text="⊟ " + text,
-                 font=("微軟正黑體", 9, "bold"), bg="#e9e9e9",
-                 anchor="w").grid(row=self._prop_row, column=0,
-                                  columnspan=2, sticky="ew", pady=(1, 0))
+        mark = "⊞" if text in self._collapsed else "⊟"
+        lbl = tk.Label(self._prop_grid, text="%s %s" % (mark, text),
+                       font=("微軟正黑體", 9, "bold"), bg="#e9e9e9",
+                       anchor="w", cursor="hand2")
+        lbl.grid(row=self._prop_row, column=0, columnspan=2, sticky="ew")
+        lbl.bind("<Button-1>", lambda _e, t=text: self._toggle_section(t))
         self._prop_row += 1
 
-    def _field(self, key, label, combo=None, swatch=False):
+    def _prop_grid_configured(self, _event=None):
+        self._prop_canvas.configure(
+            scrollregion=self._prop_canvas.bbox("all"))
+        try:
+            overflow = (self._prop_grid.winfo_reqheight()
+                        > self._prop_canvas.winfo_height() + 2)
+            if overflow and not self._prop_scroll.winfo_ismapped():
+                self._prop_scroll.pack(side="right", fill="y")
+            elif not overflow and self._prop_scroll.winfo_ismapped():
+                self._prop_scroll.pack_forget()
+        except Exception:
+            pass
+
+    def _toggle_section(self, text):
+        if text in self._collapsed:
+            self._collapsed.discard(text)
+        else:
+            self._collapsed.add(text)
+        self._props_sig = None
+        self._sync_props()
+
+    def _field(self, key, label, kind="text"):
         var = tk.StringVar()
         self._prop_vars[key] = var
         tk.Label(self._prop_grid, text=label, font=FONT_SMALL, bg="white",
-                 anchor="w").grid(row=self._prop_row, column=0, sticky="w",
-                                  padx=(18, 2), pady=2)
-        cell = tk.Frame(self._prop_grid, bg="white")
+                 anchor="w", highlightthickness=1,
+                 highlightbackground="#eeeeee").grid(
+                     row=self._prop_row, column=0, sticky="ew",
+                     padx=(18, 0), ipady=2)
+        cell = tk.Frame(self._prop_grid, bg="white", highlightthickness=1,
+                        highlightbackground="#eeeeee")
         cell.grid(row=self._prop_row, column=1, sticky="ew")
-        if swatch:
-            self._bg_swatch = tk.Canvas(cell, width=14, height=14,
-                                        bg="#f0f0f0", highlightthickness=1,
-                                        highlightbackground="#888888",
-                                        cursor="hand2")
-            self._bg_swatch.bind("<Button-1>",
-                                 lambda _e: self._choose_bg())
-            self._bg_swatch.pack(side="left", padx=(0, 4), pady=3)
-        if combo:
-            widget = ttk.Combobox(cell, textvariable=var, values=combo,
+        if kind == "color":
+            swatch = tk.Canvas(cell, width=14, height=14, bg="#f0f0f0",
+                               highlightthickness=1,
+                               highlightbackground="#888888", cursor="hand2")
+            swatch.bind("<Button-1>",
+                        lambda _e, k=key: self._choose_color(k))
+            swatch.pack(side="left", padx=(2, 4), pady=3)
+            self._swatches[key] = swatch
+            if key == "bg":
+                self._bg_swatch = swatch
+        if kind.startswith("combo:"):
+            try:
+                ttk.Style(self).configure(
+                    "Prop.TCombobox", fieldbackground="white",
+                    background="white", bordercolor="#eeeeee",
+                    lightcolor="white", darkcolor="white")
+            except Exception:
+                pass
+            widget = ttk.Combobox(cell, textvariable=var, state="readonly",
+                                  style="Prop.TCombobox",
+                                  values=kind[6:].split("|"),
                                   font=FONT_SMALL, width=8)
             widget.bind("<<ComboboxSelected>>",
                         lambda _e: self._props_changed())
         else:
             widget = tk.Entry(cell, textvariable=var, font=FONT_SMALL,
                               relief="flat", bg="white",
-                              highlightthickness=1,
-                              highlightbackground="#e0e0e0",
-                              highlightcolor="#b5d7f2")
+                              highlightthickness=0)
             widget.bind("<FocusOut>", lambda _e: self._props_changed())
             widget.bind("<Return>", lambda _e: self._props_changed())
-        widget.pack(side="left", fill="x", expand=True)
+            if kind == "options":
+                widget.bind("<FocusIn>", lambda _e: self._tip(
+                    "選項列表以 | 分隔，例：選項1|選項2（目前：%s）"
+                    % ("|".join(self.design["controls"][self._selected]
+                                .get("options") or [])
+                       if self._selected is not None else "")))
+        widget.pack(side="left", fill="x", expand=True, ipady=2)
         self._prop_row += 1
 
     def _tip(self, text):
@@ -825,7 +1107,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     def _update_help(self, ctype):
         self._help_type = ctype
         en = self._EN.get(ctype, ctype)
-        zh = "窗體" if ctype == "form" else CONTROL_TYPES[ctype][0]
+        zh = self._HELP_ZH.get(ctype, CONTROL_TYPES[ctype][0])
         events = self._EVENTS.get(ctype, [])
         if events:
             name = "Form1" if ctype == "form" else en + "1"
@@ -834,13 +1116,24 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 else "Event Form1.%s" % e for e in events)
         else:
             ev_text = "（command.xml 未提供回應事件）"
-        body = ("  " + "┄" * 46 + "\n●基本：\n"
-                "屬性1，名稱（Name）\n屬性2，顯示（Visible）\n"
-                "屬性3，有效（Enabled）\n●位置：\n"
-                "屬性4，左邊（Left）\n屬性5，上邊（Top）\n"
-                "屬性6，寬度（Width）\n屬性7，高度（Height）\n"
-                "●其他：\n屬性8，背景顏色（BackColor）\n"
-                "●回應事件：\n" + ev_text + "\n")
+        _n = [0]
+
+        def _line(label):
+            _n[0] += 1
+            return "屬性%d，%s\n" % (_n[0], label)
+        _en_name = {"name": "Name", "visible": "Visible",
+                    "enabled": "Enabled", "x": "Left", "y": "Top",
+                    "w": "Width", "h": "Height", "order": "TabIndex",
+                    "bg": "BackColor", "fg": "ForeColor", "font": "Font",
+                    "text": "Caption", "value": "Text"}
+        parts = ["  " + "┄" * 46 + "\n"]
+        for section, fields in prop_layout(ctype):
+            parts.append("●%s：\n" % section)
+            for key, label, _kind in fields:
+                en_name = _en_name.get(key, key)
+                parts.append(_line("%s（%s）" % (label, en_name)))
+        parts.append("●回應事件：\n" + ev_text + "\n")
+        body = "".join(parts)
         text = self._help_text
         text.configure(state="normal")
         text.delete("1.0", "end")
@@ -866,43 +1159,149 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
 
     def _draw_align(self, cv, kind, color):
         cv.delete("all")
-        if kind in ("left", "right", "hcenter", "eqw", "hspace"):
-            x = {"left": 3, "right": 15, "hcenter": 10}.get(kind, 10)
+        if kind in ("left", "right", "hcenter"):
+            x = {"left": 3, "right": 19, "hcenter": 11}.get(kind, 11)
             cv.create_line(x, 3, x, 19, fill=color)
             cv.create_rectangle(5, 6, 17, 10, outline=color)
             cv.create_rectangle(7, 13, 15, 17, outline=color)
-        else:
-            y = {"top": 3, "bottom": 15, "vcenter": 10}.get(kind, 10)
+        elif kind in ("top", "bottom", "vcenter"):
+            y = {"top": 3, "bottom": 19, "vcenter": 11}.get(kind, 11)
             cv.create_line(3, y, 19, y, fill=color)
             cv.create_rectangle(6, 5, 10, 17, outline=color)
             cv.create_rectangle(13, 7, 17, 15, outline=color)
+        elif kind in ("eqw", "eqboth"):
+            cv.create_rectangle(3, 5, 19, 9, outline=color)
+            cv.create_rectangle(3, 13, 19, 17, outline=color)
+            cv.create_line(3, 3, 3, 19, fill=color)
+            cv.create_line(19, 3, 19, 19, fill=color)
+        elif kind == "eqh":
+            cv.create_rectangle(5, 3, 9, 19, outline=color)
+            cv.create_rectangle(13, 3, 17, 19, outline=color)
+            cv.create_line(3, 3, 19, 3, fill=color)
+            cv.create_line(3, 19, 19, 19, fill=color)
+        elif kind == "hspace":
+            for x in (3, 10, 17):
+                cv.create_rectangle(x, 7, x + 3, 15, outline=color)
+            cv.create_line(4, 4, 18, 4, fill=color, arrow="both",
+                           arrowshape=(4, 5, 2))
+        else:  # vspace
+            for y in (3, 10, 17):
+                cv.create_rectangle(7, y, 15, y + 3, outline=color)
+            cv.create_line(4, 4, 4, 18, fill=color, arrow="both",
+                           arrowshape=(4, 5, 2))
 
     def _refresh_toolbar(self):
         has = self._selected is not None
         for cv, kind, func in self._align_btns:
             self._draw_align(cv, kind,
                              "#555555" if (func and has) else "#b5b5b5")
+        for btn, enabled in (
+                (getattr(self, "_btn_delete", None), has),
+                (getattr(self, "_btn_cut", None), has),
+                (getattr(self, "_btn_copy", None), has),
+                (getattr(self, "_btn_paste", None), bool(self._clipboard)),
+                (getattr(self, "_btn_undo", None), bool(self._history)),
+                (getattr(self, "_btn_redo", None), bool(self._future))):
+            if btn is not None:
+                try:
+                    btn.configure(state="normal" if enabled else "disabled")
+                except Exception:
+                    pass
 
     def _align(self, kind):
-        if self._selected is None:
+        # 單選：對齊窗體；Shift 多選：對齊群組邊界/等寬高/等間距
+        # （原圖等寬/等高/間距按鈕舊版無功能）。鎖定控件不移動。
+        idxs = [i for i in sorted(self._selected_set)
+                if i < len(self.design["controls"])
+                and not self.design["controls"][i].get("locked")]
+        if self._selected is not None and self._selected not in idxs \
+                and not self.design["controls"][self._selected].get("locked"):
+            idxs = [self._selected]
+        if not idxs:
+            if self._selected is not None:
+                self.status.configure(text="控件已鎖定，請先解鎖。")
+            return
+        if kind in ("eqw", "eqh", "eqboth", "hspace", "vspace") \
+                and len(idxs) < 2:
+            self.status.configure(text="請先 Shift 點選多個控件。")
             return
         self._push_history()
-        c = self.design["controls"][self._selected]
+        ctrls = [self.design["controls"][i] for i in idxs]
         W, H = self.design["width"], self.design["height"]
-        if kind == "left":
-            c["x"] = 0
-        elif kind == "right":
-            c["x"] = W - c["w"]
-        elif kind == "hcenter":
-            c["x"] = (W - c["w"]) // 2
-        elif kind == "top":
-            c["y"] = 0
-        elif kind == "bottom":
-            c["y"] = H - c["h"]
-        elif kind == "vcenter":
-            c["y"] = (H - c["h"]) // 2
+        if len(ctrls) == 1:
+            c = ctrls[0]
+            if kind == "left":
+                c["x"] = 0
+            elif kind == "right":
+                c["x"] = W - c["w"]
+            elif kind == "hcenter":
+                c["x"] = (W - c["w"]) // 2
+            elif kind == "top":
+                c["y"] = 0
+            elif kind == "bottom":
+                c["y"] = H - c["h"]
+            elif kind == "vcenter":
+                c["y"] = (H - c["h"]) // 2
+        else:
+            min_x = min(c["x"] for c in ctrls)
+            max_x = max(c["x"] + c["w"] for c in ctrls)
+            min_y = min(c["y"] for c in ctrls)
+            max_y = max(c["y"] + c["h"] for c in ctrls)
+            ref = self.design["controls"][self._selected] \
+                if self._selected in idxs else ctrls[0]
+            for c in ctrls:
+                if kind == "left":
+                    c["x"] = min_x
+                elif kind == "right":
+                    c["x"] = max_x - c["w"]
+                elif kind == "hcenter":
+                    c["x"] = (min_x + max_x - c["w"]) // 2
+                elif kind == "top":
+                    c["y"] = min_y
+                elif kind == "bottom":
+                    c["y"] = max_y - c["h"]
+                elif kind == "vcenter":
+                    c["y"] = (min_y + max_y - c["h"]) // 2
+                elif kind in ("eqw", "eqboth"):
+                    c["w"] = ref["w"]
+                if kind in ("eqh", "eqboth"):
+                    c["h"] = ref["h"]
+            if kind in ("hspace", "vspace"):
+                axis = "x" if kind == "hspace" else "y"
+                size = "w" if kind == "hspace" else "h"
+                ordered = sorted(ctrls, key=lambda c: c[axis])
+                span_start = ordered[0][axis]
+                span_end = max(c[axis] + c[size] for c in ordered)
+                total = sum(c[size] for c in ordered)
+                gap = (span_end - span_start - total) / max(1, len(ordered) - 1)
+                pos = span_start
+                for c in ordered:
+                    c[axis] = int(round(pos))
+                    pos += c[size] + gap
+        for c in ctrls:
+            c["x"] = max(0, min(c["x"], W - c["w"]))
+            c["y"] = max(0, min(c["y"], H - c["h"]))
         self._redraw()
         self._changed()
+
+    def _nudge_selected(self, dx, dy):
+        idxs = [i for i in sorted(self._selected_set)
+                if i < len(self.design["controls"])]
+        if self._selected is not None and self._selected not in idxs:
+            idxs = [self._selected]
+        moved = False
+        for i in idxs:
+            c = self.design["controls"][i]
+            if c.get("locked"):
+                continue
+            if not moved:
+                self._push_history()
+                moved = True
+            c["x"] = max(0, min(c["x"] + dx, self.design["width"] - c["w"]))
+            c["y"] = max(0, min(c["y"] + dy, self.design["height"] - c["h"]))
+        if moved:
+            self._redraw(); self._changed()
+        return "break"
 
     # ---------- 撤銷/重做（頂部工具列）
     def _snapshot(self):
@@ -932,19 +1331,24 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     def _obj_picked(self, _event=None):
         index = self._obj_combo.current() - 1
         self._selected = index if index >= 0 else None
+        self._selected_set = {index} if index >= 0 else set()
         if self._selected is not None:
             self._update_help(
                 self.design["controls"][self._selected]["type"])
         self._redraw()
 
-    def _choose_bg(self):
+    def _choose_color(self, key):
         from tkinter import colorchooser
-        current = self._prop_vars["bg"].get().strip() or "F0F0F0"
+        current = self._prop_vars[key].get().strip() or "F0F0F0"
         _rgb, hex_color = colorchooser.askcolor(
-            color="#" + current.lstrip("#"), parent=self, title="背景顏色")
+            color="#" + current.lstrip("#"), parent=self,
+            title="文字顏色" if key == "fg" else "背景顏色")
         if hex_color:
-            self._prop_vars["bg"].set(hex_color.lstrip("#").upper())
+            self._prop_vars[key].set(hex_color.lstrip("#").upper())
             self._props_changed()
+
+    def _choose_bg(self):
+        self._choose_color("bg")
 
     def _event_menu(self):
         if self._selected is None:
@@ -984,6 +1388,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 "自定義界面", "恢復默認會清除所有控件，確定嗎？",
                 parent=self):
             return
+        self._push_history()  # 恢復默認可撤銷（舊版不可逆）
         self.set_design({"title": DEFAULT_DESIGN["title"],
                          "width": DEFAULT_DESIGN["width"],
                          "height": DEFAULT_DESIGN["height"],
@@ -1007,8 +1412,14 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         if self._selected is not None and \
                 self._selected >= len(design.get("controls") or []):
             self._selected = None
+        self._selected_set = {i for i in self._selected_set
+                              if i < len(design.get("controls") or [])}
         self._pending_type = None
         self._refresh_tools()
+        try:
+            self.canvas.configure(cursor="")
+        except Exception:
+            pass
         self._redraw()
 
     def reload(self):
@@ -1035,12 +1446,17 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     def _pick_tool(self, ctype):
         self._pending_type = ctype
         self._refresh_tools()
+        # video5：選工具後畫布十字游標拖拉建立（f004/f012/f035…）
+        try:
+            self.canvas.configure(cursor="crosshair" if ctype else "")
+        except Exception:
+            pass
         if ctype is None:
             self.status.configure(text="指針：點選/拖曳畫布上的控件。")
         else:
             self._update_help(ctype)
             self.status.configure(
-                text="已選取「%s」，在畫布上點一下放置（雙擊工具箱直接放置）。"
+                text="已選取「%s」，在畫布上拖拉建立控件（雙擊工具箱直接放置）。"
                 % CONTROL_TYPES[ctype][0])
         self.canvas.focus_set()
 
@@ -1051,26 +1467,41 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             index += 1
         return "%s%d" % (prefix, index)
 
-    def _add_control(self, ctype, x, y):
+    def _add_control(self, ctype, x, y, w=None, h=None):
         self._push_history()
-        label, w, h, prefix = CONTROL_TYPES[ctype]
+        label, def_w, def_h, prefix = CONTROL_TYPES[ctype]
+        w = max(8, int(w)) if w else def_w
+        h = max(8, int(h)) if h else def_h
         name = self._unique_name(prefix)
-        ctrl = {"type": ctype, "name": name, "text": label if ctype in
-                ("label", "button", "radio", "check", "group",
-                 "container", "timer") else "",
-                "value": "", "options": ["選項1", "選項2"] if ctype in
-                ("combo", "list", "tab") else [],
+        num = name[len(prefix):]
+        # video5：標題/文本隨編號遞增（標籤1/輸入框1/按鈕1…f005-f063）
+        text = "%s%s" % (label, num) if ctype in (
+            "label", "input", "button", "radio", "check", "group",
+            "container") else ""
+        ctrl = {"type": ctype, "name": name, "text": text,
+                "value": "", "options": [],
                 "x": max(0, min(int(x), self.design["width"] - w)),
                 "y": max(0, min(int(y), self.design["height"] - h)),
-                "w": w, "h": h}
-        if ctype in ("combo", "list", "tab"):
-            ctrl["value"] = "選項1"
+                "w": min(w, self.design["width"]),
+                "h": min(h, self.design["height"]),
+                "props": default_props(ctype)}
+        if ctype == "tab":            # 選項頁1/選項頁2、頁數2（f040）
+            ctrl["options"] = ["選項頁1", "選項頁2"]
+            ctrl["props"].update({"page_name": "選項頁1", "page_index": "0",
+                                  "page_count": "2", "custom": "更多設置"})
+        elif ctype == "list":         # 畫布顯示 list1（f055）
+            ctrl["options"] = ["list1"]
+        elif ctype == "hotkey":       # 畫布顯示「無」＋紅▼（f059）
+            ctrl["value"] = "無"
         elif ctype in ("slider", "progress"):
-            ctrl["value"] = "50"
-        elif ctype == "timer":
-            ctrl["value"] = "1000"
+            ctrl["value"] = ctrl["props"].get("pos", "0")
+        elif ctype == "timer":        # 時間間隔 0（f048）
+            ctrl["value"] = "0"
+        if ctrl["props"].get("bg"):
+            ctrl["bg"] = ctrl["props"]["bg"]
         self.design["controls"].append(ctrl)
         self._selected = len(self.design["controls"]) - 1
+        self._selected_set = {self._selected}
         self._pending_type = None
         self._refresh_tools()
         self._update_help(ctype)
@@ -1088,47 +1519,145 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.canvas.focus_set()
         x, y = event.x - self._OX, event.y - self._OY
         if self._pending_type:
-            self._add_control(self._pending_type, x, y)
+            # video5：選工具後在 605x246 窗體內拖拉建立（放開定大小）；
+            # 只在窗體範圍內（舊版點標尺/白底也夾限放置）
+            if 0 <= x < self.design["width"] and 0 <= y < self.design["height"]:
+                self._drag = ("create", self._pending_type, x, y)
+                self._create_rect = (x, y, x, y)
             return
         index = self._hit(x, y)
+        shift = bool(getattr(event, "state", 0) & 0x1)
+        if index is not None and shift:
+            if index in self._selected_set:
+                self._selected_set.discard(index)
+                self._selected = (sorted(self._selected_set)[-1]
+                                  if self._selected_set else None)
+            else:
+                self._selected_set.add(index)
+                self._selected = index
+            self._redraw()
+            return
         self._selected = index
+        self._selected_set = {index} if index is not None else set()
         if index is not None:
             c = self.design["controls"][index]
             self._update_help(c["type"])
             if c.get("locked"):
                 self.status.configure(
                     text="控件「%s」已鎖定（右鍵可解鎖）。" % c["name"])
+            elif self._handle_at(c, x, y):
+                # video5：選取黑方塊 8 控點皆可縮放（f013/f020/f063）
+                self._drag = ("resize", index, self._handle_at(c, x, y))
+                self._drag_snap = self._snapshot()
             else:
                 self._drag = (index, x - c["x"], y - c["y"])
                 self._drag_snap = self._snapshot()
         self._redraw()
 
+    @staticmethod
+    def _handle_points(c):
+        x, y, w, h = c["x"], c["y"], c["w"], c["h"]
+        return {"nw": (x, y), "n": (x + w // 2, y), "ne": (x + w, y),
+                "w": (x, y + h // 2), "e": (x + w, y + h // 2),
+                "sw": (x, y + h), "s": (x + w // 2, y + h),
+                "se": (x + w, y + h)}
+
+    def _handle_at(self, c, x, y):
+        for direction, (hx, hy) in self._handle_points(c).items():
+            if abs(x - hx) <= 4 and abs(y - hy) <= 4:
+                return direction
+        return None
+
     def _canvas_drag(self, event):
         if not self._drag:
             return
-        index, dx, dy = self._drag
         if getattr(self, "_drag_snap", None):
             self._push_history(self._drag_snap)
             self._drag_snap = None
-        c = self.design["controls"][index]
-        c["x"] = max(0, min(event.x - self._OX - dx,
-                            self.design["width"] - c["w"]))
-        c["y"] = max(0, min(event.y - self._OY - dy,
-                            self.design["height"] - c["h"]))
+            self._drag_moved = True
+        x, y = event.x - self._OX, event.y - self._OY
+        if self._drag[0] == "create":
+            _t, _ctype, x0, y0 = self._drag
+            x = max(0, min(x, self.design["width"]))
+            y = max(0, min(y, self.design["height"]))
+            self._create_rect = (min(x0, x), min(y0, y),
+                                 max(x0, x), max(y0, y))
+            self._redraw()
+            return
+        if self._drag[0] == "resize":
+            c = self.design["controls"][self._drag[1]]
+            direction = self._drag[2] if len(self._drag) > 2 else "se"
+            x1, y1 = c["x"] + c["w"], c["y"] + c["h"]
+            if "e" in direction:
+                x1 = max(c["x"] + 8, min(x, self.design["width"]))
+            if "w" in direction:
+                c["x"] = max(0, min(x, x1 - 8))
+            if "s" in direction:
+                y1 = max(c["y"] + 8, min(y, self.design["height"]))
+            if "n" in direction:
+                c["y"] = max(0, min(y, y1 - 8))
+            c["w"], c["h"] = x1 - c["x"], y1 - c["y"]
+        else:
+            index, dx, dy = self._drag
+            c = self.design["controls"][index]
+            new_x = max(0, min(x - dx, self.design["width"] - c["w"]))
+            new_y = max(0, min(y - dy, self.design["height"] - c["h"]))
+            delta_x, delta_y = new_x - c["x"], new_y - c["y"]
+            for i in sorted(self._selected_set or {index}):
+                if i >= len(self.design["controls"]):
+                    continue
+                o = self.design["controls"][i]
+                if o.get("locked"):
+                    continue
+                o["x"] = max(0, min(o["x"] + delta_x,
+                                    self.design["width"] - o["w"]))
+                o["y"] = max(0, min(o["y"] + delta_y,
+                                    self.design["height"] - o["h"]))
         self._redraw()
         self._sync_props()
 
+    def _canvas_release(self, _event=None):
+        # 拖拉建立：放開定大小；幾乎沒拖（<8px）用預設大小放置
+        if self._drag and self._drag[0] == "create":
+            _t, ctype, x0, y0 = self._drag
+            rect = getattr(self, "_create_rect", (x0, y0, x0, y0))
+            self._drag = None
+            self._create_rect = None
+            self._pending_type = None
+            try:
+                self.canvas.configure(cursor="")
+            except Exception:
+                pass
+            if rect[2] - rect[0] >= 8 and rect[3] - rect[1] >= 8:
+                self._add_control(ctype, rect[0], rect[1],
+                                  rect[2] - rect[0], rect[3] - rect[1])
+            else:
+                self._add_control(ctype, x0, y0)
+            return
+        # 拖曳/縮放結束才寫回設計（舊版放開不 _changed，
+        # 移動位置未保存到腳本）
+        if self._drag and getattr(self, "_drag_moved", False):
+            self._changed()
+        self._drag = None
+        self._drag_moved = False
+        self._drag_snap = None
+
     def _delete_selected(self):
-        if self._selected is None:
+        idxs = sorted(self._selected_set) if self._selected_set else (
+            [self._selected] if self._selected is not None else [])
+        idxs = [i for i in idxs if i < len(self.design["controls"])]
+        if not idxs:
             return False
-        c = self.design["controls"][self._selected]
-        if c.get("locked"):
-            self.status.configure(
-                text="控件「%s」已鎖定，請先解鎖再刪除。" % c["name"])
+        deletable = [i for i in idxs
+                     if not self.design["controls"][i].get("locked")]
+        if not deletable:
+            self.status.configure(text="控件已鎖定，請先解鎖再刪除。")
             return False
         self._push_history()
-        del self.design["controls"][self._selected]
+        for i in sorted(deletable, reverse=True):
+            del self.design["controls"][i]
         self._selected = None
+        self._selected_set = set()
         self._redraw()
         self._changed()
         return True
@@ -1139,6 +1668,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         index = self._hit(event.x - self._OX, event.y - self._OY)
         if index is not None:
             self._selected = index
+            self._selected_set = {index}
             self._redraw()
         self._paste_at = (event.x - self._OX, event.y - self._OY)
         has = self._selected is not None
@@ -1205,6 +1735,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._push_history()
         self.design["controls"].append(ctrl)
         self._selected = len(self.design["controls"]) - 1
+        self._selected_set = {self._selected}
         self._redraw()
         self._changed()
         self.status.configure(text="已貼上控件「%s」。" % ctrl["name"])
@@ -1253,54 +1784,87 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self._obj_combo.configure(values=values)
         self._obj_var.set(values[(self._selected or -1) + 1])
         if self._selected is None:
+            ctype = "form"
             d = self.design
-            vals = {"name": form_name,
-                    "visible": d.get("visible", "是"),
-                    "enabled": d.get("enabled", "是"),
-                    "x": "0", "y": "0", "w": str(d["width"]),
-                    "h": str(d["height"]),
-                    "bg": str(d.get("bg", "F0F0F0")).lstrip("#").upper(),
-                    "text": "", "value": "", "options": ""}
-            self._extra.pack_forget()
+            vals = {"name": form_name, "visible": d.get("visible", "是"),
+                    "enabled": d.get("enabled", "是"), "x": "0", "y": "0",
+                    "w": str(d["width"]), "h": str(d["height"]),
+                    "bg": str(d.get("bg", "F0F0F0")).lstrip("#").upper()}
         else:
             c = self.design["controls"][self._selected]
+            ctype = c["type"]
+            props = dict(default_props(ctype))
+            if isinstance(c.get("props"), dict):
+                props.update(c["props"])
+            c["props"] = props
             vals = {"name": c["name"], "visible": c.get("visible", "是"),
                     "enabled": c.get("enabled", "是"),
                     "x": str(c["x"]), "y": str(c["y"]),
                     "w": str(c["w"]), "h": str(c["h"]),
-                    "bg": str(c.get("bg", "F0F0F0")).lstrip("#").upper(),
-                    "text": c["text"], "value": str(c.get("value", "")),
-                    "options": "|".join(c.get("options") or [])}
-            if not self._extra.winfo_ismapped():
-                self._extra.pack(fill="x", pady=(6, 0),
-                                 before=self._grey)
+                    "order": str(self._selected + 1),
+                    "text": c.get("text", ""), "value": str(c.get("value", "")),
+                    # 原版選項列表欄顯示「（下拉顯示列表項）」（f032/f055）
+                    "options": "（下拉顯示列表項）"}
+            vals.update({k: str(v) for k, v in props.items()})
+            if "bg" in vals:
+                vals["bg"] = vals["bg"].lstrip("#").upper()
+            if "fg" in vals:
+                vals["fg"] = vals["fg"].lstrip("#").upper()
+        # 同型同選取只更新值（拖曳中不重建整棵屬性樹）
+        sig = (ctype, self._selected, tuple(sorted(self._collapsed)))
+        if sig != self._props_sig:
+            self._props_sig = sig
+            for child in self._prop_grid.winfo_children():
+                child.destroy()
+            self._prop_vars = {}
+            self._swatches = {}
+            self._prop_row = 0
+            for section, fields in prop_layout(ctype):
+                self._section(section)
+                if section in self._collapsed:
+                    continue
+                for key, label, kind in fields:
+                    self._field(key, label, kind)
+            self._prop_canvas.yview_moveto(0)
         for key, value in vals.items():
             if key in self._prop_vars:
                 self._prop_vars[key].set(value)
-        try:
-            self._bg_swatch.configure(bg="#" + vals["bg"])
-        except Exception:
-            pass
+        for key, swatch in getattr(self, "_swatches", {}).items():
+            try:
+                swatch.configure(bg="#" + vals.get(key, "F0F0F0"))
+            except Exception:
+                pass
+        # 右下事件列：無事件控件顯示「這個控件沒有可回應的事件」灰字
+        # （GroupBox f024/Container f046/BrowseBox f063）
+        if self._EVENTS.get(ctype):
+            self._event_btn.configure(
+                text="點擊這裡選擇控件的回應事件        ∨", fg="black",
+                state="normal")
+        else:
+            self._event_btn.configure(
+                text="這個控件沒有可回應的事件        ∨", fg="#888888",
+                state="disabled")
         self._refresh_toolbar()
 
     def _props_changed(self):
         before = self._snapshot()
-        bg = self._prop_vars["bg"].get().strip().lstrip("#").upper()
-        if not re.fullmatch(r"[0-9A-F]{6}", bg):
-            bg = "F0F0F0"
+        var = lambda k, d="": (self._prop_vars[k].get()
+                               if k in self._prop_vars else d)
         if self._selected is None:
             d = self.design
-            name = self._prop_vars["name"].get().strip()
+            name = var("name").strip()
             if name and not any(ch in name for ch in ' \t=<>+-*/\\&(),."'):
                 d["form_name"] = name
-            d["visible"] = self._prop_vars["visible"].get() or "是"
-            d["enabled"] = self._prop_vars["enabled"].get() or "是"
-            d["bg"] = bg
+            d["visible"] = var("visible", "是") or "是"
+            d["enabled"] = var("enabled", "是") or "是"
+            bg = var("bg").strip().lstrip("#").upper()
+            d["bg"] = bg if re.fullmatch(r"[0-9A-F]{6}", bg) \
+                else "F0F0F0"
             for key, cap in (("w", DEFAULT_DESIGN["width"]),
                              ("h", DEFAULT_DESIGN["height"])):
                 try:
                     d["width" if key == "w" else "height"] = max(
-                        16, min(cap, int(self._prop_vars[key].get())))
+                        16, min(cap, int(var(key))))
                 except ValueError:
                     pass
             for c in d["controls"]:
@@ -1310,8 +1874,13 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 c["y"] = max(0, min(c["y"], d["height"] - c["h"]))
         else:
             c = self.design["controls"][self._selected]
-            name = self._prop_vars["name"].get().strip()
-            # whatsnew 9.21：控件名稱不能以關鍵字命名、重名須提示
+            if c.get("locked"):
+                self.status.configure(
+                    text="控件「%s」已鎖定，屬性不可編輯（右鍵解鎖）。" % c["name"])
+                self._props_sig = None
+                self._sync_props()
+                return
+            name = var("name").strip()
             _keywords = {"if", "then", "else", "elseif", "end", "for",
                          "next", "while", "wend", "do", "loop", "sub",
                          "function", "event", "call", "dim", "goto", "rem",
@@ -1330,29 +1899,270 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                         text="已存在同名控件「%s」，請換一個名稱。" % name)
                 else:
                     c["name"] = name
-            c["visible"] = self._prop_vars["visible"].get() or "是"
-            c["enabled"] = self._prop_vars["enabled"].get() or "是"
-            c["bg"] = bg
-            c["text"] = self._prop_vars["text"].get()
-            c["value"] = self._prop_vars["value"].get()
-            options = self._prop_vars["options"].get().strip()
-            c["options"] = [o.strip() for o in options.split("|")
-                            if o.strip()] if options else []
+            c["visible"] = var("visible", "是") or "是"
+            c["enabled"] = var("enabled", "是") or "是"
+            if "text" in self._prop_vars:
+                c["text"] = var("text")
+            if "value" in self._prop_vars:
+                c["value"] = var("value")
+            if "options" in self._prop_vars:
+                raw = var("options").strip()
+                if raw and not raw.startswith("（"):
+                    c["options"] = [o.strip() for o in raw.split("|")
+                                    if o.strip()]
+            # 其他區 props 全欄寫回（顏色正規化）
+            props = dict(default_props(c["type"]))
+            if isinstance(c.get("props"), dict):
+                props.update(c["props"])
+            for key in list(props):
+                if key in self._prop_vars:
+                    value = var(key).strip()
+                    if key in ("bg", "fg"):
+                        value = value.lstrip("#").upper()
+                        if not re.fullmatch(r"[0-9A-F]{6}",
+                                                          value):
+                            value = props[key]
+                    props[key] = value
+            c["props"] = props
+            if props.get("bg"):
+                c["bg"] = props["bg"]
+            if c["type"] == "slider":
+                c["value"] = props.get("pos", "0")
+            elif c["type"] == "timer":
+                c["value"] = props.get("interval", "0")
+            elif c["type"] == "tab":
+                self._sync_tab_pages(c, props)
             for key in ("x", "y", "w", "h"):
-                try:
-                    c[key] = max(0 if key in ("x", "y") else 16,
-                                 int(self._prop_vars[key].get()))
-                except ValueError:
-                    pass
+                if key in self._prop_vars:
+                    try:
+                        c[key] = max(0 if key in ("x", "y") else 8,
+                                     int(var(key)))
+                    except ValueError:
+                        pass
             c["w"] = min(c["w"], self.design["width"])
             c["h"] = min(c["h"], self.design["height"])
             c["x"] = max(0, min(c["x"], self.design["width"] - c["w"]))
             c["y"] = max(0, min(c["y"], self.design["height"] - c["h"]))
+            # 顯示順序：改值即重排 controls（繪製/Tab 順序）
+            try:
+                order = int(var("order", str(self._selected + 1)))
+            except ValueError:
+                order = self._selected + 1
+            order = max(1, min(order, len(self.design["controls"])))
+            if order - 1 != self._selected:
+                ctrl = self.design["controls"].pop(self._selected)
+                self.design["controls"].insert(order - 1, ctrl)
+                self._selected = order - 1
+                self._selected_set = {self._selected}
+                self._props_sig = None
         if self._snapshot() != before:
             self._push_history(before)
         self._redraw()
         self._changed()
 
+    @staticmethod
+    def _sync_tab_pages(c, props):
+        """選項卡：頁數增減選項頁、頁名改目前頁（f040 預設頁1/2）。"""
+        try:
+            count = max(1, min(20, int(props.get("page_count", 2))))
+        except (TypeError, ValueError):
+            count = 2
+        props["page_count"] = str(count)
+        options = list(c.get("options") or [])
+        while len(options) < count:
+            options.append("選項頁%d" % (len(options) + 1))
+        del options[count:]
+        try:
+            index = max(0, min(count - 1, int(props.get("page_index", 0))))
+        except (TypeError, ValueError):
+            index = 0
+        props["page_index"] = str(index)
+        if props.get("page_name"):
+            options[index] = props["page_name"]
+        else:
+            props["page_name"] = options[index]
+        c["options"] = options
+
+
+    def _draw_control(self, cv, c, x, y, selected):
+        """畫布控件外觀照 video5：標籤純文字、單選○、多選☐、熱鍵
+        「無」紅▼、瀏覽框右側資料夾條、滑塊藍鈕刻度、選項頁籤、
+        組合/容器圓角框、計時器時鐘圖示；選取 8 黑方塊控點。"""
+        w, h, ctype = c["w"], c["h"], c["type"]
+        props = dict(default_props(ctype))
+        if isinstance(c.get("props"), dict):
+            props.update(c["props"])
+        fg = "#" + str(props.get("fg") or "000000").lstrip("#")
+        cbg = "#" + str(props.get("bg") or "F0F0F0").lstrip("#")
+        font = FONT_SMALL
+        text = c.get("text") or ""
+        if ctype == "label":
+            if not str(props.get("bgstyle", "")).startswith("0"):
+                cv.create_rectangle(x, y, x + w, y + h, fill=cbg, outline="")
+            cv.create_text(x + 2, y + 2, text=text, anchor="nw",
+                           font=font, fill=fg, width=max(10, w - 4))
+        elif ctype == "input":
+            cv.create_rectangle(x, y, x + w, y + h, fill=cbg,
+                                outline="#a0a0a0")
+            shown = "*" * len(text) if str(props.get("password")) == "是" \
+                else text
+            anchor_x = {"1": (x + w - 4, "ne"), "2": (x + w // 2, "n")}.get(
+                str(props.get("align", "0"))[:1], (x + 4, "nw"))
+            cv.create_text(anchor_x[0], y + 3, text=shown,
+                           anchor=anchor_x[1], font=font, fill=fg,
+                           width=max(10, w - 8))
+        elif ctype == "button":
+            cv.create_rectangle(x, y, x + w, y + h, fill="#f5f5f5",
+                                outline="#a0a0a0")
+            cv.create_text(x + w // 2, y + h // 2, text=text, font=font,
+                           fill="#222222")
+        elif ctype in ("radio", "check"):
+            cy = y + min(h, 18) // 2
+            if ctype == "radio":
+                cv.create_oval(x + 1, cy - 6, x + 13, cy + 6, fill="white",
+                               outline="#888888")
+                if str(props.get("checked")) == "是":
+                    cv.create_oval(x + 4, cy - 3, x + 10, cy + 3,
+                                   fill="#333333", outline="")
+            else:
+                cv.create_rectangle(x + 1, cy - 6, x + 13, cy + 6,
+                                    fill="white", outline="#888888")
+                if str(props.get("checked")) == "是":
+                    cv.create_line(x + 3, cy, x + 6, cy + 4, fill="#1a7d3c",
+                                   width=2)
+                    cv.create_line(x + 6, cy + 4, x + 11, cy - 4,
+                                   fill="#1a7d3c", width=2)
+            cv.create_text(x + 16, cy, text=text, anchor="w", font=font,
+                           fill="#222222")
+        elif ctype in ("group", "container"):
+            cv.create_rectangle(x, y + 7, x + w, y + h, fill=cbg,
+                                outline="#b0b0b0")
+            tw = 8 + 12 * len(text)
+            cv.create_rectangle(x + 6, y, x + 6 + tw, y + 14, fill=cbg,
+                                outline="")
+            cv.create_text(x + 10, y + 7, text=text, anchor="w",
+                           font=font, fill=fg)
+        elif ctype == "picture":
+            cv.create_rectangle(x, y, x + w, y + h, fill="white",
+                                outline="#a0a0a0")
+            if c.get("value"):
+                cv.create_text(x + 4, y + 3, text=str(c["value"]),
+                               anchor="nw", font=font, fill="#666666",
+                               width=max(10, w - 8))
+        elif ctype == "combo":
+            cv.create_rectangle(x, y, x + w, y + h, fill=cbg,
+                                outline="#a0a0a0")
+            try:
+                init = int(props.get("initial", -1))
+            except (TypeError, ValueError):
+                init = -1
+            shown = (c["options"][init] if 0 <= init < len(c.get("options")
+                     or []) else "")
+            cv.create_text(x + 4, y + h // 2, text=shown, anchor="w",
+                           font=font, fill="#222222")
+            cv.create_line(x + w - 18, y + 2, x + w - 18, y + h - 2,
+                           fill="#d0d0d0")
+            cv.create_text(x + w - 9, y + h // 2, text="∨", font=font,
+                           fill="#666666")
+        elif ctype == "tab":
+            cv.create_rectangle(x, y + 18, x + w, y + h, fill="white",
+                                outline="#a0a0a0")
+            tx = x
+            for i, page in enumerate(c.get("options") or ["選項頁1"]):
+                pw = 14 + 12 * len(page)
+                cv.create_rectangle(tx, y, tx + pw, y + 18,
+                                    fill="white" if i == 0 else "#ececec",
+                                    outline="#a0a0a0")
+                cv.create_text(tx + pw // 2, y + 9, text=page, font=font,
+                               fill="#222222")
+                tx += pw + 2
+                if tx > x + w:
+                    break
+        elif ctype == "timer":
+            img = _tool_icon("timer", master=self)
+            if img is not None:
+                self._icon_refs.append(img)
+                cv.create_image(x + 10, y + 10, image=img)
+            else:
+                cv.create_oval(x + 2, y + 2, x + 18, y + 18, fill="white",
+                               outline="#888888")
+                cv.create_line(x + 10, y + 10, x + 10, y + 5, fill="#333333")
+                cv.create_line(x + 10, y + 10, x + 14, y + 12, fill="#333333")
+        elif ctype == "slider":
+            lo = _to_float(props.get("min"), 0)
+            hi = _to_float(props.get("max"), 10)
+            pos = _to_float(props.get("pos"), 0)
+            ratio = 0 if hi <= lo else max(0.0, min(1.0, (pos - lo) / (hi - lo)))
+            if str(props.get("direction")) == "垂直":
+                cx = x + w // 2
+                cv.create_line(cx, y + 4, cx, y + h - 4, fill="#c0c0c0",
+                               width=3)
+                ty = y + 4 + (h - 8) * (1 - ratio)
+                cv.create_polygon(cx - 6, ty - 5, cx + 6, ty - 5, cx, ty + 7,
+                                  fill="#2e7fd9", outline="#1c5fa8")
+            else:
+                cy = y + h // 2
+                cv.create_line(x + 4, cy, x + w - 4, cy, fill="#c0c0c0",
+                               width=3)
+                for i in range(11):   # 刻度（f051）
+                    tx = x + 4 + (w - 8) * i / 10
+                    cv.create_line(tx, cy + 5, tx, cy + 9, fill="#b0b0b0")
+                tx = x + 4 + (w - 8) * ratio
+                cv.create_polygon(tx - 6, cy - 8, tx + 6, cy - 8, tx, cy + 6,
+                                  fill="#2e7fd9", outline="#1c5fa8")
+        elif ctype == "progress":
+            cv.create_rectangle(x, y, x + w, y + h, fill="white",
+                                outline="#a0a0a0")
+            lo = _to_float(props.get("min"), 0)
+            hi = _to_float(props.get("max"), 100)
+            pos = _to_float(props.get("pos"), 0)
+            ratio = 0 if hi <= lo else max(0.0, min(1.0, (pos - lo) / (hi - lo)))
+            if ratio > 0:
+                cv.create_rectangle(x + 1, y + 1, x + 1 + (w - 2) * ratio,
+                                    y + h - 1, fill="#2e7fd9", outline="")
+        elif ctype == "list":
+            cv.create_rectangle(x, y, x + w, y + h, fill=cbg,
+                                outline="#a0a0a0")
+            for i, opt in enumerate(c.get("options") or []):
+                if y + 4 + i * 16 > y + h - 12:
+                    break
+                cv.create_text(x + 4, y + 4 + i * 16, text=opt, anchor="nw",
+                               font=font, fill=fg)
+        elif ctype == "hotkey":
+            cv.create_rectangle(x, y, x + w, y + h, fill=cbg,
+                                outline="#a0a0a0")
+            cv.create_text(x + 4, y + h // 2,
+                           text=str(c.get("value") or "無"), anchor="w",
+                           font=font, fill=fg)
+            cv.create_rectangle(x + w - 18, y + 1, x + w - 1, y + h - 1,
+                                fill="#f0f0f0", outline="#d0d0d0")
+            cv.create_polygon(x + w - 14, y + h // 2 - 3, x + w - 5,
+                              y + h // 2 - 3, x + w - 9, y + h // 2 + 4,
+                              fill="#d43a2e", outline="")
+        elif ctype == "browse":
+            cv.create_rectangle(x, y, x + w, y + h, fill=cbg,
+                                outline="#a0a0a0")
+            cv.create_text(x + 4, y + 3, text=str(c.get("value") or ""),
+                           anchor="nw", font=font, fill=fg,
+                           width=max(10, w - 34))
+            cv.create_rectangle(x + w - 26, y + 1, x + w - 1, y + h - 1,
+                                fill="#f7f7f7", outline="#d8d8d8")
+            fy = y + h // 2
+            cv.create_rectangle(x + w - 21, fy - 5, x + w - 6, fy + 7,
+                                fill="#f5c542", outline="#c79a1e")
+            cv.create_rectangle(x + w - 21, fy - 8, x + w - 14, fy - 5,
+                                fill="#f5c542", outline="#c79a1e")
+        if c.get("locked"):
+            cv.create_text(x + w, y, text="鎖", anchor="ne", font=font,
+                           fill="#888888")
+        if selected:
+            # video5：黑邊框＋8 黑方塊控點（無名稱標籤、非主題綠）
+            cv.create_rectangle(x, y, x + w, y + h, outline="#000000",
+                                width=1)
+            for hx, hy in self._handle_points(c).values():
+                cv.create_rectangle(x - c["x"] + hx - 3, y - c["y"] + hy - 3,
+                                    x - c["x"] + hx + 3, y - c["y"] + hy + 3,
+                                    fill="#000000", outline="#000000")
 
     # ---------- 繪製（標尺箭頭＋最佳尺寸＋窗體＋控件）
     def _redraw(self):
@@ -1384,58 +2194,15 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         cv.create_rectangle(ox, oy, ox + W, oy + H, fill=bg,
                             outline="#8a8a8a", width=1)
         for index, c in enumerate(self.design["controls"]):
-            x, y = ox + c["x"], oy + c["y"]
-            w, h = c["w"], c["h"]
-            selected = index == self._selected
-            outline = _theme_color() if selected else "#7a7a7a"
-            width = 2 if selected else 1
-            fill = {"group": "", "container": "", "picture": "white",
-                    "label": ""}.get(c["type"], "white")
-            if c.get("bg") and c["type"] not in ("group", "container",
-                                                 "label"):
-                fill = "#" + str(c["bg"]).lstrip("#")
-            cv.create_rectangle(
-                x, y, x + w, y + h, outline=outline, width=width,
-                fill=fill,
-                dash=(4, 2) if c["type"] in ("group", "container") else None)
-            text = c["text"] or c["name"]
-            if c["type"] in ("input", "hotkey", "browse"):
-                text = str(c.get("value") or "")
-                if c["type"] == "browse":
-                    text = "%s  [瀏覽...]" % text
-            elif c["type"] == "combo":
-                text = "%s  ▾" % (c.get("value") or "")
-            elif c["type"] == "check":
-                text = "☑ %s" % text
-            elif c["type"] == "radio":
-                text = "◉ %s" % text
-            elif c["type"] == "picture":
-                text = text or "（圖像）"
-            elif c["type"] in ("tab", "list"):
-                text = "｜".join(c.get("options") or []) or text
-            elif c["type"] in ("slider", "progress"):
-                text = "%s：%s" % (CONTROL_TYPES[c["type"]][0],
-                                   c.get("value") or "0")
-            elif c["type"] == "timer":
-                text = "計時器 %sms" % (c.get("value") or "1000")
-            anchor = "nw" if c["type"] in ("group", "container",
-                                           "tab", "list") else "w"
-            tx = x + 4 if anchor == "w" else x + 6
-            ty = y + h // 2 if anchor == "w" else y + 4
-            cv.create_text(tx, ty, text=text, anchor=anchor,
-                           font=FONT_SMALL, fill="#222222")
-            if c.get("locked"):
-                cv.create_text(x + w, y, text="鎖", anchor="ne",
-                               font=FONT_SMALL, fill="#888888")
-            if selected:
-                cv.create_text(
-                    x, y - 4, text="%s（%s）" % (c["name"],
-                                                 CONTROL_TYPES[c["type"]][0]),
-                    anchor="sw", font=FONT_SMALL, fill=_theme_color())
-                for hx, hy in ((x, y), (x + w, y), (x, y + h),
-                               (x + w, y + h)):
-                    cv.create_rectangle(hx - 3, hy - 3, hx + 3, hy + 3,
-                                        fill="white", outline=outline)
+            self._draw_control(cv, c, ox + c["x"], oy + c["y"],
+                               index == self._selected
+                               or index in self._selected_set)
+        # 拖拉建立中的橡皮框（video5 f012/f035）
+        rect = getattr(self, "_create_rect", None)
+        if rect and self._drag and self._drag[0] == "create":
+            cv.create_rectangle(ox + rect[0], oy + rect[1],
+                                ox + rect[2], oy + rect[3],
+                                outline="#333333", dash=(3, 2))
         self._sync_props()
 
 

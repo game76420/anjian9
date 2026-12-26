@@ -439,8 +439,11 @@ class Backend:
         if self.is_windows:
             self._user32.ClipCursor(None)
 
-    def get_cursor_shape(self):
-        """回傳目前游標形狀特徵碼（游標 handle 數值；Mock 回 0）。"""
+    def get_cursor_shape(self, mode=0):
+        """回傳目前游標形狀特徵碼（游標 handle 數值；Mock 回 0）。
+        mode 照抓抓 DIALOG 290「抓滑鼠方式」：0=預設方式（hCursor）、
+        1=方式一（游標圖示熱點+尺寸雜湊，hCursor 無法識別時的替代，
+        作法推定）。"""
         if self.is_windows:
             class CURSORINFO(ctypes.Structure):
                 _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
@@ -448,6 +451,20 @@ class Backend:
             ci = CURSORINFO()
             ci.cbSize = ctypes.sizeof(ci)
             if self._user32.GetCursorInfo(ctypes.byref(ci)):
+                if int(mode or 0) == 1 and ci.hCursor:
+                    class ICONINFO(ctypes.Structure):
+                        _fields_ = [("fIcon", wintypes.BOOL),
+                                    ("xHotspot", wintypes.DWORD),
+                                    ("yHotspot", wintypes.DWORD),
+                                    ("hbmMask", wintypes.HANDLE),
+                                    ("hbmColor", wintypes.HANDLE)]
+                    ii = ICONINFO()
+                    if self._user32.GetIconInfo(ci.hCursor,
+                                                ctypes.byref(ii)):
+                        for bmp in (ii.hbmMask, ii.hbmColor):
+                            if bmp:
+                                self._gdi32.DeleteObject(bmp)
+                        return int(ii.xHotspot) * 100000 + int(ii.yHotspot)
                 return int(ci.hCursor or 0)
             return 0
         return 0
@@ -772,14 +789,14 @@ class Backend:
 
     # ---------- 窗口 ----------
     def register_fake_window(self, title="", class_name="", rect=(0, 0, 100, 100),
-                             client=None, exe_path="", pid=0):
+                             client=None, exe_path="", pid=0, parent=0):
         """Mock 測試用：登記一個假窗口，回傳 hwnd。"""
         hwnd = self._next_fake_hwnd
         self._next_fake_hwnd += 1
         self.fake_windows[hwnd] = {
             "title": title, "class": class_name, "rect": rect,
             "client": client or rect, "exe": exe_path, "visible": True,
-            "parent": 0, "top": False, "pid": int(pid or 0)}
+            "parent": int(parent or 0), "top": False, "pid": int(pid or 0)}
         return hwnd
 
     def _fake(self, hwnd):
@@ -828,8 +845,10 @@ class Backend:
             CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
             def _cb(hwnd, _lp):
-                buf = ctypes.create_unicode_buffer(512)
-                self._user32.GetWindowTextW(hwnd, buf, 512)
+                # 標題可超過 512 字，固定緩衝會使搜尋漏窗
+                n = self._user32.GetWindowTextLengthW(hwnd)
+                buf = ctypes.create_unicode_buffer(max(1, n + 1))
+                self._user32.GetWindowTextW(hwnd, buf, n + 1)
                 if needle in buf.value:
                     result.append(int(hwnd))
                 return True
@@ -839,6 +858,48 @@ class Backend:
             if str(title_substr) in info["title"]:
                 result.append(hwnd)
         return result
+
+    def window_parent(self, hwnd):
+        """父視窗句柄（抓抓句柄頁 DIALOG 292「當前父視窗」）。"""
+        if self.is_windows:
+            return int(self._user32.GetParent(int(hwnd or 0)) or 0)
+        info = self._fake(hwnd)
+        return int(info.get("parent", 0) or 0) if info else 0
+
+    def window_children(self, hwnd, recursive=False):
+        """子視窗句柄清單（抓抓「選擇視窗」樹需展開子窗，DIALOG 292
+        SysTreeView32；EnumWindows 只給頂層窗，舊版樹永遠無子節點）。
+        recursive=True 時回傳全部後代（深度優先、去重、防環）。"""
+        hwnd = int(hwnd or 0)
+        if not hwnd:
+            return []
+        if self.is_windows:
+            result = []
+            CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND,
+                                    wintypes.LPARAM)
+            def _cb(child, _lp):
+                result.append(int(child))
+                return True
+            # EnumChildWindows 本身即遞迴枚舉全部後代；非遞迴時以
+            # GetParent 過濾直屬子窗。
+            self._user32.EnumChildWindows(hwnd, CB(_cb), 0)
+            if recursive:
+                return result
+            return [c for c in result
+                    if int(self._user32.GetParent(c) or 0) == hwnd]
+        direct = [h for h, info in self.fake_windows.items()
+                  if int(info.get("parent", 0) or 0) == hwnd]
+        if not recursive:
+            return direct
+        out, seen = [], set()
+        stack = list(reversed(direct))
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur); out.append(cur)
+            stack.extend(reversed(self.window_children(cur)))
+        return out
 
     def window_foreground(self):
         if self.is_windows:
@@ -1108,10 +1169,17 @@ class Backend:
         """後台點擊窗口客戶區座標（x,y)（WM_LBUTTONDOWN/UP 等訊息）。"""
         button = str(button).lower()
         self._record("bkgnd_click", int(hwnd or 0), int(x), int(y), button, bool(double))
+        if button not in ("left", "right", "middle", "x1", "x2"):
+            return 0
         if self.is_windows:
             msgs = {"left": (0x0201, 0x0202, 0x0001, 0x0203),
                     "right": (0x0204, 0x0205, 0x0002, 0x0206),
-                    "middle": (0x0207, 0x0208, 0x0010, 0x0209)}
+                    "middle": (0x0207, 0x0208, 0x0010, 0x0209),
+                    # XBUTTON1/2：WM_XBUTTONDOWN/UP/DBLCLK，wParam 高字組
+                    "x1": (0x020B, 0x020C, 0x0001 << 16, 0x020D),
+                    "x2": (0x020B, 0x020C, 0x0002 << 16, 0x020D)}
+            if button not in msgs:
+                return 0
             down, up, mk, dbl = msgs[button]
             lparam = (int(y) << 16) | (int(x) & 0xFFFF)
             self._user32.PostMessageW(int(hwnd), down, mk, lparam)
@@ -1552,10 +1620,12 @@ class InputRecorder:
     非 Windows 為 no-op。on_event(dict) 在 hook 執行緒被呼叫。
 
     事件格式：
-      {'type':'key_down'|'key_up', 'vk':鍵碼, 'time':毫秒}
+      {'type':'key_down'|'key_up', 'vk':鍵碼, 'time':秒(float)}
       {'type':'mouse_move', 'x':, 'y':, 'time':}
-      {'type':'mouse_down'|'mouse_up', 'button':'left'|'right'|'middle', 'x':,'y':,'time':}
-      {'type':'wheel', 'amount':格數, 'x':,'y':,'time':}
+      {'type':'mouse_down'|'mouse_up', 'button':'left'|'right'|'middle'|'x1'|'x2', 'x':,'y':,'time':}
+      {'type':'wheel'|'hwheel', 'amount':格數(可負), 'x':,'y':,'time':秒}
+    Step14F：hook time 為毫秒 tick，舊版原樣送出而 RecorderWindow
+    以秒計算，Delay 放大 1000 倍/雙擊永不成立；現統一轉秒。
     """
 
     def __init__(self, on_event):
@@ -1566,11 +1636,13 @@ class InputRecorder:
         self._running = False
         self._hooks = []
         self._ready = threading.Event()
+        self.error = None  # hook 安裝失敗原因
 
     def start(self):
         if self._running:
             return
         self._running = True
+        self.error = None
         if not self.is_windows:
             return
         _declare_signatures()
@@ -1585,6 +1657,10 @@ class InputRecorder:
         if self.is_windows and self._thread_id:
             ctypes.windll.user32.PostThreadMessageW(
                 self._thread_id, 0x0012, 0, 0)  # WM_QUIT
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(1.0)  # hook 卸除後才回傳，防殘留錄製
+        self._thread = None
 
     def _emit(self, event):
         try:
@@ -1596,7 +1672,6 @@ class InputRecorder:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
         self._thread_id = kernel32.GetCurrentThreadId()
-        self._ready.set()
         HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int,
                                       wintypes.WPARAM, wintypes.LPARAM)
 
@@ -1617,10 +1692,10 @@ class InputRecorder:
                 if not injected:
                     if wparam in (0x0100, 0x0104):      # WM_KEYDOWN / SYSKEYDOWN
                         self._emit({"type": "key_down", "vk": int(info.vkCode),
-                                    "time": int(info.time)})
+                                    "time": int(info.time) / 1000.0})
                     elif wparam in (0x0101, 0x0105):    # WM_KEYUP / SYSKEYUP
                         self._emit({"type": "key_up", "vk": int(info.vkCode),
-                                    "time": int(info.time)})
+                                    "time": int(info.time) / 1000.0})
             return user32.CallNextHookEx(None, code, wparam, lparam)
 
         def mouse_proc(code, wparam, lparam):
@@ -1628,7 +1703,7 @@ class InputRecorder:
                 info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                 injected = bool(info.flags & 0x01)  # LLMHF_INJECTED
                 if not injected:
-                    x, y, t = int(info.pt.x), int(info.pt.y), int(info.time)
+                    x, y, t = int(info.pt.x), int(info.pt.y), int(info.time) / 1000.0
                     mapping = {0x0201: ("mouse_down", "left"),
                                0x0202: ("mouse_up", "left"),
                                0x0204: ("mouse_down", "right"),
@@ -1641,9 +1716,19 @@ class InputRecorder:
                         kind, button = mapping[wparam]
                         self._emit({"type": kind, "button": button,
                                     "x": x, "y": y, "time": t})
-                    elif wparam == 0x020A:  # WM_MOUSEWHEEL
+                    elif wparam in (0x020A, 0x020E):  # WM_MOUSEWHEEL/HWHEEL
                         delta = ctypes.c_short(info.mouseData >> 16).value
-                        self._emit({"type": "wheel", "amount": delta // 120,
+                        # 高解析滾輪 delta 非 120 倍數：四捨五入且非零
+                        # 至少 1 格（舊 delta//120 使 +60 變 0）
+                        amount = int(round(delta / 120.0))
+                        if delta and not amount:
+                            amount = 1 if delta > 0 else -1
+                        self._emit({"type": "wheel" if wparam == 0x020A else "hwheel",
+                                    "amount": amount, "x": x, "y": y, "time": t})
+                    elif wparam in (0x020B, 0x020C):  # WM_XBUTTONDOWN/UP
+                        xbtn = (info.mouseData >> 16) & 0xFFFF
+                        self._emit({"type": "mouse_down" if wparam == 0x020B else "mouse_up",
+                                    "button": "x1" if xbtn == 1 else "x2",
                                     "x": x, "y": y, "time": t})
             return user32.CallNextHookEx(None, code, wparam, lparam)
 
@@ -1654,6 +1739,9 @@ class InputRecorder:
         kb_hook = user32.SetWindowsHookExW(13, self._kb_cb, hmod, 0)     # WH_KEYBOARD_LL
         mouse_hook = user32.SetWindowsHookExW(14, self._mouse_cb, hmod, 0)  # WH_MOUSE_LL
         self._hooks = [h for h in (kb_hook, mouse_hook) if h]
+        if len(self._hooks) < 2:
+            self.error = 'SetWindowsHookEx 失敗（鍵盤=%s 滑鼠=%s）' % (bool(kb_hook), bool(mouse_hook))
+        self._ready.set()  # hook 裝好才通知 start 回傳
         msg = wintypes.MSG()
         while self._running:
             ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)

@@ -114,7 +114,8 @@ _MOUSE_ACTIONS = {
     "leftdown": "左鍵按下", "leftup": "左鍵彈起",
     "rightclick": "右鍵單擊", "rightdoubleclick": "右鍵雙擊",
     "rightdown": "右鍵按下", "rightup": "右鍵彈起",
-    "middleclick": "中鍵單擊", "middledown": "中鍵按下",
+    "middleclick": "中鍵單擊", "middledoubleclick": "中鍵雙擊",
+    "middledown": "中鍵按下",
     "middleup": "中鍵彈起",
 }
 
@@ -443,7 +444,7 @@ def translate_line(line):
 
     # ---------- 滑鼠 ----------
     mm = m(r"(leftclick|leftdoubleclick|leftdown|leftup|rightclick|"
-           r"rightdoubleclick|rightdown|rightup|middleclick|middledown|"
+           r"rightdoubleclick|rightdown|rightup|middleclick|middledoubleclick|middledown|"
            r"middleup)([hs])?\s*(.*)$")
     if mm:
         args = _split_args(mm.group(3))
@@ -707,7 +708,8 @@ _MOUSE_CMDS = {
     "leftdown": "LeftDown", "leftup": "LeftUp",
     "rightclick": "RightClick", "rightdoubleclick": "RightDoubleClick",
     "rightdown": "RightDown", "rightup": "RightUp",
-    "middleclick": "MiddleClick", "middledown": "MiddleDown",
+    "middleclick": "MiddleClick", "middledoubleclick": "MiddleDoubleClick",
+    "middledown": "MiddleDown",
     "middleup": "MiddleUp",
 }
 _KEY_CMDS = {"keypress": "KeyPress", "keydown": "KeyDown", "keyup": "KeyUp"}
@@ -869,3 +871,36 @@ def build_editable(spec, values):
     if extra.get("note"):
         code += "  // " + extra["note"]
     return code
+
+
+# 主程式 STRING 108 普通視圖模板全表（Step14A 核對：此前僅散用於
+# 各 translate 分支，無全表可稽核）。順序照原文；%s 為參數插入點。
+NORMAL_VIEW_TEMPLATES = (
+    "按鍵", "按住", "彈起",
+    "硬體模擬按鍵", "硬體模擬按住", "硬體模擬彈起",
+    "超級模擬按鍵", "超級模擬按住", "超級模擬彈起",
+    "左鍵單擊", "右鍵單擊", "中鍵單擊", "左鍵雙擊",
+    "左鍵按下", "左鍵彈起", "右鍵按下", "右鍵彈起",
+    "硬體模擬左鍵單擊", "硬體模擬右鍵單擊", "硬體模擬中鍵單擊",
+    "硬體模擬左鍵雙擊", "硬體模擬左鍵按下", "硬體模擬左鍵彈起",
+    "硬體模擬右鍵按下", "硬體模擬右鍵彈起",
+    "超級模擬左鍵單擊", "超級模擬右鍵單擊", "超級模擬中鍵單擊",
+    "超級模擬左鍵雙擊", "超級模擬左鍵按下", "超級模擬左鍵彈起",
+    "超級模擬右鍵按下", "超級模擬右鍵彈起",
+    "滑鼠移到", "滑鼠相對移動", "滑鼠滾輪滾動",
+    "硬體模擬滑鼠移動", "硬體模擬滑鼠相對移動",
+    "超級模擬滑鼠移動", "超級模擬滑鼠相對移動",
+    "保存滑鼠位置", "恢復滑鼠位置", "鎖定滑鼠位置", "解除滑鼠鎖定",
+    "等待按任意鍵", "檢測上次按鍵", "等待按滑鼠鍵", "檢測上次按滑鼠鍵",
+    "延時", "彈出窗口 ", "響一聲", "輸入文本 ",
+    "副程式 ", "標記 ",
+    "如果運算式 (%s) 為真,則", "如果 (%s,%s) 的顏色%s #%s 則",
+    "否則", "否則如果(%s)為真,則", "條件結束",
+    "如果運算式 (%s) 為真,則循環執行", "循環 %s 遍",
+    "循環結束", "循環結束", "跳轉到標記 ", "調用副程式 ",
+    "副程式結束,回到調用處", "腳本停止運行", "導入程式檔 ",
+    "開始VBScript塊", "結束VBScript塊", "（VBScript語句）",
+    "調用外部VBScript副程式 ", "調用插件命令 ",
+    "使用者定義變數 ", "展開附件 ",
+    "在調試狀態下向調試視窗輸出 ", "設置模擬方式 ",
+)
