@@ -6,7 +6,8 @@
 
 ## 下載
 
-- 打包好的 exe：到 [Releases](https://github.com/game76420/anjian9/releases) 下載 `QM9.exe`，免安裝直接執行
+- **打包好的 exe 直接下載**：[QM9_exe.zip](https://github.com/game76420/anjian9/releases/download/v13-step13/QM9_exe.zip)（解壓後執行 QM9.exe，免安裝）
+- exe 直連：[QM9.exe](https://github.com/game76420/anjian9/releases/download/v13-step13/QM9.exe)（瀏覽器可能擋，建議下載 zip 版）
 - 完整專案：下載 `anjian9_step13.zip`（含原版 icon 圖片、範例腳本、截圖）
 - 原始碼：本倉庫 main 分支（文字檔）；圖片等二進位檔在 zip 內
 
