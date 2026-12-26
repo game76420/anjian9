@@ -308,9 +308,9 @@ _NORMAL_TAG_CATEGORY = {"loop": "loop", "condition": "condition",
                         "delay": "call", "comment": "comment",
                         "other": "text"}
 _NORMAL_COLOR_DEFAULTS = {"loop": "#c000c0", "condition": "#c000c0",
-                          "keyboard": "#2ea3e0", "mouse": "#2ea3e0",
-                          "delay": "#2ea3e0", "comment": "#008000",
-                          "other": "#2ea3e0"}  # video6 藍字量測
+                          "keyboard": "#0099ff", "mouse": "#0099ff",
+                          "delay": "#0099ff", "comment": "#008000",
+                          "other": "#0099ff"}  # editor_mouse PIL blue core (0,153,255)
 
 
 def _config_bool(key, default):
@@ -547,7 +547,10 @@ _ICON_FALLBACK = {"new": "＋", "open": "▤", "save": "▣", "save_exit": "▣"
 
 
 def _orig_icon(kind, master=None):
-    """依 kind 載入原版 icon（PhotoImage 或 None，缺檔退回文字）。"""
+    """依 kind 載入原版 icon（PhotoImage 或 None，缺檔退回文字）。
+
+    compare2 量測：原版工具列 icon 內容寬約34、高約36，圖檔內容
+    僅約29x30（48x33 含透明邊），故放大 6/5=1.2 倍對齊。"""
     spec = _ICON_MAP.get(kind)
     if not spec:
         return None
@@ -556,6 +559,11 @@ def _orig_icon(kind, master=None):
     if img is not None and sub > 1:
         try:
             img = img.subsample(sub, sub)
+        except Exception:
+            pass
+    if img is not None and name.startswith(("tb_", "rail_")):
+        try:
+            img = img.zoom(6, 6).subsample(5, 5)
         except Exception:
             pass
     return img
@@ -583,7 +591,7 @@ class _BigButton(tk.Frame):
         self._icon_img = _orig_icon(icon, master=self)
         if self._icon_img is not None:
             self.icon_label = tk.Label(self, image=self._icon_img,
-                                       bg=self._bg, height=42)
+                                       bg=self._bg, height=44)
         else:
             self.icon_label = tk.Label(
                 self, text=_ICON_FALLBACK.get(icon, "▣"),
@@ -619,22 +627,22 @@ class _RailButton(tk.Frame):
     """左 icon 直欄按鈕（原版 rail 圖，選中綠底白字）。"""
 
     def __init__(self, parent, icon, text, command):
-        super().__init__(parent, bg="#d8d8d8", width=76, height=86,  # video6 rail鈕76x86
-                         highlightthickness=1, highlightbackground="#d8d8d8")
+        super().__init__(parent, bg="#d9d9d9", width=66, height=66,  # editor_mouse rail btn 66x65  # video6 rail鈕76x86
+                         highlightthickness=1, highlightbackground="#d9d9d9")
         self.pack_propagate(False)
         self._command = command
         self._selected = False
         self._icon_img = _orig_icon(icon, master=self)
         if self._icon_img is not None:
             self.icon_label = tk.Label(self, image=self._icon_img,
-                                       bg="#d8d8d8", height=44)
+                                       bg="#d9d9d9", height=40)
         else:
             self.icon_label = tk.Label(
                 self, text=_ICON_FALLBACK.get(icon, "▣"),
-                font=("微軟正黑體", 20), bg="#d8d8d8", height=2)
+                font=("微軟正黑體", 20), bg="#d9d9d9", height=2)
         self.icon_label.pack(pady=(4, 0))
         self.canvas = self.icon_label      # 相容舊屬性名
-        self.label = tk.Label(self, text=text, font=FONT, bg="#d8d8d8")
+        self.label = tk.Label(self, text=text, font=FONT, bg="#d9d9d9")
         self.label.pack()
         for widget in (self, self.icon_label, self.label):
             widget.bind("<Button-1>", lambda _e: self._command())
@@ -642,8 +650,8 @@ class _RailButton(tk.Frame):
     def set_selected(self, selected):
         # video6 量測：選中底 #addfff（淺藍，非黃底；黃為腳本 icon 本身）、黑字
         self._selected = selected
-        bg = "#addfff" if selected else "#d8d8d8"
-        self.configure(highlightbackground="#7fb8e8" if selected else "#d8d8d8")
+        bg = "#cce8ff" if selected else "#d9d9d9"  # PIL selected #cce8ff
+        self.configure(highlightbackground="#7fb8e8" if selected else "#d9d9d9")
         self.configure(bg=bg)
         self.icon_label.configure(bg=bg)
         self.label.configure(bg=bg, fg="black")
@@ -854,16 +862,25 @@ class EditorWindow(tk.Toplevel):
         settings = self.editor_settings
         font = self._code_font
         bold = (font[0], font[1], "bold")
-        for widget in (self.code, self.gutter, self.normal_gutter,
-                       self.output):
+        # raw/normal_compare: raw bold ~12pt, normal bold pitch24;
+        # ini family still wins, size floor 12 (推定)
+        code_font = (font[0], max(font[1], 12), "bold")
+        for widget in (self.code, self.gutter):
             try:
-                widget.configure(font=font)
+                widget.configure(font=code_font)
             except Exception:
                 pass
         try:
-            self.normal.configure(
-                font=(settings["font_family"],
-                      max(settings["font_size"], 11)))
+            self.output.configure(font=(font[0], max(font[1], 12)))
+        except Exception:
+            pass
+        try:
+            family = settings["font_family"]
+            if family == CODE_FONT[0]:
+                family = FONT[0]
+            normal_font = (family, max(settings["font_size"], 15))
+            self.normal.configure(font=normal_font)
+            self.normal_gutter.configure(font=normal_font)  # 同字體,pitch不漂移
         except Exception:
             pass
         for tag, color in settings["normal_colors"].items():
@@ -1066,7 +1083,7 @@ class EditorWindow(tk.Toplevel):
         for icon, text, func, tip in buttons:
             if icon in ("debug", "shield"):   # video6 分組直線分隔
                 tk.Frame(bar, bg="#c9c9c9", width=1).pack(
-                    side="left", fill="y", pady=8, padx=6)
+                    side="left", fill="y", pady=8, padx=1)  # group gap ~8
             btn = _BigButton(bar, icon, text, func, bg="#f4f4f4",
                              width=80 if icon in ("save_exit", "library",
                                                  "learn") else 72,
@@ -1819,7 +1836,7 @@ class EditorWindow(tk.Toplevel):
         body.columnconfigure(3, weight=0, minsize=292)  # video6 右欄含icon條約292
         self._body = body
 
-        rail = tk.Frame(body, bg="#d8d8d8", width=92)  # video6 rail寬92底#d8d8d8
+        rail = tk.Frame(body, bg="#d9d9d9", width=76)  # PIL rail w~72-76  # video6 rail寬92底#d8d8d8
         rail.grid(row=0, column=0, rowspan=2, sticky="ns")
         rail.pack_propagate(False)
         self._rail_buttons = {}
@@ -1829,7 +1846,7 @@ class EditorWindow(tk.Toplevel):
                                  ("attach", "attach", "附件")):
             btn = _RailButton(rail, icon, text,
                               lambda m=mode: self._switch_left(m))
-            btn.pack(pady=(6, 2), padx=8)
+            btn.pack(pady=(3, 3), padx=5)  # pitch ~72
             self._rail_buttons[mode] = btn
 
         # 左側面板（堆疊切換）
@@ -2163,7 +2180,7 @@ class EditorWindow(tk.Toplevel):
             header.create_line(r, h - 1, w - r, h - 1,
                                fill=self._LEFT_BORDER)
             header.create_text(
-                w / 2, h / 2 + 1, text=title, font=FONT_BOLD,
+                w / 2, h / 2 + 1, text=title, font=(FONT_BOLD[0], 11, "bold"),  # header glyph ~15
                 fill="#ffffff" if state["hover"] else self._LEFT_FG_DARK)
             cx, cy = w - 24, h / 2
             ring = "#4241a8" if state["hover"] else "#838794"
@@ -2212,7 +2229,7 @@ class EditorWindow(tk.Toplevel):
         return row
 
     def _left_label(self, parent, text, **kw):
-        return tk.Label(parent, text=text, font=FONT_SMALL,
+        return tk.Label(parent, text=text, font=FONT,  # label glyph ~14
                         bg=self._LEFT_BG, fg=self._LEFT_FG,
                         anchor="w", **kw)
 
@@ -2250,7 +2267,7 @@ class EditorWindow(tk.Toplevel):
         """插入→鈕：原版 63x25、底 #b5bed6、邊 #363940、字 #121316。"""
         holder = tk.Frame(parent, bg=self._LEFT_BG, width=63, height=25)
         holder.pack_propagate(False)
-        tk.Button(holder, text="插入→", font=FONT_SMALL,
+        tk.Button(holder, text="插入→", font=FONT,
                   bg=self._LEFT_BLUE, fg=self._LEFT_FG_DARK,
                   activebackground=self._LEFT_BLUE,
                   activeforeground=self._LEFT_FG_DARK,
@@ -2263,7 +2280,7 @@ class EditorWindow(tk.Toplevel):
         row.pack(fill="x", pady=(6, 8))
         labels = []
         for txt in texts:
-            lb = tk.Label(row, text=txt, font=FONT_SMALL,
+            lb = tk.Label(row, text=txt, font=FONT,
                           bg=self._LEFT_BG, fg=self._LEFT_LINK,
                           cursor="hand2", underline=True)
             lb.bind("<Button-1>", lambda _e: self.open_learning())
@@ -2382,7 +2399,7 @@ class EditorWindow(tk.Toplevel):
                         lightcolor="#ffffff", darkcolor="#ffffff",
                         padding=(4, 2))
         style.configure("Left.TRadiobutton", background=self._LEFT_BG,
-                        foreground=self._LEFT_FG, font=FONT_SMALL)
+                        foreground=self._LEFT_FG, font=FONT)
         style.map("Left.TRadiobutton",
                   background=[("active", self._LEFT_BG)])
         style.map("Left.TCombobox",
@@ -4395,16 +4412,16 @@ class EditorWindow(tk.Toplevel):
         work.pack(fill="both", expand=True)
         work.rowconfigure(0, weight=1)
         work.columnconfigure(1, weight=1)
-        side = tk.Frame(work, bg="#f0f0f0", width=34)  # video6 小icon欄約34px淺灰
+        side = tk.Frame(work, bg="#f0f0f0", width=42)  # PIL mid strip w~43  # video6 小icon欄約34px淺灰
         side.grid(row=0, column=0, sticky="ns", padx=(0, 2))
         side.pack_propagate(False)
         # Step15B：16鈕總高>小視窗工作區，改 Canvas 捲動不裁切
-        _side_canvas = tk.Canvas(side, bg="#f0f0f0", width=34,
+        _side_canvas = tk.Canvas(side, bg="#f0f0f0", width=42,
                                  highlightthickness=0)
         _side_canvas.pack(fill="both", expand=True)
         _side_inner = tk.Frame(_side_canvas, bg="#f0f0f0")
         _side_win = _side_canvas.create_window((0, 0), window=_side_inner,
-                                               anchor="nw", width=34)
+                                               anchor="nw", width=42)
         _side_inner.bind("<Configure>", lambda _e: _side_canvas.configure(
             scrollregion=_side_canvas.bbox("all")))
         _side_canvas.configure(yscrollincrement=18)
@@ -4449,7 +4466,7 @@ class EditorWindow(tk.Toplevel):
             btn = tk.Button(side, relief="flat", bg="#f0f0f0",  # video6 無灰框
                             activebackground="#cce8ff", command=func,
                             borderwidth=0, highlightthickness=0,
-                            padx=1, pady=2, width=30, height=32)
+                            padx=1, pady=1, width=36, height=30)  # pitch ~34
             img = _small_icon(icon, master=self)
             if img is not None:
                 self._icon_refs.append(img)
@@ -4495,12 +4512,13 @@ class EditorWindow(tk.Toplevel):
         else:
             self._raw_frame.tkraise()
             self.code.focus_set()
+        self._show_view_help(mode)
 
     def _build_code_tab(self, parent):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
-        self.gutter = tk.Text(frame, width=5, font=CODE_FONT, bg="#ffffff",
-                              fg="#999999", relief="flat", state="disabled",
+        self.gutter = tk.Text(frame, width=6, font=(CODE_FONT[0], 12, "bold"), bg="#ffffff",  # gutter w~62
+                              fg="#008284", relief="flat", state="disabled",  # raw_compare gutter teal (0,130,132)
                               wrap="none", cursor="hand2")
         self.gutter.pack(side="left", fill="y")
         yscroll = self._thin_scrollbar(frame, orient="vertical")
@@ -4508,7 +4526,8 @@ class EditorWindow(tk.Toplevel):
         xscroll = self._thin_scrollbar(parent, orient="horizontal")
         # Step16：before=frame 先保留高度，否則 expand frame 佔滿擠掉橫捲軸
         xscroll.pack(side="bottom", fill="x", before=frame)
-        self.code = tk.Text(frame, font=CODE_FONT, bg="white", wrap="none", padx=8,
+        self.code = tk.Text(frame, font=(CODE_FONT[0], 12, "bold"), bg="white", wrap="none", padx=8,
+                            spacing1=1, spacing3=1,  # raw_compare bold, pitch ~21
                             relief="flat", borderwidth=0, undo=True,
                             yscrollcommand=self._on_code_scroll,
                             xscrollcommand=xscroll.set)
@@ -4519,13 +4538,12 @@ class EditorWindow(tk.Toplevel):
         # Step14K D21：色票照 syntax.xml COLOR_DATA（SYNTAX_COLORS）
         self.code.tag_configure("keyword",
                                 foreground=SYNTAX_COLORS["keyword"])
-        self.code.tag_configure("string",
-                                foreground=SYNTAX_COLORS["string"])
+        self.code.tag_configure("string", foreground="#000000")  # raw_compare string black
         self.code.tag_configure("comment",
                                 foreground=SYNTAX_COLORS["comment"])
         self.code.tag_configure("hyperlink", foreground="#0000cc",
                                 underline=True)
-        self.code.tag_configure("number", foreground="#800080")
+        self.code.tag_configure("number", foreground="#000000")  # raw_compare number black
         self.code.tag_configure("current_line", background="#fff8d6")
         self.code.tag_configure("break_line", background="#ffd6d6")
         self.gutter.tag_configure("bp", foreground="#d40000",
@@ -4568,15 +4586,16 @@ class EditorWindow(tk.Toplevel):
     def _build_normal_tab(self, parent):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
-        self.normal_gutter = tk.Text(frame, width=5, font=CODE_FONT,
-                                     bg="white", fg="#999999", relief="flat",  # video6 行號白底灰字
+        self.normal_gutter = tk.Text(frame, width=5, font=("微軟正黑體", 15),  # 與普通檢視同字體同spacing,pitch一致
+                                     bg="white", fg="#808080", relief="flat",  # video6 行號白底灰字
                                      state="disabled", wrap="none",
+                                     spacing1=0, spacing3=0,
                                      cursor="hand2")
         self.normal_gutter.pack(side="left", fill="y")
         yscroll = self._thin_scrollbar(frame, orient="vertical")
         yscroll.pack(side="right", fill="y")
-        self.normal = tk.Text(frame, font=("微軟正黑體", 12), bg="white",
-                              padx=16, spacing1=3, spacing3=3,  # video6 文字內縮/行距24
+        self.normal = tk.Text(frame, font=("微軟正黑體", 15), bg="white",  # compare2 常規字重/字高19-20
+                              padx=16, spacing1=0, spacing3=0,  # pitch 24  # video6 文字內縮/行距24
                               wrap="none", relief="flat", borderwidth=0,
                               state="disabled",
                               yscrollcommand=lambda f, l: (
@@ -4594,9 +4613,9 @@ class EditorWindow(tk.Toplevel):
         # 普通視圖顏色（照證據圖）：循環/條件紫、鍵盤/滑鼠/延時藍、註釋綠
         self.normal.tag_configure("loop", foreground="#c000c0")
         self.normal.tag_configure("condition", foreground="#c000c0")
-        # video6 普通檢視中文指令全藍 #2ea3e0（量測 62,165,228）
+        # normal_compare PIL blue core (0,153,255) #0099ff
         for _tag in ("keyboard", "mouse", "delay", "other"):
-            self.normal.tag_configure(_tag, foreground="#2ea3e0")
+            self.normal.tag_configure(_tag, foreground="#0099ff")
         self.normal.tag_configure("comment", foreground="#008000")
         self.normal.tag_configure("break_line", background="#ffd6d6")
         # 插入焦點（證據 ui_ref/editor_focus_line_chang.png 量測：
@@ -4693,8 +4712,6 @@ class EditorWindow(tk.Toplevel):
         for index, line in enumerate(lines, 1):
             indent = line[:len(line) - len(line.lstrip())].replace("\t", "    ")
             text, category = translate_line(line)
-            # video6 標點半形：〈滑鼠〉左鍵單擊, 1次 / 按 F5 鍵, 1次
-            text = re.sub(r'"(F\d{1,2})"', r"\1", text.replace("，", ", "))  # 按 F5 鍵無引號
             self.normal.insert("end", indent + text, category)
             if index < len(lines):
                 self.normal.insert("end", "\n")
@@ -4750,7 +4767,7 @@ class EditorWindow(tk.Toplevel):
         bbox = None
         if focus <= max(total, 1):
             bbox = self.normal.bbox("%d.0" % focus)
-            y_top = bbox[1] - 3 if bbox else None  # spacing1=3
+            y_top = bbox[1] - 2 if bbox else 3  # 空腳本bbox=None畫行頂
         elif total >= 1:
             bbox = self.normal.bbox("%d.0" % total)
             y_top = bbox[1] + bbox[3] + 3 if bbox else None
@@ -5597,7 +5614,7 @@ class EditorWindow(tk.Toplevel):
     def _build_right(self, parent):
         # video6 右欄：左 icon 條（文件/清單/分隔/藍箭頭/扳手+/扳手×，
         # 功能無影片證據，推定切分頁/刷新/編輯選取/清除選取）+標題列
-        strip = tk.Frame(parent, bg="#f0f0f0", width=30)
+        strip = tk.Frame(parent, bg="#f0f0f0", width=38)  # PIL right strip w~38
         strip.pack(side="left", fill="y")
         strip.pack_propagate(False)
         self._props_strip = strip
@@ -5616,7 +5633,7 @@ class EditorWindow(tk.Toplevel):
         props_tab = ttk.Frame(notebook)
         notebook.add(props_tab, text="腳本屬性")
         style = ttk.Style(self)
-        style.configure("Props.Treeview", rowheight=24, indent=16)  # video6 屬性列高約24
+        style.configure("Props.Treeview", rowheight=24, indent=16, font=FONT)  # 屬性列高24/字高約14
         self.props_tree = ttk.Treeview(props_tab, columns=("value",),
                                        show="tree", selectmode="browse",
                                        style="Props.Treeview")
@@ -5652,7 +5669,7 @@ class EditorWindow(tk.Toplevel):
             btn = tk.Button(strip, relief="flat", bg="#f0f0f0",
                             activebackground="#cce8ff", command=func,
                             borderwidth=0, highlightthickness=0,
-                            width=26, height=26)
+                            width=32, height=28)
             img = _small_icon(icon, master=self)
             if img is not None:
                 self._icon_refs.append(img)
@@ -5992,11 +6009,11 @@ class EditorWindow(tk.Toplevel):
             help_tab, text="[我知道了，以後不必提示]", font=FONT,
             fg="#ff0000", cursor="hand2", anchor="w", bg="white")
         self._help_dismiss_label.pack(side="bottom", anchor="w",
-                                      padx=18, pady=(0, 8))
+                                      padx=14, pady=(2, 8))  # align help text left
         self._help_dismiss_label.bind(
             "<Button-1>", lambda _e: self.dismiss_help())
         self.help_text = tk.Text(help_tab, height=5, font=FONT, bg="white",
-                                 fg="#0000ff", padx=14, pady=8,
+                                 fg="#000000", padx=14, pady=8, spacing1=2,
                                  wrap="word", relief="flat", borderwidth=0,
                                  state="disabled")
         _scroll = self._thin_scrollbar(help_tab, command=self.help_text.yview)
@@ -6055,11 +6072,7 @@ class EditorWindow(tk.Toplevel):
         lb.pack(side="left", padx=8)
         lb.bind("<Button-1>", lambda _e: self._open_bottom())
         notebook.bind("<<NotebookTabChanged>>", self._sync_bottom_title)
-        self._set_help(
-            "小技巧：\n"
-            "1、在GOTO、CALL命令上按住【Ctrl+滑鼠左鍵】可跳轉到目標或副程式。\n"
-            "2、腳本編輯工具列新增【自動縮進】按鈕，可對腳本源碼進行縮進排版（功能熱鍵F4）。\n"
-            "3、腳本編輯工具列新增【智慧糾錯】按鈕，可自動糾正腳本中的錯誤。")
+        self._show_view_help(getattr(self, "_view_mode", "normal"))
         if self._help_dismissed:
             self._hide_help_tab()
         self._sync_bottom_title()
@@ -6157,11 +6170,32 @@ class EditorWindow(tk.Toplevel):
         except Exception:
             pass
 
-    def _set_help(self, text):
+    def _set_help(self, text, color="#0000ff"):
         self.help_text.configure(state="normal")
         self.help_text.delete("1.0", "end")
         self.help_text.insert("1.0", text)
+        self.help_text.tag_configure("help_fg", foreground=color)
+        self.help_text.tag_add("help_fg", "1.0", "end")
         self.help_text.configure(state="disabled")
+
+    def _show_view_help(self, mode):
+        """底欄幫助依檢視切換（editor_normal/raw_compare 截圖原文）：
+        普通=藍字小技巧；原始檔案=黑字說明，紅字提示在下方。"""
+        if not hasattr(self, "help_text"):
+            return
+        if mode == "raw":
+            self._set_help(
+                "這是按鍵精靈的腳本原始檔案\n"
+                "在理解各條命令的基礎上，您可以修改這個檔的內容\n"
+                "您修改的結果將會在普通視圖上有所反映。",
+                color="#000000")
+        else:
+            self._set_help(
+                "小技巧：\n"
+                "1、在GOTO、CALL命令上按住【Ctrl+滑鼠左鍵】可跳轉到目標或副程式。\n"
+                "2、腳本編輯工具列新增【自動縮進】按鈕，可對腳本源碼進行縮進排版（功能熱鍵F4）。\n"
+                "3、腳本編輯工具列新增【智慧糾錯】按鈕，可自動糾正腳本中的錯誤。",
+                color="#0000ff")
 
     def _show_help(self, word, extra="", fallback=""):
         word = (word or "").strip()

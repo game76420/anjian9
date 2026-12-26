@@ -423,8 +423,134 @@ def _generated_plugin_help():
 # 手寫 PLUGIN_HELP 優先，其餘 182 方法以 ini 產生說明補齊
 PLUGIN_HELP = {**_generated_plugin_help(), **PLUGIN_HELP}
 
+
+# 清單11：標準 VBS 函數/語句/對像/事件子程序說明。
+# 證據：doc/command.xml「標準VBS命令」節點（desc/insertinfo/
+# helpfile，如 Abs 函數 insertinfo="Abs(數值)" helpfile=
+# vbs.vsfctAbs；數學14/字符串20/數組5/類型轉換10/時間日期19/
+# 其他21，Replace/UBound/MsgBox 原已有 HELP 不重複）、
+# 「語句」Const/Erase/Set、「對像」Dictionary/Drive/Err/File/
+# FileSystemObject/Folder/TextStream、「事件子程序」
+# OnScriptLoad/OnScriptExit/OnThreadExit 節點。
+# 原 get_help 對這些名稱一律回空字串，編輯器全部命令底部幫助
+# 只剩分類名、無格式/說明。格式照 command.xml insertinfo
+# 參數名；中文說明依 VBScript 標準語意（原版 VBS 幫助為外部
+# HTML，證據包內無全文），屬推定用語，不改執行行為。
+VBS_HELP = {
+    # 數學函數（command.xml 數學函數，helpfile vbs.vsfct*）
+    "Abs": "格式：Abs(數值)\n解釋：返回數值的絕對值。",
+    "Atn": "格式：Atn(數值)\n解釋：返回數值的反正切值（弧度）。",
+    "Cos": "格式：Cos(數值)\n解釋：返回角度（弧度）的餘弦值。",
+    "Exp": "格式：Exp(數值)\n解釋：返回 e 的數值次方。",
+    "Fix": "格式：Fix(數值)\n解釋：返回數值的整數部分（向零截斷，負數與 Int 不同）。",
+    "Int": "格式：Int(數值)\n解釋：返回不大於數值的最大整數。",
+    "Log": "格式：Log(數值)\n解釋：返回數值的自然對數（數值須大於 0）。",
+    "Oct": "格式：Oct(數值)\n解釋：返回數值的八進制字串。",
+    "Sgn": "格式：Sgn(數值)\n解釋：返回數值的正負號（正數 1、零 0、負數 -1）。",
+    "Sin": "格式：Sin(數值)\n解釋：返回角度（弧度）的正弦值。",
+    "Rnd": "格式：Rnd(數值)\n解釋：返回 0 以上、1 以下的隨機數；參數可省略，配合 Randomize 換種子。",
+    "Round": "格式：Round(數值)\n解釋：返回四捨五入（銀行家捨入）後的數值，可加小數位數參數。",
+    "Sqr": "格式：Sqr(數值)\n解釋：返回數值的平方根（數值不可為負）。",
+    "Tan": "格式：Tan(數值)\n解釋：返回角度（弧度）的正切值。",
+    # 字符串函數（Replace 原已有 HELP）
+    "Asc": "格式：Asc(字符串)\n解釋：返回字符串首字元的字元代碼。",
+    "Chr": "格式：Chr(可以標識字符的數字)\n解釋：返回代碼對應的字元。",
+    "Hex": "格式：Hex(表達式)\n解釋：返回表達式值的十六進制字串。",
+    "InStr": "格式：InStr(接受搜索的字符串,要搜索的字符串)\n解釋：返回子字串首次出現的位置（1 起算，找不到返回 0）；可加起始位置與比較方式參數。",
+    "InStrRev": "格式：InStrRev(接受搜索的字符串,要搜索的字符串)\n解釋：由尾端往前查找子字串，返回其位置（1 起算，找不到返回 0）。",
+    "Join": "格式：Join(字符串數組)\n解釋：把陣列元素連接成一個字串，可加分隔符參數。",
+    "LCase": "格式：LCase(字符串)\n解釋：返回轉為小寫的字串。",
+    "Left": "格式：Left(字符串,要返回字符數)\n解釋：返回字串左側指定個數的字元。",
+    "Len": "格式：Len(字符串)\n解釋：返回字串的字元個數。",
+    "LTrim": "格式：LTrim(字符串)\n解釋：返回去除左側空白的字串。",
+    "Mid": "格式：Mid(字符串,開始位置,返回字符數)\n解釋：由開始位置（1 起算）取指定個數的字元；返回字符數可省略（取到結尾）。",
+    "Right": "格式：Right(字符串,要返回的字符數)\n解釋：返回字串右側指定個數的字元。",
+    "RTrim": "格式：RTrim(字符串)\n解釋：返回去除右側空白的字串。",
+    "Space": "格式：Space(需要的空格數)\n解釋：返回由指定個數空格組成的字串。",
+    "StrComp": "格式：StrComp(字符串1,字符串2)\n解釋：比較兩字串，返回 -1/0/1；可加比較方式參數（0 二進位、1 文字）。",
+    "StrReverse": "格式：StrReverse(字符串)\n解釋：返回字元順序反轉的字串。",
+    "String": "格式：String(字符串長度,字符)\n解釋：返回由同一字元重複指定次數組成的字串。",
+    "Trim": "格式：Trim(字符串)\n解釋：返回去除兩端空白的字串。",
+    "UCase": "格式：UCase(字符串)\n解釋：返回轉為大寫的字串。",
+    # 數組函數（UBound 原已有 HELP）
+    "Array": "格式：Array(值1,值2,值3)\n解釋：以所列值建立陣列並返回。",
+    "Filter": "格式：Filter(數組,要搜索的字符串)\n解釋：返回含（或加參數排除）指定子字串的元素所組成的陣列。",
+    "LBound": "格式：LBound(數組變量)\n解釋：返回陣列指定維數的最小可用下標，可加維數參數。",
+    "Split": "格式：Split(字符串,分隔符)\n解釋：依分隔符把字串分割為陣列並返回。",
+    # 類型轉換函數
+    "CBool": "格式：CBool(表達式)\n解釋：把表達式轉為布林值（非零為 True、零為 False）。",
+    "CByte": "格式：CByte(表達式)\n解釋：把表達式轉為 Byte 型（0-255）。",
+    "CCur": "格式：CCur(表達式)\n解釋：把表達式轉為貨幣型。",
+    "CDate": "格式：CDate(日期表達式)\n解釋：把日期/時間表達式轉為日期型。",
+    "CDbl": "格式：CDbl(表達式)\n解釋：把表達式轉為雙精度浮點數。",
+    "CInt": "格式：CInt(表達式)\n解釋：把表達式轉為整數型（銀行家捨入）。",
+    "CLng": "格式：CLng(表達式)\n解釋：把表達式轉為長整數型。",
+    "CSng": "格式：CSng(表達式)\n解釋：把表達式轉為單精度浮點數。",
+    "CStr": "格式：CStr(表達式)\n解釋：把表達式轉為字串。",
+    "RGB": "格式：RGB(紅,綠,藍)\n解釋：以紅、綠、藍分量（0-255）合成顏色值。",
+    # 時間日期函數
+    "Date": "格式：Date\n解釋：返回目前系統日期。",
+    "DateAdd": "格式：DateAdd(時間間隔,間隔的個數,時間)\n解釋：返回日期加減指定間隔後的日期；時間間隔如 \"d\" 日、\"m\" 月、\"yyyy\" 年。",
+    "DateDiff": "格式：DateDiff(時間間隔,開始時間,結束時間)\n解釋：返回兩日期之間相差的間隔數。",
+    "DatePart": "格式：DatePart(時間間隔,日期表達式)\n解釋：返回日期的指定部分（如年、月、日、時）。",
+    "DateSerial": "格式：DateSerial(年,月,日)\n解釋：以年、月、日組合並返回日期。",
+    "DateValue": "格式：DateValue(日期字符串表達式)\n解釋：把日期字串轉為日期值（只取日期部分）。",
+    "Day": "格式：Day(日期表達式)\n解釋：返回日期的日（1-31）。",
+    "Hour": "格式：Hour(時間表達式)\n解釋：返回時間的小時（0-23）。",
+    "Minute": "格式：Minute(時間表達式)\n解釋：返回時間的分鐘（0-59）。",
+    "Month": "格式：Month(日期表達式)\n解釋：返回日期的月份（1-12）。",
+    "MonthName": "格式：MonthName(月份的數值)\n解釋：返回月份數值對應的月份名稱。",
+    "Now": "格式：Now\n解釋：返回目前系統日期與時間。",
+    "Second": "格式：Second(時間表達式)\n解釋：返回時間的秒（0-59）。",
+    "Time": "格式：Time\n解釋：返回目前系統時間。",
+    "TimeSerial": "格式：TimeSerial(小時,分鐘,秒)\n解釋：以時、分、秒組合並返回時間。",
+    "TimeValue": "格式：TimeValue(時間表達式)\n解釋：把時間字串轉為時間值（只取時間部分）。",
+    "Weekday": "格式：Weekday(日期表達式)\n解釋：返回日期為星期幾（1 星期日-7 星期六）。",
+    "WeekdayName": "格式：WeekdayName(星期中某天的數值)\n解釋：返回星期數值對應的星期名稱。",
+    "Year": "格式：Year(日期表達式)\n解釋：返回日期的年份。",
+    # 其他函數（MsgBox 原已有 HELP）
+    "CreateObject": "格式：CreateObject(應用程序名.對像類型)\n解釋：建立並返回 COM 物件，如 CreateObject(\"Scripting.Dictionary\")，須以 Set 賦值。",
+    "Eval": "格式：Eval(表達式)\n解釋：求字串表達式的值並返回。",
+    "FormatCurrency": "格式：FormatCurrency(表達式)\n解釋：把表達式格式化為貨幣字串。",
+    "FormatDateTime": "格式：FormatDateTime(日期表達式)\n解釋：把日期格式化為字串，可加格式參數（0-4）。",
+    "FormatNumber": "格式：FormatNumber(表達式)\n解釋：把表達式格式化為數字字串。",
+    "FormatPercent": "格式：FormatPercent(表達式)\n解釋：把表達式格式化為百分比字串。",
+    "GetObject": "格式：GetObject(對像路徑)\n解釋：取得檔案或已執行物件的參照，須以 Set 賦值。",
+    "InputBox": "格式：變量名=InputBox(消息字符串,標題,預設值)\n解釋：彈出輸入框，返回使用者輸入的文字；標題與預設值可省略。",
+    "IsArray": "格式：IsArray(變量)\n解釋：判斷變量是否為陣列，返回 True/False。",
+    "IsDate": "格式：IsDate(日期)\n解釋：判斷表達式是否可轉為日期，返回 True/False。",
+    "IsEmpty": "格式：IsEmpty(表達式)\n解釋：判斷變量是否未初始化（Empty），返回 True/False。",
+    "IsNull": "格式：IsNull(表達式)\n解釋：判斷表達式是否為 Null，返回 True/False。",
+    "IsNumeric": "格式：IsNumeric(表達式)\n解釋：判斷表達式是否可轉為數字，返回 True/False。",
+    "IsObject": "格式：IsObject(表達式)\n解釋：判斷表達式是否為物件參照，返回 True/False。",
+    "LoadPicture": "格式：LoadPicture(文件名稱)\n解釋：載入圖片檔案並返回圖片物件。",
+    "ScriptEngine": "格式：ScriptEngine\n解釋：返回腳本引擎名稱字串。",
+    "ScriptEngineBuildVersion": "格式：ScriptEngineBuildVersion\n解釋：返回腳本引擎的編譯版本號。",
+    "ScriptEngineMajorVersion": "格式：ScriptEngineMajorVersion\n解釋：返回腳本引擎的主版本號。",
+    "ScriptEngineMinorVersion": "格式：ScriptEngineMinorVersion\n解釋：返回腳本引擎的次版本號。",
+    "TypeName": "格式：TypeName(變量)\n解釋：返回變量型別名稱字串（如 \"String\"、\"Long\"）。",
+    "VarType": "格式：VarType(變量)\n解釋：返回變量型別代碼（如 8 字串、3 長整數）。",
+    # 語句（command.xml 語句，helpfile vbs.vsstm*）
+    "Const": "格式：Const 常數名=值\n解釋：宣告常數，宣告後不可再賦值。",
+    "Erase": "格式：Erase 數組變量\n解釋：釋放陣列元素並回收記憶體（固定陣列清為 Empty）。",
+    "Set": "格式：Set 變量=對像\n解釋：把物件參照賦給變量（物件賦值須用 Set）。",
+    # 對像（command.xml 對像，helpfile vbs.vsobj*）
+    "Dictionary": "對像：Dictionary\n解釋：鍵值對集合，以 CreateObject(\"Scripting.Dictionary\") 建立；常用 Add/Item/Exists/Keys/Items/Remove。",
+    "Drive": "對像：Drive\n解釋：磁碟機物件，經 FileSystemObject.GetDrive 取得；屬性如 DriveLetter/TotalSize/FreeSpace/IsReady。",
+    "Err": "對像：Err\n解釋：執行期錯誤物件；屬性 Number/Description/Source，方法 Clear/Raise，配合 On Error 使用。",
+    "File": "對像：File\n解釋：檔案物件，經 FileSystemObject.GetFile 取得；屬性如 Name/Size/Path，方法 Copy/Move/Delete。",
+    "FileSystemObject": "對像：FileSystemObject\n解釋：檔案系統物件，以 CreateObject(\"Scripting.FileSystemObject\") 建立；常用 OpenTextFile/CreateTextFile/FileExists/FolderExists。",
+    "Folder": "對像：Folder\n解釋：資料夾物件，經 FileSystemObject.GetFolder 取得；屬性如 Name/Files/SubFolders，方法 Copy/Move/Delete。",
+    "TextStream": "對像：TextStream\n解釋：文字串流物件，經 OpenTextFile/CreateTextFile 取得；方法 Read/ReadLine/Write/WriteLine/Close。",
+    # 事件子程序（command.xml 事件子程序，helpfile qm.OnScript*）
+    "OnScriptLoad": "格式：Sub OnScriptLoad()\n解釋：腳本載入完成時自動呼叫的事件子程序。",
+    "OnScriptExit": "格式：Sub OnScriptExit()\n解釋：腳本停止時自動呼叫的事件子程序。",
+    "OnThreadExit": "格式：Sub OnThreadExit()\n解釋：執行緒停止時自動呼叫的事件子程序。",
+}
+
 _LOOKUP = {}
-for _name, _text in list(HELP.items()) + list(PLUGIN_HELP.items()):
+for _name, _text in (list(HELP.items()) + list(PLUGIN_HELP.items())
+                     + list(VBS_HELP.items())):
     _LOOKUP[_name.lower()] = _text
     if "." not in _name:
         _LOOKUP.setdefault(_name.lower(), _text)
@@ -466,7 +592,7 @@ def get_help(name):
 
 def all_commands():
     """回傳所有有說明的命令名清單（排序後）。"""
-    return sorted(list(HELP) + list(PLUGIN_HELP))
+    return sorted(list(HELP) + list(PLUGIN_HELP) + list(VBS_HELP))
 
 
 # ---------------------------------------------------------------- 關於/升級說明
@@ -849,7 +975,7 @@ WQM = {
         "simulate": ("模擬模式",
                      "純粹依靠鍵盤滑鼠的操作來錄製，模擬度最高，"
                      "重播精度不如網頁模式，支援最小化後臺操作。"),
-        "options": ("記錄鍵盤操作", "記錄滑鼠點擊", "記錄滑鼠軌跡"),
+        "options": ("記錄鍵盤操作", "記錄滑鼠點擊", "記錄滑鼠移動軌跡"),  # MENU 159
         "simulate_settings": "模擬模式錄製設定",
     },
 }

@@ -1145,3 +1145,22 @@ _S16_PLUGIN_INSERTS = {
 for (_cat, _method), _insert in _S16_PLUGIN_INSERTS.items():
     _s16_set(_method, _insert, _cat)
 del _s16_find, _s16_set, _S16_PLUGIN_INSERTS
+
+# 清單11：Array 插入模板原照 command.xml insertinfo
+# 「Array(值1,值2,值3...)」的省略號照插，省略號非合法語法、
+# 雙擊插入後語法檢查即報錯；改三值範本（command.xml 數組
+# 函數 Array 節點 insertinfo，... 為可續加值之省略記號）
+def _s16b_set(desc, insert, parent_desc):
+    def walk(nodes, parent=None):
+        for node in nodes:
+            if node["desc"] == desc and parent == parent_desc:
+                node["insert"] = insert
+                return True
+            if walk(node.get("children") or [], node["desc"]):
+                return True
+        return False
+    assert walk(COMMAND_TREE), (parent_desc, desc)
+
+
+_s16b_set("Array 函數", "Array(值1,值2,值3)", "數組函數")
+del _s16b_set

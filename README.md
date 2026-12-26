@@ -6156,3 +6156,134 @@ test_list8 PASS 55、test_list9 PASS 88。Windows 真機未驗證。
 - 本清單改動檔案：qm_translate.py、qm_commands.py、
   README.md；新增測試 evidence/test_list10.py。
   未改 qm_editor.py，版號不動，未打包、未動 GitHub。
+
+## 反編譯修正清單11（Step16，共119項）
+
+證據：`evidence/original/QuickMacroPortable/doc/command.xml`
+（標準VBS命令節點 desc/insertinfo/helpfile）、`plugin/*.ini`
+（Color/File/Sys/Console/Window/Net/Media 繁體右值簽名與
+$模板）、`evidence/decompile/main_dialogs.txt`（MENU 159、
+DIALOG 352）。不重複清單1–10（已 grep 核對）；每項皆實際
+改程式碼，推定明標。未改 qm_editor.py（UI 對齊另一組施工
+中）、未改 qm_translate.py（同組施工中）、版號不動、未打包、
+未動 GitHub。測試：`evidence/test_list11.py` PASS 219 /
+FAIL 0；迴歸 test_list7 PASS 160、test_list8 PASS 55、
+test_list9 PASS 88、test_list10 PASS 160；
+Xvfb test_insert_buttons/test_picker_insert ALL PASS。
+Windows 真機未驗證（Linux/Xvfb 邏輯驗證）。
+
+### A 編輯器幫助：標準 VBS 說明 qm_help.py（100項）
+
+原 `get_help()` 對 command.xml「標準VBS命令」函數/語句/
+對像與「事件子程序」節點一律回空字串，編輯器全部命令底部
+幫助只剩分類名、無格式/說明。新增 `VBS_HELP` 100 項並接線
+`get_help`/`all_commands`（Replace/UBound/MsgBox 原已有
+HELP，不重複計）。格式照各節點 insertinfo 參數名（如 Abs
+函數 insertinfo="Abs(數值)" helpfile=vbs.vsfctAbs，測試逐項
+核對格式與 COMMAND_TREE insert 一致）；中文說明依 VBScript
+標準語意，原版 VBS 幫助為外部 HTML、證據包內無全文，
+屬【推定】用語，不改執行行為。
+
+1. 數學函數 14：Abs/Atn/Cos/Exp/Fix/Int/Log/Oct/Sgn/Sin/
+   Rnd/Round/Sqr/Tan（command.xml 數學函數節點）。
+2. 字符串函數 19：Asc/Chr/Hex/InStr/InStrRev/Join/LCase/
+   Left/Len/LTrim/Mid/Right/RTrim/Space/StrComp/StrReverse/
+   String/Trim/UCase（字符串函數節點；Replace 原已有）。
+3. 數組函數 4：Array/Filter/LBound/Split（數組函數節點；
+   UBound 原已有）。
+4. 類型轉換函數 10：CBool/CByte/CCur/CDate/CDbl/CInt/CLng/
+   CSng/CStr/RGB（類型轉換函數節點）。
+5. 時間日期函數 19：Date/DateAdd/DateDiff/DatePart/
+   DateSerial/DateValue/Day/Hour/Minute/Month/MonthName/Now/
+   Second/Time/TimeSerial/TimeValue/Weekday/WeekdayName/Year
+   （時間日期函數節點；Date/Now/Time insertinfo 為裸寫）。
+6. 其他函數 21：CreateObject/Eval/FormatCurrency/
+   FormatDateTime/FormatNumber/FormatPercent/GetObject/
+   InputBox/IsArray/IsDate/IsEmpty/IsNull/IsNumeric/IsObject/
+   LoadPicture/ScriptEngine/ScriptEngineBuildVersion/
+   ScriptEngineMajorVersion/ScriptEngineMinorVersion/TypeName/
+   VarType（其他函數節點；MsgBox 原已有，InputBox 格式照
+   清單10 賦值模板）。
+7. 語句 3：Const/Erase/Set（語句節點，helpfile vbs.vsstm*）。
+8. 對像 7：Dictionary/Drive/Err/File/FileSystemObject/
+   Folder/TextStream（對像節點，helpfile vbs.vsobj*；說明含
+   建立方式與常用方法/屬性，依 VBS 標準物件語意【推定用語】）。
+9. 事件子程序 3：OnScriptLoad/OnScriptExit/OnThreadExit
+   （事件子程序節點，helpfile qm.OnScriptLoad 等）。
+
+（A 逐函數計 87＋13＝100，與清單8/10 逐函數計法一致；
+清單10 為普通檢視標籤，本項為幫助查詢，資料與接線不同。）
+
+### B 插件命令面板 UI qm_plugins.py（16項）
+
+1. Color.ColorToRGB 簽名照 Color.ini「把顏色RGB值轉化為
+   紅綠藍份量(16進制顏色)[R<10進制>,…]」（原把 ,R,G,B 塞進
+   括號與 ini 不符）；插入參數另行補回 16進制顏色,R,G,B，
+   插入格式不變。
+2. Color.ColorToHSL 同上（Color.ini，插入補回 H,S,L）。
+3. File.ExistFile 簽名照 File.ini「判斷文件是否存在」
+   （原自加 (目標文件)[真假]）；回傳另行明示，插入仍為
+   返回值=Plugin.File.ExistFile(目標文件)。
+4. Sys.GetScDep 簽名照 Sys.ini「獲得屏幕色深度(顏色質量)」
+   （原改寫為 [顏色質量]）；括號內為回傳說明，插入改無參數
+   返回值=Plugin.Sys.GetScDep() 並明示回傳。
+5. Sys.SetSc 簽名照 Sys.ini「設置屏幕(分辨率/色深)」
+   （原改寫參數名）；插入參數照 ini 模板 $1*$2 像素、$3 位
+   補回寬,高,色深。
+6. Sys.SetCLB 簽名照 Sys.ini「設置剪切板內容」
+   （原自加 (文字)）；插入參數文字另行標明不變。
+7. Sys.GetDir 簽名照 Sys.ini「得到路徑[系統System32/
+   Windows/臨時Temp/當前路徑]」（原自加 (模式) 括號）；
+   插入參數模式另行標明不變。
+8. Console.WriteLine 簽名照 Console.ini「寫入一行字符串」
+   （原自加 (字符串)）；插入參數另行標明不變。
+9. Media.Beep 面板插入預設 523,200（原照 Media.ini 簽名
+   參數名音頻頻率,時間插入，未定義變量；照命令樹模板
+   Call Plugin.Media.Beep(523,200)，清單4/Step14 已定預設）。
+10. Media.Vol 面板插入預設 50（原音量值占位；照命令樹
+    模板 Call Plugin.Media.Vol(50)）。
+11. Color.GetPixelColor 面板插入模式預設 0（原模式占位；
+    Color.ini 模式參數、命令樹模板同為 0）。
+12. Window.GetClass 回傳解析：Window.ini「得到窗口類名
+    (窗口句柄) [類名]」回傳 [] 前有空格，原解析不到回傳、
+    面板插入誤用 Call 丟棄類名；現 返回值= 形式。
+13. Window.IsWindow 同上（Window.ini [不存在0,存在1]）。
+14. Window.GetExePath 同上（Window.ini [程序路徑]）。
+15. Net.IsOnline 解析：Net.ini「判斷網絡是否斷開[斷線返回
+    (False),否則返回(True)]」回傳 [] 含括號，原把 False 當
+    參數插入 Call Plugin.Net.IsOnline(False)；現無參數
+    返回值=Plugin.Net.IsOnline()。
+16. Color.CountColor 參數全形逗號正規化：Color.ini 簽名
+    「區域搜索顏色數量(左，上，右，下，…)」原插入照抄全形
+    逗號成非法語法；現半形逗號（測試核對全部 182 方法
+    插入無全形逗號）。
+
+### C 插入模板/UI 文字（3項）
+
+1. qm_commands.py Array 模板去省略號：原照 command.xml
+   insertinfo「Array(值1,值2,值3...)」照插，省略號非合法
+   語法、雙擊插入後語法檢查報錯；改 Array(值1,值2,值3)
+   （... 為可續加值之省略記號）。
+2. qm_tools.py 小精靈腳本清單標籤照 DIALOG 352 原文
+   「下面是需要製作為小精靈的腳本檔案」（原誤寫「製作作為」）。
+3. qm_help.py WQM 錄製選項照 MENU 159 原文「記錄滑鼠移動
+   軌跡」（原「記錄滑鼠軌跡」，與記錄鍵盤操作/記錄滑鼠
+   點擊同組）。
+
+### 未驗證/推定彙總
+
+- Windows 真機未驗證：編輯器幫助窗格實際顯示、插件面板
+  插入後執行皆 Linux/Xvfb 邏輯驗證。
+- 推定項：A 全部中文說明用語（command.xml 僅節點/
+  insertinfo/helpfile，VBS 幫助全文為外部 HTML 不在證據
+  包內，說明依 VBScript 標準語意撰寫）；B9–B11 預設值
+  沿用命令樹既定模板（清單4/Step14），非本輪新證據。
+- 無證據未改：command.xml 方法/屬性/運算符/常數分類節點
+  說明（方法名與插件/物件方法同名易混，待逐節點核對）；
+  PLUGIN_UI 其餘簽名與 ini 差異（File.SetAttrib 讀/寫/顯示/
+  隱藏、Web.HtmlInput 值參數等）核對後為 ini 模板 $n 或
+  附加行支持的參數展開，維持不改。
+- 本清單改動檔案：qm_help.py、qm_plugins.py、qm_commands.py、
+  qm_tools.py、README.md；新增測試 evidence/test_list11.py。
+  未改 qm_editor.py/qm_translate.py，版號不動，未打包、
+  未動 GitHub。

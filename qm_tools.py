@@ -5748,9 +5748,9 @@ class PackageDialog(tk.Toplevel):
         self.name_var = tk.StringVar(value=default_name)
         self.out_var = tk.StringVar(value=default_out)
         self.ui_var = tk.BooleanVar(value=True)
-        # DIALOG 352 腳本清單：下面是需要製作作為小精靈的腳本檔案
+        # DIALOG 352 腳本清單：下面是需要製作為小精靈的腳本檔案
         _scripts_frame = ttk.LabelFrame(
-            form, text="下面是需要製作作為小精靈的腳本檔案")
+            form, text="下面是需要製作為小精靈的腳本檔案")
         _scripts_frame.pack(fill="x", padx=6, pady=(8, 4))
         _scripts_inner = ttk.Frame(_scripts_frame)
         _scripts_inner.pack(fill="x", padx=6, pady=6)

@@ -778,11 +778,19 @@ def translate_line(line):
         # STRING 108：硬體模擬按鍵/超級模擬按鍵（前綴，非後綴）
         prefix = {"h": "硬體模擬", "s": "超級模擬"}.get(
             (mm.group(2) or "").lower(), "")
-        shown = key if (args and args[0].strip().startswith('"')) \
-            else key
+        shown = key
         if args and args[0].strip().startswith('"'):
             shown = '"%s"' % key
-        return ('〈鍵盤〉%s%s %s 鍵，%s次' % (prefix, verb, shown, count),
+        # 普通檢視對齊（chang editor_normal_compare/editor_raw_compare
+        # + editor_focus_line 量測）：原版「〈鍵盤〉按 F5 鍵, 1次」
+        # 「〈鍵盤〉按 "Enter" 鍵, 1次」——次數前半形逗號+空格
+        # （原「，1次」全形逗號無空格）；F5 無引號因原始碼
+        # KeyPress 116, 1（虛擬碼轉鍵名），"Enter" 引號因原始碼
+        # KeyPress "Enter", 1，非 F 鍵去引號規則（command.xml
+        # insertinfo「KeyPress 鍵盤虛擬碼,次數」）。〈〉為全形格、
+        # 字形窄置中，〉後無空格、行首無縮排（量測格線 20px）。
+        # KeyDown/KeyUp/H/S 同模板為推定（無原版截圖）。
+        return ('〈鍵盤〉%s%s %s 鍵, %s次' % (prefix, verb, shown, count),
                 "keyboard")
     if m(r"waitkey\b"):
         return "等待按任意鍵", "keyboard"
@@ -801,7 +809,11 @@ def translate_line(line):
         count = args[0] if args else "1"
         prefix = {"h": "硬體模擬", "s": "超級模擬"}.get(
             (mm.group(2) or "").lower(), "")
-        return ("〈滑鼠〉%s%s，%s次"
+        # 普通檢視對齊（同上 chang 對照圖量測）：原版
+        # 「〈滑鼠〉左鍵單擊, 1次」次數前半形逗號+空格
+        # （原「，1次」）；其餘點擊/按下/彈起/雙擊/H/S
+        # 同模板為推定（STRING 108 動作名表，無逐一截圖）。
+        return ("〈滑鼠〉%s%s, %s次"
                 % (prefix, _MOUSE_ACTIONS[mm.group(1).lower()], count)), "mouse"
     mm = m(r"moveto([hs])?\s+(.+)$")
     if mm:

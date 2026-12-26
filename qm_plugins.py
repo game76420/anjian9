@@ -3026,11 +3026,11 @@ def _colorex_plugin(engine, method, refs):
 # 中文簽名寫法同 ini：名稱(參數1,參數2)[回傳]；無參數只寫名稱。
 PLUGIN_UI = (
     ("Color", "顏色插件", "Color.ini", (
-        ("ColorToRGB", "把顏色RGB值轉化為紅綠藍份量(16進制顏色,R,G,B)[R<10進制>,G<10進制>,B<10進制>]",
+        ("ColorToRGB", "把顏色RGB值轉化為紅綠藍份量(16進制顏色)[R<10進制>,G<10進制>,B<10進制>]",
          "分解顏色$1的RGB值，保存到變量（$2，$3，$4）中"),
         ("GetRGB", "把紅綠藍份量轉化為顏色RGB值(R<10進制>,G<10進制>,B<10進制>)[返回16進制顏色]",
          "合併RGB為（$1，$2，$3）的顏色"),
-        ("ColorToHSL", "把顏色RGB值轉化為色調、飽和度、亮度(16進制顏色,H,S,L)[H<10進制>,S<10進制>,L<10進制>]",
+        ("ColorToHSL", "把顏色RGB值轉化為色調、飽和度、亮度(16進制顏色)[H<10進制>,S<10進制>,L<10進制>]",
          "分解顏色$1的HSL值，保存到變量（$2，$3，$4）中"),
         ("CountColor", "區域搜索顏色數量(左，上，右，下，16進制顏色值，相似度)[顏色數量]",
          "統計顏色為$5的點的數量，指定區域（左：$1，上：$2，右：$3，下：$4），相似度$6"),
@@ -3081,22 +3081,22 @@ PLUGIN_UI = (
         ("ReadFile", "從文件當前的讀寫位置讀取一定長度的內容(文件句柄,讀取長度)",
          "從文件$1中讀取$2個字節的內容"),
         ("WriteFile", "往文件當前讀寫位置寫入一個字符串(文件句柄,寫入內容)", "向文件$1寫入文本$2"),
-        ("ExistFile", "判斷文件是否存在(目標文件)[真假]", "判斷文件$1是否存在"),
+        ("ExistFile", "判斷文件是否存在", "判斷文件$1是否存在"),
         ("OpenFile", "打開一個文件，以備讀寫使用(文件全路徑)", "打開文件$1"),
         ("CloseFile", "關閉一個已經打開的文件(文件句柄)", "關閉（$1）文件句柄"),
     )),
     ("Sys", "系統插件", "Sys.ini", (
         ("GetScRX", "得到屏幕分辨率寬度[寬度]", "獲得屏幕分辨率寬度"),
         ("GetScRY", "得到屏幕分辨率高度[高度]", "獲得屏幕分辨率高度"),
-        ("GetScDep", "獲得屏幕色深度[顏色質量]", "獲得屏幕顏色質量"),
-        ("SetSc", "設置屏幕(寬,高,色深)", "設置屏幕分辨率為$1*$2像素，顏色質量為$3位"),
+        ("GetScDep", "獲得屏幕色深度(顏色質量)", "獲得屏幕顏色質量"),
+        ("SetSc", "設置屏幕(分辨率/色深)", "設置屏幕分辨率為$1*$2像素，顏色質量為$3位"),
         ("GetTime", "精準地計算時間差[時間]", "獲得系統定時器的時間，以毫秒為單位"),
         ("GetDateTime", "得到當前系統日期和時間[日期時間]", "獲得系統定時器的時間，以日期為單位"),
         ("GetHDDSN", "得到硬盤序列號", "獲得硬盤序列號"),
         ("ExitOS", "系統關機(0註銷、1關機、2重啟)", "關閉計算機，模式$1"),
-        ("SetCLB", "設置剪切板內容(文字)", "將文字$1放入剪切板上"),
+        ("SetCLB", "設置剪切板內容", "將文字$1放入剪切板上"),
         ("GetCLB", "得到剪切板內容", "從剪切板上得到文字內容"),
-        ("GetDir", "得到路徑(模式)[系統System32/Windows/臨時Temp/當前路徑]", "獲得路徑，模式$1"),
+        ("GetDir", "得到路徑[系統System32/Windows/臨時Temp/當前路徑]", "獲得路徑，模式$1"),
         ("GetOSType", "得到操作系統類型", "獲得操作系統類型"),
     )),
     ("Window", "窗口插件", "Window.ini", (
@@ -3203,7 +3203,7 @@ PLUGIN_UI = (
         ("Open", "打開控制台窗口", "打開控制台"),
         ("Close", "關閉控制台窗口", "關閉控制台"),
         ("ReadLine", "讀取一行字符串", "從控制台中讀取一行內容"),
-        ("WriteLine", "寫入一行字符串(字符串)", "向控制台寫入一行字符串（$1）"),
+        ("WriteLine", "寫入一行字符串", "向控制台寫入一行字符串（$1）"),
         ("WaitKey", "等待用戶按鍵", "在控制台中等待用戶按任意鍵"),
     )),
     ("Pic", "圖像插件", "Pic.ini", (
@@ -3315,6 +3315,17 @@ _PLUGIN_UI_INSERT_PARAMS = {
     ("File", "ExistFile"): "目標文件",
     ("Sys", "SetCLB"): "文字", ("Sys", "GetDir"): "模式",
     ("Console", "WriteLine"): "字符串",
+    # 清單11：簽名照 ini 後插入參數補回——ColorToRGB/HSL 的
+    # ByRef 寫回變量、GetScDep 無參數（括號內為回傳說明）、
+    # SetSc 寬/高/色深（ini 模板 $1*$2 像素、$3 位）、
+    # Beep/Vol 預設值照命令樹模板（Media.ini 頻率/時間、音量值
+    # 照插為未定義變量）、Color.GetPixelColor 模式預設 0
+    # （Color.ini 模式、命令樹模板同為 0）
+    ("Color", "ColorToRGB"): "16進制顏色,R,G,B",
+    ("Color", "ColorToHSL"): "16進制顏色,H,S,L",
+    ("Sys", "GetScDep"): "", ("Sys", "SetSc"): "寬,高,色深",
+    ("Media", "Beep"): "523,200", ("Media", "Vol"): "50",
+    ("Color", "GetPixelColor"): "屏幕X坐標,屏幕Y坐標,0",
     ("Pic", "PrintScreen"): "屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,保存文件路徑",
     ("Color", "FindMutiColor"): "屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,起點16進制顏色值,多點特徵串,相似度",
     ("Color", "FindMutiColorEx"): "屏幕左上角X坐標,屏幕左上角Y坐標,屏幕右下角X坐標,屏幕右下角Y坐標,起點16進制顏色值,多點特徵串,相似度,查找方向",
@@ -3346,6 +3357,10 @@ _PLUGIN_UI_INSERT_PARAMS = {
 # Memory 讀取類（根據地址讀取…）與搜索類（…並返回該數據的地址）
 _PLUGIN_UI_RETURNING = {
     ("File", "SelectFile"), ("File", "SelectDirectory"),
+    # 清單11：File.ini 判斷文件是否存在、Sys.ini 獲得屏幕色深度
+    # 簽名無 [回傳] 標註，原靠改寫簽名才有賦值插入；簽名照 ini
+    # 後在此明示回傳，插入仍為 返回值= 形式
+    ("File", "ExistFile"), ("Sys", "GetScDep"),
     ("Color", "GetPixelColor"),
     ("File", "OpenFile"), ("File", "ReadLine"), ("File", "ReadFile"),
     ("Sys", "GetCLB"), ("Sys", "GetHDDSN"), ("Sys", "GetOSType"),
@@ -3364,6 +3379,16 @@ _PLUGIN_UI_NOT_RETURNING = {("Web", "Refresh")}
 def _plugin_ui_parse(signature):
     """中文簽名 -> (中文名, 參數文字, 回傳文字)。"""
     name, rest = signature, ""
+    # 清單11：Net.ini「判斷網絡是否斷開[斷線返回(False),否則
+    # 返回(True)]」回傳 [] 內含括號，原先切 "(" 把 False 當
+    # 參數、插入成 Call Plugin.Net.IsOnline(False)；[] 在
+    # 參數括號之前時先拆回傳
+    if "[" in signature and (signature.find("[") <
+                             (signature.find("(")
+                              if "(" in signature else len(signature))):
+        name, bracket = signature.split("[", 1)
+        ret = bracket[:-1] if bracket.endswith("]") else bracket
+        return name, "", ret
     if "(" in signature:
         name, rest = signature.split("(", 1)
         rest = "(" + rest
@@ -3378,10 +3403,17 @@ def _plugin_ui_parse(signature):
                 if depth == 0:
                     params, rest = rest[1:i], rest[i + 1:]
                     break
+    # 清單11：Window.ini「得到窗口類名(窗口句柄) [類名]」等
+    # 三法回傳 [] 前有空格，原解析不到回傳、插入誤用 Call
+    # 丟棄回傳值（GetClass/IsWindow/GetExePath）
+    rest = rest.strip()
     if rest.startswith("[") and rest.endswith("]"):
         ret = rest[1:-1]
     elif "[" in name and name.endswith("]"):      # 如 得到屏幕分辨率寬度[寬度]
         name, ret = name[:-1].split("[", 1)
+    # 清單11：Color.ini CountColor 簽名參數以全形逗號分隔，
+    # 原插入照抄全形逗號成非法語法；參數文字正規化半形逗號
+    params = params.replace("，", ",")
     return name, params, ret
 
 
