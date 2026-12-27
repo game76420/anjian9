@@ -23,7 +23,13 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：系統Sys插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "系統Sys插件"
+// 系統 Sys 插件示範（唯讀版）
+// Sys 插件查詢系統資訊：螢幕解析度、色彩深度、時間、
+// 目錄與剪貼簿。本示範只讀取，不改設定、不動剪貼簿內容。
+TracePrint "螢幕解析度：" & Plugin.Sys.GetScRX() & " x " & Plugin.Sys.GetScRY()
+TracePrint "色彩深度：" & Plugin.Sys.GetScDep() & " 位元"
+TracePrint "目前日期時間：" & Plugin.Sys.GetDateTime()
+TracePrint "系統目錄查詢結果：" & Plugin.Sys.GetDir(0)
+TracePrint "剪貼簿目前內容：" & Plugin.Sys.GetCLB()
+TracePrint "寫入剪貼簿範例（已註解）：Call Plugin.Sys.SetCLB(""要複製的文字"")"
+TracePrint "關機類命令（ExitOS）風險高，本示範不提供啟用方式"

@@ -23,7 +23,18 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：窗口Window插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "窗口Window插件"
+// 窗口 Window 插件示範（唯讀版）
+// Window 插件可依類名或標題查找窗口，也能啟動、移動、
+// 關閉窗口。本示範只查找與查詢，不改變任何窗口狀態。
+句柄 = Plugin.Window.Find(0, "未命名 - 記事本")
+If 句柄 > 0 Then
+    TracePrint "找到記事本窗口，句柄 " & 句柄
+Else
+    TracePrint "沒有找到標題為「未命名 - 記事本」的窗口"
+End If
+清單 = Plugin.Window.Search("記事本")
+TracePrint "標題含「記事本」的窗口句柄清單：" & 清單
+前景 = Plugin.Window.Foreground()
+TracePrint "目前前景窗口：" & Plugin.Window.GetText(前景)
+TracePrint "啟動窗口範例（已註解）：Call Plugin.Window.Active(句柄)"
+TracePrint "關閉窗口範例（已註解）：Call Plugin.Window.Close(句柄)"

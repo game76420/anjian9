@@ -23,7 +23,18 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：鼠標形狀比較功能
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "鼠標形狀比較功能"
+// 鼠標形狀比較功能示範
+// GetCursorShape 取得目前滑鼠游標形狀代碼；把先前記錄的
+// 代碼拿來比較，就能判斷游標是否變成等待、連結等狀態，
+// 常用來等待程式忙碌結束。本示範只讀取、不移動滑鼠。
+形狀1 = GetCursorShape(0)
+TracePrint "第一次讀到的游標形狀代碼：" & 形狀1
+Delay 500
+形狀2 = GetCursorShape(0)
+TracePrint "第二次讀到的游標形狀代碼：" & 形狀2
+If 形狀1 = 形狀2 Then
+    TracePrint "兩次形狀相同，游標狀態沒有變化"
+Else
+    TracePrint "游標形狀已改變，程式狀態可能不同了"
+End If
+TracePrint "實務用法：迴圈讀取直到形狀變回箭頭，再進行下一步"

@@ -23,7 +23,19 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：QQ消息發送器
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "QQ消息發送器"
+// QQ 消息發送器示範（安全版）
+// 原理：找到 QQ 聊天窗口，用後台送字把訊息寫進輸入框，
+// 再送出 Enter。自動發送訊息前務必確認對象與內容，
+// 本示範預設不送出任何訊息，只檢查目前前景窗口。
+窗口句柄 = Plugin.Window.Foreground()
+TracePrint "目前前景窗口：" & Plugin.Window.GetText(窗口句柄)
+訊息內容 = "你好，這是示範訊息"
+允許發送 = 0
+If 允許發送 = 1 Then
+    // 先確認窗口句柄真的是目標聊天窗口，再取消下面註解：
+    // Call Plugin.Bkgnd.SendString(窗口句柄, 訊息內容)
+    // Call Plugin.Bkgnd.KeyPress(窗口句柄, 13)
+    TracePrint "已送出訊息"
+Else
+    TracePrint "安全示範：未送出訊息。預定內容是「" & 訊息內容 & "」"
+End If

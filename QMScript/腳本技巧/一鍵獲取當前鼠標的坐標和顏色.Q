@@ -23,7 +23,14 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：一鍵獲取當前鼠標的坐標和顏色
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "一鍵獲取當前鼠標的坐標和顏色"
+// 一鍵獲取當前鼠標的坐標和顏色
+// GetCursorPos 取得滑鼠座標，GetPixelColor 取得該點顏色，
+// 再用 ColorToRGB 拆出 R、G、B 分量，方便寫找色腳本時參考。
+// 全程只讀取，不移動滑鼠。
+GetCursorPos 滑鼠X, 滑鼠Y
+顏色 = GetPixelColor(滑鼠X, 滑鼠Y)
+Call Plugin.Color.ColorToRGB(顏色, 紅, 綠, 藍)
+TracePrint "滑鼠座標：" & 滑鼠X & "," & 滑鼠Y
+TracePrint "該點顏色（BGR）：" & 顏色
+TracePrint "拆解分量：R=" & 紅 & " G=" & 綠 & " B=" & 藍
+MessageBox "座標 " & 滑鼠X & "," & 滑鼠Y & "，顏色 " & 顏色

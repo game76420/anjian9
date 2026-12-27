@@ -23,7 +23,12 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：鼠標熱鍵功能
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "鼠標熱鍵功能"
+// 鼠標熱鍵功能示範（安全版）
+// 除了鍵盤熱鍵，腳本也能用滑鼠按鍵啟動（在腳本屬性裡設定）。
+// GetLastClick 讀取上一次按下的滑鼠鍵；WaitClick 會等到
+// 有人按下滑鼠才繼續，本示範不等待，只讀取目前狀態。
+上次按鍵 = GetLastClick()
+TracePrint "上一次按下的滑鼠鍵代碼：" & 上次按鍵
+TracePrint "上一次按下的鍵盤鍵代碼：" & GetLastKey()
+TracePrint "等待滑鼠點擊的寫法（已註解，會卡住等待）：按鍵 = WaitClick()"
+TracePrint "設定方式：選中腳本 → 屬性 → 啟動熱鍵，改用滑鼠按鍵即可"

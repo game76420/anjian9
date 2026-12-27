@@ -23,7 +23,30 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：多線程測試(升級版)
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "多線程測試(升級版)"
+// 多線程測試（升級版）：同時啟動兩個子線程
+// 兩個線程各做各的，主線程等兩邊都完成才結束。
+// 等待迴圈設了上限次數，避免子線程異常時無限等待。
+DimEnv 完成數
+完成數 = 0
+線程甲 = BeginThread(工作甲)
+線程乙 = BeginThread(工作乙)
+等待次數 = 0
+While 完成數 < 2 And 等待次數 < 50
+    Delay 100
+    等待次數 = 等待次數 + 1
+Wend
+TracePrint "兩個子線程都完成了，完成數 = " & 完成數
+Sub 工作甲()
+    For i = 1 To 3
+        TracePrint "甲：第 " & i & " 步"
+        Delay 120
+    Next
+    完成數 = 完成數 + 1
+End Sub
+Sub 工作乙()
+    For i = 1 To 2
+        TracePrint "乙：第 " & i & " 步"
+        Delay 180
+    Next
+    完成數 = 完成數 + 1
+End Sub

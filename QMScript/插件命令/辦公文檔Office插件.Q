@@ -23,7 +23,24 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：辦公文檔Office插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "辦公文檔Office插件"
+// 辦公文檔 Office 插件說明（安全版）
+// Office 插件讀寫 Excel 檔：OpenXls 開啟、ReadXls 讀格、
+// WriteXls 寫格、CloseXls 關閉。
+// 本示範只檢查範例檔是否存在，不開啟、不寫入任何文件；
+// 實際使用時把旗標改為 1 並準備好 xls 檔。
+範例檔 = "範例表格.xls"
+If Plugin.File.IsFileExit(範例檔) Then
+    TracePrint 範例檔 & " 存在，可以進行讀寫示範"
+Else
+    TracePrint 範例檔 & " 不存在，請先準備一個 xls 檔再試"
+End If
+允許讀寫 = 0
+If 允許讀寫 = 1 Then
+    // Call Plugin.Office.OpenXls(範例檔)
+    // 內容 = Plugin.Office.ReadXls(1, 1, 1)
+    // Call Plugin.Office.WriteXls(1, 1, 2, "寫入示範")
+    // Call Plugin.Office.CloseXls()
+    TracePrint "已完成 Excel 讀寫示範"
+Else
+    TracePrint "安全示範：未開啟任何辦公文檔"
+End If

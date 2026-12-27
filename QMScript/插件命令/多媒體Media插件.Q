@@ -23,7 +23,11 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：多媒體Media插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "多媒體Media插件"
+// 多媒體 Media 插件示範
+// Plugin.Media.Beep(頻率, 毫秒) 發出嗶聲；
+// Plugin.Media.Play 播放聲音檔，Plugin.Media.Stop 停止，
+// Plugin.Media.Vol 設定音量。本示範只嗶一聲，不播放檔案。
+Call Plugin.Media.Beep(523, 200)
+TracePrint "已發出嗶聲（523Hz，200 毫秒）"
+TracePrint "播放寫法範例（已註解）：Call Plugin.Media.Play(""提示音.wav"")"
+TracePrint "停止播放：Call Plugin.Media.Stop()；設定音量：Call Plugin.Media.Vol(50)"

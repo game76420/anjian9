@@ -23,7 +23,18 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：信息提示Msg插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "信息提示Msg插件"
+// 信息提示 Msg 插件示範
+// Plugin.Msg.Tips 在螢幕角落顯示短暫提示；
+// Plugin.Msg.ShowScrTXT 在螢幕指定區域顯示文字；
+// Plugin.Msg.HideScrTXT 隱藏該文字。
+// 本示範只顯示一則 Tips，螢幕文字部分用旗標控制、預設關閉。
+Call Plugin.Msg.Tips("這是 Msg 插件的提示訊息")
+TracePrint "已顯示 Tips 提示"
+允許螢幕文字 = 0
+If 允許螢幕文字 = 1 Then
+    Call Plugin.Msg.ShowScrTXT(100, 100, 500, 160, "螢幕上的文字", "0000FF")
+    Delay 2000
+    Call Plugin.Msg.HideScrTXT()
+Else
+    TracePrint "螢幕文字示範未啟用（把允許螢幕文字改為 1 可顯示）"
+End If

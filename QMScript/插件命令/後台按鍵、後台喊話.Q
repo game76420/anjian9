@@ -23,7 +23,19 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：後台按鍵、後台喊話
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "後台按鍵、後台喊話"
+// 後台按鍵、後台喊話示範（安全版）
+// 後台喊話是把一串文字送到指定窗口（例如遊戲聊天框），
+// 常用 Plugin.Bkgnd.SendString(句柄, 文字) 配合後台按鍵送出。
+// 本示範預設不送出任何文字或按鍵，只說明流程；
+// 確認目標窗口與內容無誤後，把旗標改為 1 並取消註解。
+窗口句柄 = Plugin.Window.Foreground()
+TracePrint "目標窗口：" & Plugin.Window.GetText(窗口句柄) & "（句柄 " & 窗口句柄 & "）"
+喊話內容 = "大家好，這是後台喊話示範"
+允許喊話 = 0
+If 允許喊話 = 1 Then
+    // Call Plugin.Bkgnd.SendString(窗口句柄, 喊話內容)
+    // Call Plugin.Bkgnd.KeyPress(窗口句柄, 13)
+    TracePrint "已送出喊話內容"
+Else
+    TracePrint "安全示範：未送出文字。預定內容是「" & 喊話內容 & "」"
+End If

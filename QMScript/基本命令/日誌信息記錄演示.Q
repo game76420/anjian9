@@ -23,7 +23,16 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：日誌信息記錄演示
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "日誌信息記錄演示"
+// 日誌信息記錄演示
+// LogStart 之後，TracePrint 的內容會同時寫進日誌檔，
+// LogStop 停止記錄。長時間掛機時可用日誌回顧發生過什麼事。
+// 日誌檔會建立在腳本所在目錄，檔名可自行修改。
+LogStart "範例日誌.log"
+TracePrint "日誌開始：" & Now()
+For i = 1 To 3
+    TracePrint "第 " & i & " 筆記錄，時間 " & Time()
+    Delay 100
+Next
+TracePrint "日誌結束"
+LogStop
+TracePrint "已停止記錄，請到腳本目錄查看「範例日誌.log」"

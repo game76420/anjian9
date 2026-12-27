@@ -23,7 +23,27 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：子程序和函數調用演示
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "子程序和函數調用演示"
+// 子程序和函數調用演示
+// Sub 子程序：做一件事，不回傳值，用 Call 呼叫（也可省略 Call）。
+// Function 函數：算出一個結果並回傳，可直接放進運算式。
+// 子程序裡也能再呼叫函數，層層分工。
+Call 印標題("成績統計")
+總分 = 相加(85, 92)
+平均 = 總分 / 2
+TracePrint "總分 " & 總分 & "，平均 " & 平均
+TracePrint "評語：" & 評語(平均)
+Sub 印標題(文字)
+    TracePrint "==== " & 文字 & " ===="
+End Sub
+Function 相加(a, b)
+    相加 = a + b
+End Function
+Function 評語(分數)
+    If 分數 >= 90 Then
+        評語 = "優秀"
+    ElseIf 分數 >= 60 Then
+        評語 = "及格"
+    Else
+        評語 = "再加油"
+    End If
+End Function

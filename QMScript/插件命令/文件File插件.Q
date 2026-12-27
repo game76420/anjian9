@@ -23,7 +23,17 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：文件File插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "文件File插件"
+// 文件 File 插件示範（唯讀版）
+// File 插件可檢查、讀寫檔案與 INI 設定檔。
+// 本示範只做唯讀查詢：檔案是否存在、檔案大小、讀 INI；
+// 寫入與刪除的寫法列在註解裡，不會真的更動任何檔案。
+測試檔 = "不存在的範例.txt"
+If Plugin.File.IsFileExit(測試檔) Then
+    TracePrint 測試檔 & " 存在，大小 " & Plugin.File.GetFileLength(測試檔) & " 位元組"
+Else
+    TracePrint 測試檔 & " 不存在（IsFileExit 回傳 False）"
+End If
+設定值 = Plugin.File.ReadINI("小節名", "鍵名", "不存在的設定.ini")
+TracePrint "ReadINI 讀到的值：[" & 設定值 & "]（檔案不存在時回傳空字串）"
+TracePrint "寫入 INI 範例（已註解）：Call Plugin.File.WriteINI(""小節名"", ""鍵名"", ""值"", ""設定.ini"")"
+TracePrint "刪除檔案範例（已註解）：Call Plugin.File.DeleteFile(""要刪除的檔案.txt"")"

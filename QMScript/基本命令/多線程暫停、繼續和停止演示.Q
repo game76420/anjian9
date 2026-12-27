@@ -23,7 +23,26 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：多線程暫停、繼續和停止演示
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "多線程暫停、繼續和停止演示"
+// 多線程暫停、繼續和停止演示
+// BeginThread 啟動子線程並回傳線程 ID，之後可用
+// PauseThread 暫停、ContinueThread 繼續、StopThread 停止。
+// 主線程與子線程共用的變量要用 DimEnv 宣告。
+DimEnv 進度
+進度 = 0
+線程ID = BeginThread(背景工作)
+Delay 350
+Call PauseThread(線程ID)
+TracePrint "已暫停子線程，目前進度 " & 進度
+Delay 300
+Call ContinueThread(線程ID)
+TracePrint "已繼續子線程"
+Delay 800
+Call StopThread(線程ID)
+TracePrint "已停止子線程，最終進度 " & 進度
+Sub 背景工作()
+    For i = 1 To 10
+        進度 = i
+        TracePrint "子線程：第 " & i & " 步"
+        Delay 150
+    Next
+End Sub

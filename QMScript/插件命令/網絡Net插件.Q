@@ -23,7 +23,14 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：網絡Net插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "網絡Net插件"
+// 網絡 Net 插件示範（唯讀版）
+// Plugin.Net.IsOnline 檢查目前是否連上網路；
+// DialUp / HangUp 是撥號連線年代的命令。
+// 本示範只查詢連線狀態，不撥號、不斷線、不連網傳輸。
+If Plugin.Net.IsOnline() Then
+    TracePrint "目前網路狀態：已連線"
+Else
+    TracePrint "目前網路狀態：未連線"
+End If
+TracePrint "撥號範例（已註解）：Call Plugin.Net.DialUp(""連線名稱"")"
+TracePrint "斷線範例（已註解）：Call Plugin.Net.HangUp()"

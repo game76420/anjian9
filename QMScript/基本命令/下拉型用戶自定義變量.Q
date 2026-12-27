@@ -23,7 +23,15 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：下拉型用戶自定義變量
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "下拉型用戶自定義變量"
+// 下拉型用戶自定義變量示範
+// UserVar 配合 DropList，運行前會在設置界面出現下拉選單，
+// 使用者選好後，腳本拿到的就是選項對應的值（冒號後面的內容）。
+// 格式：UserVar 名稱=DropList{"顯示文字":"值"|...}=預設索引 "說明"
+UserVar 間隔=DropList{"慢速":"1000"|"中速":"500"|"快速":"100"}=1 "每步間隔（毫秒）"
+UserVar 次數=3 "要執行幾次"
+TracePrint "你選擇的間隔是 " & 間隔 & " 毫秒，共執行 " & 次數 & " 次"
+For i = 1 To 次數
+    TracePrint "第 " & i & " 次"
+    Delay Clng(間隔)
+Next
+TracePrint "下拉型變量示範結束"

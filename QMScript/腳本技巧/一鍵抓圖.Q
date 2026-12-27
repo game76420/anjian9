@@ -23,7 +23,18 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：一鍵抓圖
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "一鍵抓圖"
+// 一鍵抓圖示範（安全版）
+// 按下熱鍵就把螢幕截圖存檔，常用 Plugin.Pic.PrintScreen。
+// 截圖會寫入檔案，本示範預設不截圖；把旗標改為 1 後，
+// 會把全螢幕截圖存成以時間命名的 BMP 檔。
+允許截圖 = 0
+寬 = Plugin.Sys.GetScRX()
+高 = Plugin.Sys.GetScRY()
+檔名 = "截圖_" & Year(Now()) & Month(Now()) & Day(Now()) & "_" & Hour(Now()) & Minute(Now()) & Second(Now()) & ".bmp"
+TracePrint "螢幕大小 " & 寬 & " x " & 高 & "，預定檔名 " & 檔名
+If 允許截圖 = 1 Then
+    Call Plugin.Pic.PrintScreen(0, 0, 寬, 高, 檔名)
+    TracePrint "已截圖並保存為 " & 檔名
+Else
+    TracePrint "安全示範：未截圖（把允許截圖改為 1 即可一鍵抓圖）"
+End If

@@ -121,6 +121,10 @@ _qm_add("其他命令", "Plugin 調用插件命令",
         "Call Plugin.插件名.插件函數()")
 _qm_add("其他命令", "Lib 調用命令庫函數",
         "Call Lib.命令庫名.命令庫函數()")
+# 清單37：2014 新版唯一新增命令 GetMacroID（command.xml 283→284；
+# command.ini [GetMacroID] 格式 {腳本MacroID}=GetMacroID()，簡轉繁）
+_qm_add("其他命令", "GetMacroID 得到腳本MacroID",
+        "腳本MacroID=GetMacroID()")
 
 # ---- 標準VBS命令：command.ini [True]/[False]/[Preserve] ----
 _qm_add("常數", "True 真值", "True")
@@ -643,7 +647,9 @@ _s12_reorder("其他命令", [
     "Import 導入命令", "VBSBegin..VBSEnd VBS執行塊",
     "VBSBegin VBS塊開始", "VBSEnd VBS塊結束", "PutAttachment 釋放附件",
     "// 腳本註釋", "TracePrint 調試輸出", "Plugin 調用插件命令",
-    "Lib 調用命令庫函數", "LogStart 開始記錄日誌", "LogStop 停止日誌記錄"])
+    "Lib 調用命令庫函數", "LogStart 開始記錄日誌", "LogStop 停止日誌記錄",
+    # 清單40：GetMacroID（清單37 新增）補入排序表，修 import 斷言
+    "GetMacroID 得到腳本MacroID"])
 # 語句：ini 節序 ReDim(498)→Preserve(508)，Preserve 移到 ReDim 後
 _s12_reorder("語句", [
     "Call 語句", "Const 語句", "Dim 語句", "Erase 語句", "Function 語句",
@@ -1164,3 +1170,19 @@ def _s16b_set(desc, insert, parent_desc):
 
 _s16b_set("Array 函數", "Array(值1,值2,值3)", "數組函數")
 del _s16b_set
+
+
+# 清單32：Gosub/Return 原版語句名表有、引擎有實作，命令樹缺節點補上
+# （evidence31 §2.4-5；文字依 STRING 108 模板「調用副程式」/
+# 「副程式結束,回到調用處」）。
+for _cat in COMMAND_TREE[0]["children"]:
+    if _cat["desc"] == "控制命令":
+        _names = [c["desc"] for c in _cat["children"]]
+        if not any(n.startswith("Gosub") for n in _names):
+            _cat["children"].append(
+                {"desc": "Gosub 調用副程式", "insert": "Gosub 標記",
+                 "children": []})
+            _cat["children"].append(
+                {"desc": "Return 副程式結束,回到調用處", "insert": "Return",
+                 "children": []})
+        break

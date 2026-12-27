@@ -11,15 +11,19 @@ TracePrint。鍵盤滑鼠螢幕等動作全部經 backend（見 qm_win32.Backend
 - For 次數循環、IfColor、FindColor/FindPic（BGR 顏色、ByRef 輸出座標）
 - UserVar / DropList、Import 命令庫、BeginThread 多線程、OnScriptExit 事件
 """
+import base64
+import configparser
 import datetime
 from decimal import Decimal, ROUND_HALF_EVEN
 import fnmatch
+import json
 import math
 import os
 import random
 import re
 import struct
 import subprocess
+import sys
 import threading
 import time
 
@@ -544,6 +548,7 @@ class _Parser:
     def __init__(self, code):
         self.toks = _lex(code)
         self.pos = 0
+        self._in_vbs = False   # VBSBegin..VBSEnd 塊內（清單34C Stop 定版）
 
     # ---- 基本操作
     def peek(self, off=0):
@@ -716,8 +721,10 @@ class _Parser:
         if w == "while":
             self.next()
             cond = self.parse_expr()
-            body = self.parse_block({"wend"})
-            self.expect_word("wend")
+            # 清單31：EndWhile 連寫形（語句名表第59項）與 Wend 並收
+            body = self.parse_block({"wend", "end while"})
+            if not self.accept_word("wend"):
+                self.expect_end("while")
             return ("while", line, cond, body)
         if w in ("sub", "function", "event"):
             return self._parse_proc()
@@ -744,6 +751,45 @@ class _Parser:
         if w == "return":
             self.next()
             return ("return", line)
+        if w == "vbs":
+            # 清單33C證實：Syntconv.dll 轉換規則 type9
+            # 「(%s)[ \t]?(.*)」->「$3」，即 VBS 後整行原樣為
+            # VBScript 語句；主程式 ANTLR 無 VBS token（舊語法）。
+            self.next()
+            saved = self._in_vbs
+            self._in_vbs = True
+            try:
+                return self.parse_statement()
+            finally:
+                self._in_vbs = saved
+        if w == "vbscall":
+            # 清單33C證實：Syntconv type10/11 兩形——
+            # VBSCall [call] 呼叫式 -> Call 呼叫式；
+            # VBSCall 變數=呼叫式 -> 變數=呼叫式（範例全面測試.Q:703
+            # 註解行、數組區域查找多色.Q:50 註解行同形）。
+            # 主程式 ANTLR token136='VBSCALL'。
+            self.next()
+            if self.word() == "call":
+                self.next()
+                return ("callstmt", line, self.parse_expr())
+            stmt = self.parse_statement()
+            if stmt is None or stmt[0] not in ("assign", "callstmt"):
+                raise QMError("語法錯誤：VBSCall 後應接呼叫式或"
+                              "「變數=呼叫式」", line)
+            return stmt
+        if w == "stop":
+            # 清單34C 定版：主程式 ANTLR token 表（0x843d24 起
+            # 0..144）無 STATEMENT_STOP，Syntconv.dll 全檔無
+            # Stop/stop 字串，command.ini 無 Stop 節，範例無裸
+            # Stop；僅保留字表（0x835364 段 *stop*，控制語句群）
+            # 與 VBScript Stop 陳述式。原版塊外 Stop 無編譯路徑
+            # （推定為未定義/語法錯誤），不再自創暫停語意；
+            # VBSBegin 塊內與 VBS 前綴行交 VBScript 時才暫停。
+            if not self._in_vbs:
+                raise QMError("語法錯誤：Stop 只能寫在 VBSBegin 塊內"
+                              "（原版無 Stop 命令）", line)
+            self.next()
+            return ("stopstmt", line)
         if w == "on":
             self.next()
             self.expect_word("error")
@@ -783,6 +829,7 @@ class _Parser:
             self.next()
             return ("callstmt", line, ("name", line, "EndScript"))
         if w in ("vbsbegin", "vbsend"):
+            self._in_vbs = (w == "vbsbegin")
             self.next()
             self.skip_to_eol()
             return None
@@ -1296,8 +1343,9 @@ class _Parser:
             var = self._expect_ident()
             self.expect_word("in")
             expr = self.parse_expr()
-            body = self.parse_block({"next"})
-            self.expect_word("next")
+            body = self.parse_block({"next", "end for"})
+            if not self.accept_word("next"):
+                self.expect_end("for")
             if self.peek().type == "id":
                 self.next()
             return ("foreach", line, var, expr, body)
@@ -1311,14 +1359,16 @@ class _Parser:
             step = None
             if self.accept_word("step"):
                 step = self.parse_expr()
-            body = self.parse_block({"next"})
-            self.expect_word("next")
+            body = self.parse_block({"next", "end for"})
+            if not self.accept_word("next"):
+                self.expect_end("for")
             if self.peek().type == "id":
                 self.next()
             return ("for", line, var, start, end, step, body)
         count = self.parse_expr()
-        body = self.parse_block({"next"})
-        self.expect_word("next")
+        body = self.parse_block({"next", "end for"})
+        if not self.accept_word("next"):
+            self.expect_end("for")
         if self.peek().type == "id":
             self.next()
         return ("forcount", line, count, body)
@@ -3521,6 +3571,508 @@ class _PluginNamespace(QMObject):
         raise QMError("插件呼叫格式：Plugin.插件名.方法名(...)", line)
 
 
+# ================================================================ 界面物件
+# 清單37（新版 2014 簡體 whatsnew/command.xml 靜態證據，簡轉繁揭露）：
+# 多界面 Show/ShowModal/Hide/Close、ShowPosition、SaveSetting/
+# LoadSetting（2014.00）；窗體/控件 .Hwnd（2014.01）；窗體
+# .TitleHwnd/.ClientHwnd/.Picture、標籤 .Alignment 更多對齊、
+# 輸入框 .ScrollBars、下拉框 .Height、容器 .Picture（2014.02）。
+# whatsnew 只載名稱，未載簽名/值域/儲存格式：以下簽名、枚舉值、
+# ini 格式皆推定明標，不宣稱與原版逐項相同。
+def _form_bool(value, default=True):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value).strip().lower() not in (
+        "", "0", "false", "否", "no", "off")
+
+
+def _form_int(value, default=0, line=0):
+    try:
+        return int(to_number(value, line))
+    except Exception:
+        try:
+            return int(float(str(value).strip()))
+        except (TypeError, ValueError):
+            return default
+
+
+def _hwnd_of(widget):
+    """Win32 HWND：僅 Windows 且 UI 已建立才回 winfo_id（tk 在
+    Windows 的視窗 id 推定即 HWND）；非 Windows/無視窗回 0 明標。"""
+    if widget is None or sys.platform != "win32":
+        return 0
+    try:
+        return int(widget.winfo_id())
+    except Exception:
+        return 0
+
+
+class QMControlObject(QMObject):
+    """界面控件物件：Form1.控件名.屬性（原版範例 Form1.補血熱鍵.
+    ListIndex / Form1.遊戲路徑.Text 證據）。data 為設計器控件 dict
+    的運行期副本，屬性賦值即改 data 並通知 UI 回呼（若有）。"""
+
+    qm_type_name = "Control"
+
+    def __init__(self, engine, form, data):
+        self.engine = engine
+        self.form = form
+        self.data = data if isinstance(data, dict) else {}
+        self.data.setdefault("props", {})
+        if not isinstance(self.data["props"], dict):
+            self.data["props"] = {}
+        self.widget = None        # UI 管理器建立後回填（hwnd 用）
+
+    @property
+    def name(self):
+        return str(self.data.get("name") or "")
+
+    @property
+    def ctype(self):
+        return str(self.data.get("type") or "")
+
+    def _props(self):
+        return self.data["props"]
+
+    def _notify(self, prop):
+        ui = getattr(self.engine, "form_ui", None)
+        if ui is not None:
+            try:
+                ui(self.form, "set_prop", self, prop)
+            except Exception:
+                pass
+
+    def _value(self):
+        # 運行值語意照設計器 _SetupForm 回傳值推定：輸入/瀏覽/熱鍵
+        # 為 value/text、多選/單選為勾選、下拉/列表為選取文字、
+        # 滑塊/進度為位置、選項卡為頁名、其餘 value。
+        if "value" in self.data and self.data.get("value") not in (None, ""):
+            return self.data["value"]
+        if self.ctype in ("check", "radio"):
+            return _form_bool(self._props().get("checked"), False)
+        if self.ctype in ("combo", "list"):
+            idx = self._list_index()
+            options = self.data.get("options") or []
+            return options[idx] if 0 <= idx < len(options) else ""
+        if self.ctype in ("slider", "progress"):
+            return _form_int(self._props().get("pos"), 0)
+        if self.ctype == "tab":
+            return self._props().get("page_name") or ""
+        if self.ctype == "input":
+            return self.data.get("text", "")
+        return self.data.get("value", "")
+
+    def _set_value(self, value):
+        self.data["value"] = value
+        if self.ctype == "input":
+            self.data["text"] = to_string(value)
+        elif self.ctype in ("check", "radio"):
+            self._props()["checked"] = "是" if _form_bool(value, False) \
+                else "否"
+        elif self.ctype in ("combo", "list", "tab"):
+            options = [str(o) for o in (self.data.get("options") or [])]
+            text = to_string(value)
+            if text in options:
+                idx = options.index(text)
+                self._props()["initial" if self.ctype != "tab"
+                              else "page_index"] = str(idx)
+                if self.ctype == "tab":
+                    self._props()["page_name"] = text
+        elif self.ctype in ("slider", "progress"):
+            self._props()["pos"] = str(_form_int(value, 0))
+
+    def _list_index(self):
+        props = self._props()
+        raw = props.get("page_index" if self.ctype == "tab"
+                        else "initial", -1)
+        idx = _form_int(raw, -1)
+        value = self.data.get("value")
+        options = [str(o) for o in (self.data.get("options") or [])]
+        if value not in (None, "") and str(value) in options:
+            idx = options.index(str(value))
+        return idx
+
+    def get_member(self, name, line=0):
+        key = name.lower()
+        props = self._props()
+        if key == "name":
+            return self.name
+        if key in ("text", "caption"):
+            # 輸入框 Text 為內容（範例 Form1.等待.Text 參與數值比較）；
+            # 下拉/列表/選項卡 Text 推定為選取項文字
+            if self.ctype in ("input", "combo", "list", "tab"):
+                return to_string(self._value())
+            return str(self.data.get("text") or "")
+        if key == "value":
+            return self._value()
+        if key == "listindex":
+            return self._list_index()
+        if key == "list":
+            return "|".join(str(o) for o in (self.data.get("options")
+                                              or []))
+        if key in ("checked", "select", "selected"):
+            return _form_bool(props.get("checked"), False)
+        if key == "enabled":
+            return _form_bool(self.data.get("enabled", "是"))
+        if key == "visible":
+            return _form_bool(self.data.get("visible", "是"))
+        if key in ("left", "x"):
+            return _form_int(self.data.get("x"), 0)
+        if key in ("top", "y"):
+            return _form_int(self.data.get("y"), 0)
+        if key == "width":
+            return _form_int(self.data.get("w"), 0)
+        if key == "height":
+            # 2014.02 下拉框 .Height 開放設置；其餘控件高度本為
+            # 設計欄位，一併可讀寫（推定明標）
+            return _form_int(self.data.get("h"), 0)
+        if key == "hwnd":
+            return _hwnd_of(self.widget)
+        if key in ("titlehwnd", "clienthwnd"):
+            # whatsnew 明載為窗體屬性；控件讀取回 0（推定明標）
+            return 0
+        if key == "picture":
+            # 證據範圍：容器 .Picture（2014.02）；圖像控件路徑
+            # 本為 value，一併回傳（推定明標）
+            if self.ctype in ("container", "picture"):
+                return str(props.get("picture")
+                           or self.data.get("value") or "")
+            raise QMError("控件 %s 沒有屬性：Picture（僅容器/圖像）"
+                          % self.name, line)
+        if key == "alignment":
+            # 證據：標籤 .Alignment 更多對齊（2014.02）、輸入框
+            # 文本對齊 STRING 62360（0左/1中/2右）；標籤擴充值
+            # 3-8 九宮格推定明標
+            if self.ctype in ("label", "input"):
+                raw = str(props.get("align", "0"))
+                return _form_int(raw[:1] if raw[:1].isdigit() else raw, 0)
+            raise QMError("控件 %s 沒有屬性：Alignment（僅標籤/輸入框）"
+                          % self.name, line)
+        if key == "scrollbars":
+            # 證據：輸入框 .ScrollBars（2014.02）；值域照 VB 推定
+            # 0無/1水平/2垂直/3兩者，明標
+            if self.ctype == "input":
+                raw = str(props.get("scrollbars", "0"))
+                return _form_int(raw[:1] if raw[:1].isdigit() else raw, 0)
+            raise QMError("控件 %s 沒有屬性：ScrollBars（僅輸入框）"
+                          % self.name, line)
+        return super().get_member(name, line)
+
+    def set_member(self, name, value, line=0):
+        key = name.lower()
+        props = self._props()
+        if key in ("hwnd", "titlehwnd", "clienthwnd", "name"):
+            raise QMError("控件屬性唯讀：%s" % name, line)
+        if key in ("text", "caption"):
+            if self.ctype == "input":
+                self._set_value(to_string(value))
+            else:
+                self.data["text"] = to_string(value)
+        elif key == "value":
+            self._set_value(value)
+        elif key == "listindex":
+            idx = _form_int(value, -1, line)
+            options = self.data.get("options") or []
+            if idx < -1 or idx >= len(options):
+                raise QMError("ListIndex 超出範圍：%d" % idx, line)
+            props["page_index" if self.ctype == "tab"
+                  else "initial"] = str(idx)
+            self.data["value"] = options[idx] if idx >= 0 else ""
+            if self.ctype == "tab" and idx >= 0:
+                props["page_name"] = str(options[idx])
+        elif key == "list":
+            self.data["options"] = [o for o in
+                                     to_string(value).split("|") if o]
+        elif key in ("checked", "select", "selected"):
+            props["checked"] = "是" if _form_bool(value, False) else "否"
+            self.data["value"] = _form_bool(value, False)
+        elif key == "enabled":
+            self.data["enabled"] = "是" if _form_bool(value) else "否"
+        elif key == "visible":
+            self.data["visible"] = "是" if _form_bool(value) else "否"
+        elif key in ("left", "x"):
+            self.data["x"] = _form_int(value, 0, line)
+        elif key in ("top", "y"):
+            self.data["y"] = _form_int(value, 0, line)
+        elif key == "width":
+            self.data["w"] = max(1, _form_int(value, 1, line))
+        elif key == "height":
+            self.data["h"] = max(1, _form_int(value, 1, line))
+        elif key == "picture":
+            if self.ctype not in ("container", "picture"):
+                raise QMError("控件 %s 沒有屬性：Picture（僅容器/圖像）"
+                              % self.name, line)
+            props["picture"] = to_string(value)
+            if self.ctype == "picture":
+                self.data["value"] = to_string(value)
+        elif key == "alignment":
+            if self.ctype not in ("label", "input"):
+                raise QMError("控件 %s 沒有屬性：Alignment"
+                              "（僅標籤/輸入框）" % self.name, line)
+            align = _form_int(value, 0, line)
+            if not 0 <= align <= 8:
+                raise QMError("Alignment 超出範圍（推定 0-8）：%d"
+                              % align, line)
+            props["align"] = str(align)
+            props["_alignment"] = align
+        elif key == "scrollbars":
+            if self.ctype != "input":
+                raise QMError("控件 %s 沒有屬性：ScrollBars（僅輸入框）"
+                              % self.name, line)
+            bars = _form_int(value, 0, line)
+            if not 0 <= bars <= 3:
+                raise QMError("ScrollBars 超出範圍（推定 0-3）：%d"
+                              % bars, line)
+            props["scrollbars"] = str(bars)
+        else:
+            return super().set_member(name, value, line)
+        self._notify(key)
+        # 同步同名全域變數（prepare_run_code 以控件名賦值注入，
+        # 腳本混用 控件名 與 Form.控件.Text 時保持一致，推定）
+        if self.name:
+            self.engine.globals[self.name.lower()] = self._value()
+
+    def qm_default_string(self):
+        return to_string(self._value())
+
+
+class QMFormObject(QMObject):
+    """多界面窗體物件（清單37）：Show/ShowModal/Hide/Close、
+    ShowPosition、SaveSetting/LoadSetting、.Hwnd/.TitleHwnd/
+    .ClientHwnd/.Picture/.Height 等。UI 顯示經 engine.form_ui
+    回呼（設計器管理器）；無回呼時僅切換狀態（降級明標，
+    ShowModal 立即回傳 True 推定）。"""
+
+    qm_type_name = "Form"
+
+    def __init__(self, engine, data):
+        self.engine = engine
+        self.data = data if isinstance(data, dict) else {}
+        self.controls = {}
+        for ctrl in self.data.get("controls") or []:
+            if isinstance(ctrl, dict) and ctrl.get("name"):
+                obj = QMControlObject(engine, self, ctrl)
+                self.controls[str(ctrl["name"]).lower()] = obj
+        self.visible = False
+        self.closed = False
+        self.widget = None
+        self.result = None
+
+    @property
+    def name(self):
+        return str(self.data.get("form_name") or "Form1")
+
+    def _ui(self, action):
+        ui = getattr(self.engine, "form_ui", None)
+        if ui is None:
+            return None
+        return ui(self, action, None, None)
+
+    def _settings_path(self, arg=None):
+        if arg:
+            path = to_string(arg)
+            if not os.path.isabs(path):
+                path = os.path.join(self.engine.base_dir or os.getcwd(),
+                                    path)
+            return path
+        if getattr(self.engine, "form_settings_path", None):
+            return self.engine.form_settings_path
+        # 推定：腳本目錄下以 MacroID（無則腳本名）命名的本機 ini
+        stem = self.engine.macro_id or os.path.splitext(
+            os.path.basename(self.engine.filename or "script"))[0]
+        stem = re.sub(r"[^0-9A-Za-z_.-]+", "_", stem) or "script"
+        return os.path.join(self.engine.base_dir or os.getcwd(),
+                            stem + "_form.ini")
+
+    def save_setting(self, arg=None, line=0):
+        """SaveSetting：控件值寫本機 ini（格式推定明標）。"""
+        path = self._settings_path(arg)
+        parser = configparser.ConfigParser(interpolation=None)
+        if os.path.isfile(path):
+            try:
+                parser.read(path, encoding="utf-8")
+            except Exception:
+                pass
+        section = self.name
+        if not parser.has_section(section):
+            parser.add_section(section)
+        for ctrl in self.controls.values():
+            parser.set(section, ctrl.name + ".Text",
+                       str(ctrl.data.get("text") or ""))
+            parser.set(section, ctrl.name + ".Value",
+                       to_string(ctrl._value()))
+            parser.set(section, ctrl.name + ".ListIndex",
+                       str(ctrl._list_index()))
+            parser.set(section, ctrl.name + ".Checked",
+                       "1" if _form_bool(
+                           ctrl._props().get("checked"), False) else "0")
+        parser.set(section, "_ShowPosition",
+                   to_string(self.data.get("show_position", 0)))
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)),
+                        exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                parser.write(fh)
+        except OSError as exc:
+            raise QMError("SaveSetting 寫入失敗：%s" % exc, line)
+        return True
+
+    def load_setting(self, arg=None, line=0):
+        """LoadSetting：讀本機 ini 還原控件值；無檔回 False 推定。"""
+        path = self._settings_path(arg)
+        if not os.path.isfile(path):
+            return False
+        parser = configparser.ConfigParser(interpolation=None)
+        try:
+            parser.read(path, encoding="utf-8")
+        except Exception as exc:
+            raise QMError("LoadSetting 讀取失敗：%s" % exc, line)
+        if not parser.has_section(self.name):
+            return False
+        section = parser[self.name]
+        # configparser 鍵不分大小寫，逐控件比對小寫鍵
+        lowered = {k.lower(): v for k, v in section.items()}
+        for ctrl in self.controls.values():
+            prefix = ctrl.name.lower() + "."
+            if prefix + "text" in lowered and ctrl.ctype != "input":
+                ctrl.data["text"] = lowered[prefix + "text"]
+            if prefix + "checked" in lowered:
+                ctrl._props()["checked"] = (
+                    "是" if lowered[prefix + "checked"] == "1" else "否")
+            if prefix + "listindex" in lowered and \
+                    ctrl.ctype in ("combo", "list", "tab"):
+                idx = _form_int(lowered[prefix + "listindex"], -1)
+                options = ctrl.data.get("options") or []
+                if 0 <= idx < len(options):
+                    ctrl.set_member("ListIndex", idx, line)
+                    continue
+            if prefix + "value" in lowered:
+                ctrl._set_value(lowered[prefix + "value"])
+                if ctrl.name:
+                    self.engine.globals[ctrl.name.lower()] = \
+                        ctrl._value()
+            ctrl._notify("value")
+        if "_showposition" in lowered:
+            self.data["show_position"] = lowered["_showposition"]
+        return True
+
+    def get_member(self, name, line=0):
+        key = name.lower()
+        if key in self.controls:
+            return self.controls[key]
+        if key == "name":
+            return self.name
+        if key in ("text", "caption", "title"):
+            return str(self.data.get("title") or "")
+        if key == "width":
+            return _form_int(self.data.get("width"), 0)
+        if key == "height":
+            return _form_int(self.data.get("height"), 0)
+        if key in ("left", "x"):
+            return _form_int(self.data.get("_form_x"), 0)
+        if key in ("top", "y"):
+            return _form_int(self.data.get("_form_y"), 0)
+        if key == "visible":
+            return self.visible
+        if key == "enabled":
+            return _form_bool(self.data.get("enabled", "是"))
+        if key == "hwnd":
+            return _hwnd_of(self.widget)
+        if key in ("titlehwnd", "clienthwnd"):
+            # whatsnew：窗體標題欄/客戶區句柄；tk 無分離子視窗，
+            # Windows 推定同窗體 HWND，非 Windows 回 0 明標
+            return _hwnd_of(self.widget)
+        if key == "picture":
+            return str(self.data.get("picture") or "")
+        if key == "showposition":
+            # 2014.00 顯示位置屬性；值域推定 0置中/1左上/2右上/
+            # 3左下/4右下，或 "x,y" 字串，明標
+            return self.data.get("show_position", 0)
+        if key == "appearance":
+            return _form_int(self.data.get("appearance"), 0)
+        if key in ("colorscheme", "color_scheme"):
+            return str(self.data.get("color_scheme") or "")
+        return super().get_member(name, line)
+
+    def set_member(self, name, value, line=0):
+        key = name.lower()
+        if key in self.controls:
+            raise QMError("控件物件不可重新賦值：%s" % name, line)
+        if key in ("hwnd", "titlehwnd", "clienthwnd", "name"):
+            raise QMError("窗體屬性唯讀：%s" % name, line)
+        if key in ("text", "caption", "title"):
+            self.data["title"] = to_string(value)
+        elif key == "width":
+            self.data["width"] = max(1, _form_int(value, 1, line))
+        elif key == "height":
+            self.data["height"] = max(1, _form_int(value, 1, line))
+        elif key in ("left", "x"):
+            self.data["_form_x"] = _form_int(value, 0, line)
+        elif key in ("top", "y"):
+            self.data["_form_y"] = _form_int(value, 0, line)
+        elif key == "visible":
+            if _form_bool(value, False):
+                self.call_member("Show", [], line)
+            else:
+                self.call_member("Hide", [], line)
+            return
+        elif key == "enabled":
+            self.data["enabled"] = "是" if _form_bool(value) else "否"
+        elif key == "picture":
+            self.data["picture"] = to_string(value)
+        elif key == "showposition":
+            self.data["show_position"] = value
+        elif key == "appearance":
+            self.data["appearance"] = _form_int(value, 0, line)
+        elif key in ("colorscheme", "color_scheme"):
+            self.data["color_scheme"] = to_string(value)
+        else:
+            return super().set_member(name, value, line)
+        ui = getattr(self.engine, "form_ui", None)
+        if ui is not None:
+            try:
+                ui(self, "set_prop", None, key)
+            except Exception:
+                pass
+
+    def call_member(self, name, refs, line=0):
+        key = name.lower()
+        arg = _arg(refs, 0) if refs else None
+        if key == "show":
+            self.visible, self.closed = True, False
+            self._ui("show")
+            return True
+        if key == "showmodal":
+            self.visible, self.closed = True, False
+            result = self._ui("show_modal")
+            self.visible = False
+            # 推定：確定回 True、取消/關閉回 False；無 UI 回 True
+            self.result = True if result is None else bool(result)
+            return self.result
+        if key == "hide":
+            self.visible = False
+            self._ui("hide")
+            return True
+        if key == "close":
+            self.visible, self.closed = False, True
+            self._ui("close")
+            return True
+        if key == "savesetting":
+            return self.save_setting(
+                None if arg is EMPTY else arg, line)
+        if key == "loadsetting":
+            return self.load_setting(
+                None if arg is EMPTY else arg, line)
+        return super().call_member(name, refs, line)
+
+    def qm_default_string(self):
+        return self.name
+
+
 PLUGIN_NAMES = {
     "color", "colorex", "file", "sys", "window", "bkgnd", "bkgndcolor",
     "msg", "media", "encrypt", "console", "pic", "net", "getsysinfo",
@@ -3649,7 +4201,69 @@ class QMEngine:
         # （QQ消息發送器.Q Repeat Type=1 且 L27 EndScript）。
         self.exit_requested = False
         self._log_fh = None
+        # 清單37：多界面/GetMacroID。macro_id 由呼叫端設定、或
+        # prepare_run_code 指令列、或 .Q 檔 [General] MacroID
+        # （run() 讀取）；form_ui 為設計器 UI 管理器回呼
+        # ui(form, action, control, prop)，None 時僅狀態切換。
+        self.macro_id = ""
+        self._forms = {}             # 界面名小寫 -> QMFormObject
+        self.form_ui = None
+        self.form_settings_path = None
         self._reset_state()
+
+    def register_forms(self, forms, values=None):
+        """註冊多界面物件（設計器 forms 清單）；values 為設置
+        表單回傳值，套用到同名控件運行值。回傳 {名小寫: 物件}。"""
+        self._forms = {}
+        values = values if isinstance(values, dict) else {}
+        for data in forms or []:
+            if not isinstance(data, dict):
+                continue
+            form = QMFormObject(self, data)
+            self._forms[form.name.lower()] = form
+            for ctrl in form.controls.values():
+                if ctrl.name in values:
+                    ctrl._set_value(values[ctrl.name])
+        return self._forms
+
+    def _apply_form_directive(self, code):
+        """prepare_run_code 在腳本首行埋 //QM9PythonForms:<base64
+        JSON>（本復刻自有傳遞格式，明標）：多界面設計＋表單值＋
+        MacroID。主視窗/編輯器/runner 皆經 prepare_run_code，
+        故引擎在此統一註冊 Form 物件，不需改各呼叫端。"""
+        match = re.search(r"(?m)^//QM9PythonForms:([A-Za-z0-9+/=]+)\s*$",
+                          code or "")
+        if not match:
+            return False
+        try:
+            payload = json.loads(base64.b64decode(
+                match.group(1)).decode("utf-8"))
+        except Exception:
+            return False
+        if not isinstance(payload, dict):
+            return False
+        if payload.get("macro_id"):
+            self.macro_id = str(payload["macro_id"])
+        forms = payload.get("forms")
+        if isinstance(forms, list) and forms:
+            self.register_forms(forms, payload.get("values"))
+            return True
+        return False
+
+    def _macro_id_from_file(self):
+        """GetMacroID 推定語意：回目前腳本 [General] MacroID
+        字串（command.ini 格式 {腳本MacroID}=GetMacroID()，
+        簡轉繁）；未設定/讀不到回空字串明標。"""
+        if self.macro_id:
+            return self.macro_id
+        path = self.filename or ""
+        if path.lower().endswith(".q") and os.path.isfile(path):
+            try:
+                from qm_script import load_q
+                self.macro_id = str(load_q(path).macro_id or "")
+            except Exception:
+                pass
+        return self.macro_id
 
     # ------------------------------------------------------------ 狀態
     def _reset_state(self):
@@ -3954,6 +4568,9 @@ class QMEngine:
         self.base_dir = base_dir or (
             os.path.dirname(os.path.abspath(filename)) if filename else
             os.getcwd())
+        # 清單37：多界面註冊＋MacroID（指令列優先，次 .Q 檔）
+        self._apply_form_directive(code)
+        self._macro_id_from_file()
         try:
             self._env_keys = set()
             env_saved = {}
@@ -4214,6 +4831,9 @@ class QMEngine:
             raise QMError("Me 只能在 Class 方法內使用", line)
         if key in self.globals:
             return self.globals[key]
+        if key in getattr(self, "_forms", {}):
+            # 清單37 多界面：Form1.控件.屬性 / Form2.Show
+            return self._forms[key]
         if key == "plugin":
             return _PluginNamespace(self)
         if key == "lib":
@@ -4628,6 +5248,10 @@ class QMEngine:
             raise _Goto(stmt[2], line)
         if kind == "gosub":
             raise _Gosub(stmt[2], line)
+        if kind == "stopstmt":
+            # VBScript Stop（僅 VBSBegin 塊內，清單34C 定版）：暫停執行
+            self.pause()
+            return None
         if kind == "return":
             if not self._frame().gosub_stack:
                 raise QMError("Return 沒有對應的 Gosub", line)
@@ -6739,14 +7363,18 @@ def _b_msgbox(eng, refs, line):
 
 @_builtin("MessageBox")
 def _b_messagebox(eng, refs, line):
+    # 清單34C 定版（證實）：command.ini 格式僅 MessageBox {文字}
+    # 1 參（MsgBox 才有樣式/標題）；Syntconv 關鍵字 MessageBox
+    # type33 恆等規則；分派表 MessageNotify(I2 型別,LPSTR 文字)
+    # 回傳 void，型別1 -> MessageBoxA(hwnd,文字,0x84b6b0,0x1040)
+    # （0x503ed0；0x84b6b0 為全零空字串位址，標題為空，橋接層
+    # 補預設標題；0x1040=MB_OK|MB_ICONINFORMATION|MB_SYSTEMMODAL），
+    # QMRoutine 版 0x5020b0 走 AfxMessageBox(文字,0x1040,0)。
+    # 範例全為 1 參（裸寫/括號/Call 三形）。多參改報參數過多
+    # （_BUILTIN_MAX_ARGS=1），回傳 Empty（void，賦值形推定）。
     _require(refs, 1, "MessageBox", line)
-    text = _str(refs, 0, line)
-    second = _arg(refs, 1, EMPTY)
-    if isinstance(second, str):
-        return eng._msgbox(text, second, 0)
-    buttons = int(to_number(second, line)) if second is not EMPTY else 0
-    title = _str(refs, 2, line, "按鍵精靈")
-    return eng._msgbox(text, title, buttons)
+    eng._msgbox(_str(refs, 0, line), "", 0x1040)
+    return EMPTY
 
 
 @_builtin("InputBox")
@@ -7202,15 +7830,22 @@ def _engine_create_object(self, progid, line=0):
     if key in ("internetexplorer.application",):
         raise QMError("不支援 CreateObject(\"%s\")：請改用 Plugin.Web 或 "
                       "RunApp 開啟瀏覽器" % progid, line)
+    # 清單29：先試同位元 win32com；失敗退 32 位元 COM 橋接
+    # （native/qm_com_bridge32.exe，IDispatch+ByRef 寫回），
+    # 可呼叫已註冊 32 位元 COM（使用者自備元件）。
     try:
         import win32com.client
         return _ComWrapper(win32com.client.Dispatch(progid))
-    except ImportError:
-        raise QMError("不支援的 CreateObject：%s（此環境無 COM 元件；"
-                      "已內建 FSO/Dictionary/WScript.Shell/RegExp/ADODB.Stream）" %
-                      progid, line)
+    except Exception:
+        pass
+    try:
+        import qm_native
+        return qm_native.create_com_object(progid)
     except Exception as e:
-        raise QMError("CreateObject 失敗 %s：%s" % (progid, e), line)
+        raise QMError("CreateObject 失敗 %s：%s（已內建 FSO/Dictionary/"
+                      "WScript.Shell/RegExp/ADODB.Stream；32 位元 COM "
+                      "經橋接程式呼叫，請確認元件已註冊）"
+                      % (progid, e), line)
 
 
 QMEngine._create_object = _engine_create_object
@@ -7228,7 +7863,10 @@ def _backend(eng, line):
 # sim 參數（掃描碼＋隨機延遲擬人化，見 qm_win32 Backend 說明），
 # 不支援的舊 backend 退回普通呼叫。非真硬件（需驅動），明標降級。
 def _sim_of(eng, suffix):
-    return {"h": 1, "s": 2}.get(suffix, getattr(eng, "_sim_mode", 0))
+    # 清單33C：sim 省略/非 1/2 一律普通 0（原版 0x69f6c0 else
+    # 分支）；H/S 後綴固定 1/2，不受 SetSimMode 影響。
+    mode = {"h": 1, "s": 2}.get(suffix, getattr(eng, "_sim_mode", 0))
+    return mode if mode in (1, 2) else 0
 
 
 def _call_sim(backend, name, *args, **kwargs):
@@ -7255,6 +7893,12 @@ def _make_key_command(action, suffix):
             raise QMError("Key%s 鍵碼 %s 不是有效的鍵盤虛擬鍵碼"
                           % (action, vk), line)
         count = _int(refs, 1, line, 1)
+        # 清單33C證實：原版 Key 核心 0x5036d0 次數 0 改 1
+        # （cmp bp,0 / mov ebp,1）；次數省略經 VBS Empty->I2 0
+        # 同歸 1（推定鏈）。負次數原版無號迴圈近乎無限（原版
+        # 行為），本引擎維持不執行，明標差異不複製。
+        if count == 0:
+            count = 1
         backend = _backend(eng, line)
         sim = _sim_of(eng, suffix)
         if action == "Press":
@@ -7328,6 +7972,10 @@ def _mouse_button_command(button, action, suffix=""):
     def fn(eng, refs, line):
         backend = _backend(eng, line)
         count = _int(refs, 0, line, 1)
+        # 清單33C證實：原版 MouseClick 0x503920 次數 0 改 1；
+        # 負次數原版無號迴圈，本引擎維持不執行（明標差異）。
+        if count == 0:
+            count = 1
         if action in ("click", "double") and count <= 0:
             return EMPTY
         sim = _sim_of(eng, suffix)
@@ -7374,6 +8022,10 @@ for _suffix in ("", "H", "S"):
         _make_move_command(False, _suffix.lower())
     _BUILTINS[("MoveR" + _suffix).lower()] = \
         _make_move_command(True, _suffix.lower())
+# 清單34C：lib/網游.qml 橢圓漸開線 Call SetCursorPos(x,y)，
+# 原版該檔亦無 Declare（原版命令庫缺漏）；以 Win32 API 語意
+# 補內建別名同 MoveTo，使命令庫可跑（擴充明標，非原版命令）。
+_BUILTINS["setcursorpos"] = _make_move_command(False, "")
 
 
 @_builtin("MouseWheel")
@@ -7446,6 +8098,18 @@ def _b_readmemory(eng, refs, line):
     backend = _backend(eng, line)
     reader = getattr(backend, "read_memory", None)
     data = reader(addr, sizes[typ]) if callable(reader) else b""
+    if isinstance(data, int):
+        # 清單35：backend 回整數值時正規化（原 TypeError 穿透，
+        # 全面測試.Q mock 冒煙發現）；依類型寬度截斷有號值。
+        bits = sizes[typ] * 8
+        value = data & ((1 << bits) - 1)
+        if value >= (1 << (bits - 1)):
+            value -= 1 << bits
+        if len(refs) > 2 and refs[2] is not None:
+            refs[2].value = value
+        return value
+    if not isinstance(data, (bytes, bytearray)):
+        data = b""
     if len(data) < sizes[typ]:
         raise QMError(
             "ReadMemory 讀取記憶體位址 &H%X 失敗（位址無效、權限不足，"
@@ -7458,9 +8122,12 @@ def _b_readmemory(eng, refs, line):
 
 @_builtin("GetCursorShape")
 def _b_getcursorshape(eng, refs, line):
-    # 清單14C：STRING 61933「保留參數，目前請用0」＋command.ini
-    # {形狀特徵碼方式}；原忽略參數一律以方式 0 取形狀，backend
-    # 已支援方式 1（抓抓 DIALOG 290，作法推定），現傳入方式值
+    # 清單35證實（主程式 QMLibrary handler 0x504880→核心
+    # 0x4c35f0）：方式=1 取游標圖 16x16 對角 16 點、其他值
+    # （含 0）取 10 點，雜湊 h=(h+像素) ror i（i=1..N），
+    # 回 h & 0x7fffffff。STRING 61933「保留參數，目前請用0」
+    # 僅文件說法。backend 目前以 hCursor/熱點降級（與原版
+    # 雜湊值不同，降級差異明標），方式值照傳。
     mode = _int(refs, 0, line, 0)
     return _backend(eng, line).get_cursor_shape(mode)
 
@@ -7481,8 +8148,13 @@ def _b_saystring(eng, refs, line):
 
 @_builtin("Beep")
 def _b_beep(eng, refs, line):
-    _backend(eng, line).beep(_int(refs, 0, line, 800),
-                             _int(refs, 1, line, 200))
+    # 清單33C證實：基本命令 Beep 無參數（command.ini 僅解釋
+    # 「主板蜂鳴器響一聲」），原版 MessageNotify 型別0 ->
+    # KERNEL32 Beep(700,150)（0x503f2e push 0x96/0x2bc）。
+    # 頻率/時間兩參為既有擴充推定保留（Plugin.Media.Beep
+    # 才有此二參，見 evidence31 §1.3 Media 表）。
+    _backend(eng, line).beep(_int(refs, 0, line, 700),
+                             _int(refs, 1, line, 150))
     return EMPTY
 
 
@@ -7501,8 +8173,11 @@ def _b_setsimmode(eng, refs, line):
     # 清單14C：模式浮點原 int() 截斷（1.5→1），與命令整數參數
     # 銀行家捨入不一致，改 _int（1.5→2、0.5→0，推定對齊）
     mode = _int(refs, 0, line)
-    if mode not in (0, 1, 2):
-        raise QMError("SetSimMode 模擬方式只能是 0普通/1硬件/2超級", line)
+    # 清單33C證實：原版 SetSimMode 編譯為 VBS 變數賦值
+    # g_iSimulateModeInVBSBlock = 值（0x500110），不驗證值域；
+    # 模擬物件取得 0x69f6c0 僅 1->硬件、2->超級，其餘（含
+    # 0/省略 Empty->0/其他值）一律普通。故不報錯、原樣記錄，
+    # _sim_of 對非 1/2 回普通（見下）。
     eng._sim_mode = mode
     setter = getattr(eng.backend, "set_sim_mode", None)
     if callable(setter):
@@ -7657,6 +8332,15 @@ def _b_getthreadid(eng, refs, line):
     return eng._ctx().tid
 
 
+@_builtin("GetMacroID")
+def _b_getmacroid(eng, refs, line):
+    # 清單37：9.62 新增命令（command.xml 唯一新增、command.ini
+    # [GetMacroID] 格式 {腳本MacroID}=GetMacroID()，簡轉繁）。
+    # 語意推定明標：回目前腳本 [General] MacroID 字串；
+    # 未設定回空字串（原版未設定時行為無證據）。
+    return eng._macro_id_from_file()
+
+
 # ---- 顏色 / 圖形
 @_builtin("GetPixelColor")
 def _b_getpixelcolor(eng, refs, line):
@@ -7673,14 +8357,12 @@ def _b_ifcolor(eng, refs, line):
     mode = _int(refs, 3, line, 0)
     actual = _color_bgr(_backend(eng, line).get_pixel_color(x, y), line)
     exact = actual == target
-    approx = all(abs(a - b) <= 16 for a, b in zip(actual, target))
-    # 清單7：command.ini [IfColor] 判斷條件僅 0等於/1不等於/
-    # 2近似等於（3=不近似為既有擴充保留）；原其他值靜默當等於，
-    # 腳本寫錯模式無從察覺，改報錯。
-    if mode not in (0, 1, 2, 3):
-        raise QMError("IfColor 判斷條件只能是 0等於/1不等於/2近似等於：%d"
-                      % mode, line)
-    return {0: exact, 1: not exact, 2: approx, 3: not approx}[mode]
+    # 清單33C證實：原版 CompColor 核心 0x4c3850——mode0 等於、
+    # 1 不等於、2 近似（每通道差最大值 <=0x32=50，cmp esi,0x32
+    # / setle）、其他 mode 一律回 False（xor eax,eax）。
+    # 舊容差 16 與 mode3 擴充/其他值報錯皆無原版證據，已移除。
+    approx = all(abs(a - b) <= 50 for a, b in zip(actual, target))
+    return {0: exact, 1: not exact, 2: approx}.get(mode, False)
 
 
 def _capture(eng, x1, y1, x2, y2, line):
@@ -7698,25 +8380,39 @@ def _pixel_at(data, w, x, y):
 
 
 def _find_color(eng, refs, line, mode, similarity, center=False):
+    # 清單33C證實（原版 FindColor 核心 0x4c2210）：相似度不夾值；
+    # sim>=0.99（fcomp 0.99）走精確相等，否則三通道絕對差總和
+    # < trunc((1-sim)*100)（fsubr 1.0 / fmul 100.0 / ftol）才算
+    # 找到。掃描方式：0 左上->右下、1 中心、2 右下->左上
+    # （線性反向）、3 左下->右上（逐列由下而上）、4 右上->左下
+    # （逐列由上而下、列內由右而左）；其他方式不找、回未找到
+    # （0x4c28ef 起 cmp 2/3/4，else 跳未找到）。STRING 61933
+    # 文件值域 0.3-1 與方式 0/1/2 僅文件，引擎不夾不報錯。
     x1, y1 = _int(refs, 0, line), _int(refs, 1, line)
     x2, y2 = _int(refs, 2, line), _int(refs, 3, line)
     target = _color_bgr(_arg(refs, 4), line)      # (r, g, b)
     ox, oy, w, h, data = _capture(eng, x1, y1, x2, y2, line)
     if w <= 0 or h <= 0 or not data:
         return None
-    tolerance = int((1.0 - max(0.0, min(1.0, similarity))) * 255)
+    if center:
+        mode = 1
+    if mode not in (0, 1, 2, 3, 4):
+        return None
+    exact = similarity >= 0.99
+    tol = int((1.0 - similarity) * 100)   # trunc toward zero，同 ftol
     needle = bytes((target[2], target[1], target[0]))   # BGR
 
-    def aligned_matches():
-        """所有符合像素的 (x, y)（相對座標），C 速度掃描。
+    def matches_at(x, y):
+        off = (y * w + x) * 3
+        if exact:
+            return data[off:off + 3] == needle
+        return (abs(data[off] - target[2]) +
+                abs(data[off + 1] - target[1]) +
+                abs(data[off + 2] - target[0])) < tol
 
-        Step14E：原實作建 786k 點 list＋sort（中心向外）或逐點
-        Python 迴圈（模糊），全螢幕找不到要 ~1.2 秒；數組區域查找
-        多色.Q:14 連找 3 色、區域模糊找色.Q:1 皆因此拖慢/逾時。
-        精確用 bytes.find；模糊用 bytes regex 通道範圍候選，
-        再驗證像素對齊（pos % 3 == 0）。
-        """
-        if tolerance == 0:
+    def candidates():
+        """符合像素的 (x, y)（相對座標，左上->右下序），C 速度掃描。"""
+        if exact:
             pos = data.find(needle)
             while pos != -1:
                 if pos % 3 == 0:
@@ -7724,10 +8420,13 @@ def _find_color(eng, refs, line, mode, similarity, center=False):
                     yield idx % w, idx // w
                 pos = data.find(needle, pos + 1)
             return
+        if tol <= 0:
+            return
+        # 總和 < tol 蘊含每通道差 <= tol-1，先以 regex 篩候選再驗證
         classes = []
         for channel in (target[2], target[1], target[0]):   # B, G, R
-            lo = max(0, channel - tolerance)
-            hi = min(255, channel + tolerance)
+            lo = max(0, channel - (tol - 1))
+            hi = min(255, channel + (tol - 1))
             if lo == hi:
                 classes.append(re.escape(bytes([lo])))
             else:
@@ -7736,19 +8435,12 @@ def _find_color(eng, refs, line, mode, similarity, center=False):
         pattern = re.compile(b"(?=" + b"".join(classes) + b")")
         for m in pattern.finditer(data):
             pos = m.start()
-            if pos % 3 == 0:
+            if pos % 3 == 0 and matches_at((pos // 3) % w, (pos // 3) // w):
                 idx = pos // 3
                 yield idx % w, idx // w
 
-    if center or mode == 1:
+    if mode == 1:
         cx, cy = w // 2, h // 2
-
-        def matches_at(x, y):
-            off = (y * w + x) * 3
-            return (abs(data[off] - target[2]) <= tolerance and
-                    abs(data[off + 1] - target[1]) <= tolerance and
-                    abs(data[off + 2] - target[0]) <= tolerance)
-
         # 先環掃中心附近：顏色常見時立刻找到最近點，不必掃全圖；
         # 環半徑超過目前最佳距離後不可能有更近點，可停。
         best = None
@@ -7774,20 +8466,25 @@ def _find_color(eng, refs, line, mode, similarity, center=False):
                         best, best_d2 = (x, y), d2
         if best is not None and best_d2 <= max_ring * max_ring:
             return ox + best[0], oy + best[1]
-        # 中心附近沒有（或最佳點在環掃範圍外）：全圖候選取最近
-        for x, y in aligned_matches():
+        for x, y in candidates():
             d2 = (x - cx) ** 2 + (y - cy) ** 2
             if best_d2 is None or d2 < best_d2:
                 best, best_d2 = (x, y), d2
         return (ox + best[0], oy + best[1]) if best else None
+    if mode == 0:
+        for x, y in candidates():
+            return ox + x, oy + y
+        return None
+    found = list(candidates())
+    if not found:
+        return None
     if mode == 2:
-        found = None
-        for point in aligned_matches():
-            found = point
-        return (ox + found[0], oy + found[1]) if found else None
-    for x, y in aligned_matches():
-        return ox + x, oy + y
-    return None
+        x, y = found[-1]
+    elif mode == 3:      # 逐列由下而上、列內左->右
+        x, y = min(found, key=lambda p: (-p[1], p[0]))
+    else:                # mode 4：逐列由上而下、列內右->左
+        x, y = min(found, key=lambda p: (p[1], -p[0]))
+    return ox + x, oy + y
 
 
 def _write_xy(refs, idx, found):
@@ -7815,16 +8512,10 @@ def _b_findcentercolor(eng, refs, line):
 def _b_findcolorex(eng, refs, line):
     _require(refs, 9, "FindColorEx", line)
     mode = _int(refs, 5, line, 0)
-    if mode not in (0, 1, 2):
-        # 清單14C：STRING 61933 查找方式僅 0-從左上往右下/
-        # 1-從中心找/2-從右下往左上，原其他值默默當方式 0
-        raise QMError("FindColorEx 查找方式只能是 0從左上往右下/"
-                      "1從中心找/2從右下往左上：%d" % mode, line)
     similarity = _num(refs, 6, line, 1.0)
-    # 清單14C：STRING 61933 相似度 0.3到1之間；原相似度 0 容差
-    # 255 使第一個像素必中（假找到），現夾入文件值域下限 0.3
-    # （>1 夾值為既有行為；夾值而非報錯為推定）
-    similarity = max(0.3, min(1.0, similarity))
+    # 清單33C：原版方式 0-4 皆有掃描（3/4 文件未載）、其他值
+    # 回未找到不報錯；相似度不夾值（見 _find_color 證據註解）。
+    # 舊清單14C 夾 0.3-1 與方式報錯為推定，已依反組譯移除。
     return _write_xy(refs, 7, _find_color(eng, refs, line, mode, similarity))
 
 
@@ -7856,17 +8547,19 @@ def _load_pic_bytes(eng, path, line):
 
 def _find_pic(eng, refs, line, xy_index, transparent=None):
     # transparent：FindPicEx 的透明色（STRING 61933，空串表示不使用）；
-    # None 表示 FindPic 既有行為（洋紅 255,0,255 為透明）。
+    # None 表示 FindPic 基本命令（四角同色自動偵測透明色，33C證實）。
     x1, y1 = _int(refs, 0, line), _int(refs, 1, line)
     x2, y2 = _int(refs, 2, line), _int(refs, 3, line)
     paths = _str(refs, 4, line)
     similarity = _num(refs, 5, line, 1.0)
-    # 相似度演算法（Step13N 對齊 qm_plugins._find_pic_in）：證據僅
-    # STRING 61933「0.5到1之間，1為最相似」＋範例 0.9，公式推定為
-    # 每通道容差 tol=int((1-sim)*255)，非透明像素三通道差皆 <=tol。
-    # 清單14C：相似度夾入 STRING 值域 0.5~1（原 0 容差 255 任何
-    # 圖都算找到；夾值而非報錯為推定，FindPic/FindPicEx 共用）
-    tolerance = int((1.0 - max(0.5, min(1.0, similarity))) * 255)
+    # 清單33C證實（原版 FindPic 核心 0x4c2bf0，與插件 ColorEx
+    # 同制）：壞像素制——N=trunc((1-sim)*圖面積)，五階段抽樣
+    # 門檻 N/16、N/8、3N/8、5N/8、7N/8（前三者最小 1），單像素
+    # 三通道絕對差總和 >=24 為壞像素；等效允許壞像素約 7N/8
+    # （階段抽樣等效推定，同 qm_plugins 清單30）。相似度不夾值
+    # （STRING 61933 值域 0.5-1 僅文件）；sim>=1 時 N<=0、允許
+    # 0 壞像素，但總和差 <24 的像素仍不算壞（原版行為）。
+    # 舊每通道容差公式與夾 0.5-1 為推定，已依反組譯移除。
     ox, oy, w, h, data = _capture(eng, x1, y1, x2, y2, line)
     for path in paths.split("|"):
         path = path.strip()
@@ -7890,58 +8583,46 @@ def _find_pic(eng, refs, line, xy_index, transparent=None):
             raise QMError(str(exc), line)
         if pw > w or ph > h:
             continue
-        # 預先挑非透明像素（alpha=0；FindPic 以洋紅 255,0,255 為透明，
-        # FindPicEx 以參數指定的透明色為透明，空串則不使用透明色）
+        # 透明像素：alpha=0 跳過（PNG 擴充保留）；FindPic 基本
+        # 命令原版四角同色自動偵測為透明色（0x4c2ef5 起四角比對，
+        # 舊洋紅制無證據已移除）；FindPicEx 以參數指定透明色，
+        # 空串 () 不使用（STRING 61933）。
+        corner = None
+        if transparent is None and pw and ph:
+            corners = [pdata[0:3], pdata[(pw - 1) * 3:(pw - 1) * 3 + 3],
+                       pdata[(ph - 1) * pw * 3:(ph - 1) * pw * 3 + 3],
+                       pdata[(ph * pw - 1) * 3:(ph * pw - 1) * 3 + 3]]
+            if all(c == corners[0] for c in corners):
+                corner = corners[0]
         checks = []
         for i in range(pw * ph):
             if alpha is not None and alpha[i] == 0:
                 continue
             pi = i * 3
-            if transparent is None:
-                if pdata[pi] == 255 and pdata[pi + 1] == 0 and \
-                        pdata[pi + 2] == 255:
-                    continue
-            elif transparent and (pdata[pi + 2], pdata[pi + 1], pdata[pi]) \
+            if corner is not None and pdata[pi:pi + 3] == corner:
+                continue
+            if transparent and (pdata[pi + 2], pdata[pi + 1], pdata[pi]) \
                     == transparent:   # pdata 為 BGR 序，transparent 為 (r,g,b)
                 continue
             checks.append((i % pw, i // pw, pi))
         if not checks:
             continue
+        bad_allow = int((1.0 - similarity) * pw * ph) * 7 // 8
+        if similarity >= 1.0:
+            bad_allow = 0
 
         def verify(left, top):
+            bad = 0
             for dx, dy, pi in checks:
                 off = ((top + dy) * w + left + dx) * 3
-                if abs(data[off] - pdata[pi]) > tolerance or \
-                        abs(data[off + 1] - pdata[pi + 1]) > tolerance or \
-                        abs(data[off + 2] - pdata[pi + 2]) > tolerance:
-                    return False
+                if (abs(data[off] - pdata[pi]) +
+                        abs(data[off + 1] - pdata[pi + 1]) +
+                        abs(data[off + 2] - pdata[pi + 2])) >= 24:
+                    bad += 1
+                    if bad > bad_allow:
+                        return False
             return True
 
-        if tolerance == 0:
-            # 精確比對：以模板首個非透明列的連續像素段做 bytes.find
-            # 找候選位置，再逐點驗證；掃描順序（上→下、左→右）不變
-            anchor_y = checks[0][1]
-            run_x = checks[0][0]
-            check_set = {(dx, dy) for dx, dy, _pi in checks}
-            run_len = 0
-            while (run_x + run_len, anchor_y) in check_set:
-                run_len += 1
-            start = (anchor_y * pw + run_x) * 3
-            pattern = pdata[start:start + run_len * 3]
-            row_len = w * 3
-            for top in range(h - ph + 1):
-                row_start = (top + anchor_y) * row_len
-                row = data[row_start:row_start + row_len]
-                pos = row.find(pattern)
-                while pos >= 0:
-                    if pos % 3 == 0:
-                        left = pos // 3 - run_x
-                        if 0 <= left <= w - pw and verify(left, top):
-                            return _write_xy(refs, xy_index,
-                                             (ox + left, oy + top))
-                    pos = row.find(pattern, pos + 1)
-            continue
-        # 相似度 < 1（容差比對）：逐位置驗證，首個檢查點即快速排除
         for top in range(h - ph + 1):
             for left in range(w - pw + 1):
                 if verify(left, top):
@@ -8002,16 +8683,16 @@ for _n in ("abs atn cos sin tan exp log sqr sgn int fix asc ascw chr chrw "
            "isempty isnull isnumeric isdate isobject ismissing typename "
            "vartype year month day hour minute second datevalue timevalue "
            "eval execute executeglobal loadpicture "
-           "delay saystring runapp setsimmode import logstart "
+           "delay saystring runapp setsimmode import logstart messagebox "
            "stopthread pausethread continuethread getcursorshape "
            "mousewheel").split():
     _BUILTIN_MAX_ARGS[_n] = 1
 for _n in ("round left right string join ubound lbound weekday monthname "
            "formatdatetime createobject getobject moveto movetoh movetos "
            "mover moverh movers getcursorpos getpixelcolor putattachment "
-           "beep").split():
+           "beep setcursorpos").split():
     _BUILTIN_MAX_ARGS[_n] = 2
-for _n in ("mid strcomp dateserial timeserial rgb messagebox "
+for _n in ("mid strcomp dateserial timeserial rgb "
            "weekdayname").split():
     _BUILTIN_MAX_ARGS[_n] = 3
 for _n in ("instr instrrev filter ifcolor split").split():
@@ -8027,7 +8708,8 @@ _BUILTIN_MAX_ARGS.update({
     "waitkey": 0, "getlastkey": 0, "waitclick": 0, "getlastclick": 0,
     "savemousepos": 0, "restoremousepos": 0, "lockmouse": 0,
     "unlockmouse": 0, "logstop": 0, "endscript": 0, "exitscript": 0,
-    "restartscript": 0, "getthreadid": 0, "beginthread": 1,
+    "restartscript": 0, "getthreadid": 0, "getmacroid": 0,
+    "beginthread": 1,
     "findcolor": 7, "findcentercolor": 7, "findcolorex": 9,
     "findpic": 8, "findpicex": 9, "readmemory": 3,
 })
@@ -8057,6 +8739,7 @@ _NULL_PROPAGATE = set(
 # 不帶括號也可用的函數（x = WaitKey、x = Date 等）
 _BARE_FUNCTIONS = {"waitkey", "getlastkey", "waitclick", "getlastclick",
                    "date", "time", "now", "rnd", "timer", "getthreadid",
+                   "getmacroid",
                    # Step16C：ScriptEngine* 無括號寫法原回 Empty
                    "scriptengine", "scriptenginemajorversion",
                    "scriptengineminorversion",
@@ -8084,3 +8767,14 @@ class _LibNamespace(QMObject):
     def get_member(self, name, line=0):
         self.engine._import(name + ".qml", line)
         return _LibModule(self.engine, name)
+
+
+# 清單32：原版保留字表（evidence31 §2.1，主程式 .data 0x835364 起
+# *word* 串接 164 詞中現版關鍵字表缺者）。供高亮/變數名判定對照，
+# 不改變 SYNTAX_KEYWORDS（syntax.xml 原文 141 個）。
+RESERVED_WORDS_32 = frozenset(
+    "attributes boolean byref byval class integer long single double "
+    "string type size count name path line item files drives drive "
+    "folder err eqv imp xor not is mod new me stop return endfor "
+    "endwhile onscriptload onscriptexit onthreadexit randomize rgb "
+    "sqr gosub vbs vbscall".split())

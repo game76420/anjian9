@@ -91,7 +91,9 @@ def _sim(v, default=0.9, lo=0.0):
     清單14C：找色類 lo=0.3、找圖類 lo=0.5，比照 STRING 61933
     FindColorEx「0.3到1之間」/FindPic「0.5到1之間」（插件 ini 未載
     值域，套用為推定）；原相似度 0 容差 255 使任何像素/圖片必中。"""
-    return max(lo, min(1.0, _num(v, default)))
+    # 清單30證實：原版不夾 sim（Color.dll 0x1000272f 直接算閾值）；
+    # lo 參數保留相容呼叫端但不再夾值，省略預設 0.9 仍為推定
+    return _num(v, default)
 
 
 def _region(v, start=0):
@@ -208,15 +210,35 @@ def _bgr(r, g, b):
     return "%02X%02X%02X" % (int(b) & 0xFF, int(g) & 0xFF, int(r) & 0xFF)
 
 
+def _f32(v):
+    import struct as _st
+    return _st.unpack("f", _st.pack("f", float(v)))[0]
+
+
+def _thr100(sim):
+    """清單30證實（Color.dll 0x1000272f）：thr=trunc((1-sim)*100)，
+    sim 為 float(R4) 先轉單精度（0.9f 使 thr=10 非 9）。"""
+    return int((1.0 - _f32(sim)) * 100)
+
+
 def _color_match(px_bgr, target_rgb, sim):
-    """px_bgr 為 bytes 中 B,G,R 三位元組；sim 0~1，1=完全相同。"""
-    tol = max(0.0, (1.0 - float(sim))) * 255.0
-    return (abs(px_bgr[2] - target_rgb[0]) <= tol and
-            abs(px_bgr[1] - target_rgb[1]) <= tol and
-            abs(px_bgr[0] - target_rgb[2]) <= tol)
+    """Color/ColorEx 多點/CountColor（證實 0x100027b2）：
+    RGB 絕對差總和 <= trunc((1-sim)*100)。"""
+    return (abs(px_bgr[2] - target_rgb[0]) +
+            abs(px_bgr[1] - target_rgb[1]) +
+            abs(px_bgr[0] - target_rgb[2])) <= _thr100(sim)
 
 
-def _find_color_in(data, w, h, x1, y1, x2, y2, color, sim=1.0, direction=0):
+def _shape_match(px_bgr, target_rgb, sim):
+    """FindShape（證實 0x100022c0）：每通道差 <= trunc((1-sim)*100)。"""
+    thr = _thr100(sim)
+    return (abs(px_bgr[2] - target_rgb[0]) <= thr and
+            abs(px_bgr[1] - target_rgb[1]) <= thr and
+            abs(px_bgr[0] - target_rgb[2]) <= thr)
+
+
+def _find_color_in(data, w, h, x1, y1, x2, y2, color, sim=1.0, direction=0,
+                   mode="bkgnd"):
     """在 BGR bytes 圖中找色，回傳 (x,y) 或 (-1,-1)。
     direction：0 左上→右下、1 右下→左上、2 中心向外（近似以距中心排序）。
 
@@ -225,6 +247,19 @@ def _find_color_in(data, w, h, x1, y1, x2, y2, color, sim=1.0, direction=0):
     由約 1300ms 降至毫秒級。sim<1 容差比對改逐列內聯掃描，
     不再先建全部座標清單。"""
     target = _parse_bgr(color)          # (r,g,b)
+    # 清單29：原生找色加速（qm_native.dll），不可用退回下方 Python；
+    # 相似度容差語意與 Python 版一致（公式仍為推定，見 docstring）
+    try:
+        import qm_native
+        if mode != "bkgnd":
+            raise RuntimeError("color mode: python path")
+        hit = qm_native.native_find_color(
+            data, w, h, x1, y1, x2, y2, target,
+            int(max(0.0, (1.0 - float(sim))) * 255), direction)
+        if hit is not None:
+            return hit
+    except Exception:
+        pass
     x1, y1 = max(0, x1), max(0, y1)
     x2, y2 = min(w - 1, x2), min(h - 1, y2)
     if x2 < x1 or y2 < y1 or w <= 0 or h <= 0:
@@ -252,8 +287,18 @@ def _find_color_in(data, w, h, x1, y1, x2, y2, color, sim=1.0, direction=0):
                         return (px, py)
                 pos = data.rfind(needle, lo, pos)
         return (-1, -1)
-    tol = max(0.0, (1.0 - float(sim))) * 255.0
+    # 清單30：bkgnd 每通道 <= trunc((1-sim)*255)（BkgndColor 0x100019ac）；
+    # color 總和 <= trunc((1-sim)*100)（Color 0x1000272f）
+    tol = int((1.0 - float(sim)) * 255) if mode == "bkgnd" else _thr100(sim)
     tr, tg, tb = target
+
+    def _hit(i):
+        if mode == "bkgnd":
+            return (abs(data[i + 2] - tr) <= tol and
+                    abs(data[i + 1] - tg) <= tol and
+                    abs(data[i] - tb) <= tol)
+        return (abs(data[i + 2] - tr) + abs(data[i + 1] - tg) +
+                abs(data[i] - tb)) <= tol
     if direction == 2:
         cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         points = [(x, y) for y in range(y1, y2 + 1)
@@ -261,9 +306,7 @@ def _find_color_in(data, w, h, x1, y1, x2, y2, color, sim=1.0, direction=0):
         points.sort(key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
         for x, y in points:
             i = (y * w + x) * 3
-            if (abs(data[i + 2] - tr) <= tol and
-                    abs(data[i + 1] - tg) <= tol and
-                    abs(data[i] - tb) <= tol):
+            if _hit(i):
                 return (x, y)
         return (-1, -1)
     ys = range(y2, y1 - 1, -1) if direction == 1 else range(y1, y2 + 1)
@@ -272,9 +315,7 @@ def _find_color_in(data, w, h, x1, y1, x2, y2, color, sim=1.0, direction=0):
         xs = range(x2, x1 - 1, -1) if direction == 1 else range(x1, x2 + 1)
         for x in xs:
             i = row + x * 3
-            if (abs(data[i + 2] - tr) <= tol and
-                    abs(data[i + 1] - tg) <= tol and
-                    abs(data[i] - tb) <= tol):
+            if _hit(i):
                 return (x, y)
     return (-1, -1)
 
@@ -598,32 +639,60 @@ def _find_pic_in(screen, sw, sh, x1, y1, x2, y2, pic, sim, direction=0):
     """
     pw, ph, pdata = pic[0], pic[1], pic[2]
     alpha = pic[3] if len(pic) > 3 else None
-    sim = max(0.0, min(1.0, float(sim)))
-    tol = int((1.0 - sim) * 255)
-    # 預先挑非透明像素：(dx, dy, BGR bytes 偏移)
+    # 清單30證實（ColorEx FindPic 0x10002460）：壞像素制
+    # N=trunc((1-sim)*面積)，單像素總和差>=24 為壞，允許約 7N/8
+    # （五階段抽樣門檻等效推定）；透明色=四角同色自動偵測；
+    # 候選範圍嚴格 <（等大/最後列行找不到，原版行為）；永遠正向。
+    sim = float(sim)
+    tol = int((1.0 - sim) * 255)  # 僅精確快速路徑判斷用
+    # 清單29：原生找圖加速，語意與下方 Python 版一致（推定公式不變）
+    direction = 0  # 原版丟棄 iType 永遠正向（證實 wrapper 0x100013b0）
+    try:
+        raise RuntimeError("findpic semantics updated list30")
+        import qm_native
+        hit = qm_native.native_find_pic(
+            screen, sw, sh, x1, y1, x2, y2, pic, tol, direction)
+        if hit is not None:
+            return hit
+    except Exception:
+        pass
+    # 透明色：四角同色則該色透明（證實 0x10002745）；alpha=0 亦跳過
+    # （PNG 擴充保留）；洋紅不再自動透明（原版無此規則）
+    corners = [pdata[0:3], pdata[(pw - 1) * 3:(pw - 1) * 3 + 3],
+               pdata[(ph - 1) * pw * 3:(ph - 1) * pw * 3 + 3],
+               pdata[(ph * pw - 1) * 3:(ph * pw - 1) * 3 + 3]] if pw and ph else []
+    trans = corners[0] if corners and all(c == corners[0] for c in corners) else None
     checks = []
     for i in range(pw * ph):
         if alpha is not None and alpha[i] == 0:
             continue
         pi = i * 3
-        if pdata[pi] == 255 and pdata[pi + 1] == 0 and pdata[pi + 2] == 255:
-            continue                # 洋紅透明（BGR 亦為 FF00FF）
+        if trans is not None and pdata[pi:pi + 3] == trans:
+            continue
         checks.append((i % pw, i // pw, pi))
     if not checks:
         return (-1, -1)
-    max_ox = min(sw - pw, x2 - pw + 1)
-    max_oy = min(sh - ph, y2 - ph + 1)
+    # 嚴格 <：候選左上 < 區域寬-圖寬（證實 0x100027e4）
+    max_ox = min(sw - pw, x2 - pw + 1) - 1
+    max_oy = min(sh - ph, y2 - ph + 1) - 1
     min_ox, min_oy = max(0, x1), max(0, y1)
     if max_ox < min_ox or max_oy < min_oy:
         return (-1, -1)
 
+    bad_allow = int((1.0 - sim) * pw * ph) * 7 // 8
+    if sim >= 1.0:
+        bad_allow = 0
+
     def verify(ox, oy):
+        bad = 0
         for dx, dy, pi in checks:
             si = ((oy + dy) * sw + ox + dx) * 3
-            if (abs(screen[si] - pdata[pi]) > tol or
-                    abs(screen[si + 1] - pdata[pi + 1]) > tol or
-                    abs(screen[si + 2] - pdata[pi + 2]) > tol):
-                return False
+            if (abs(screen[si] - pdata[pi]) +
+                    abs(screen[si + 1] - pdata[pi + 1]) +
+                    abs(screen[si + 2] - pdata[pi + 2])) >= 24:
+                bad += 1
+                if bad > bad_allow:
+                    return False
         return True
 
     if tol == 0:
@@ -707,18 +776,22 @@ def _color_plugin(engine, method, refs):
     if m in ("getrgb", "rgbtocolor", "getcolor"):
         # GetRGB(R<10進制>,G<10進制>,B<10進制>)[返回16進制顏色]（Color.ini）；
         # 分量超出 0~255 時夾值（推定，比照 VB RGB 函數），不以 &0xFF 繞回
-        return _bgr(max(0, min(255, _int(v[0]))),
-                    max(0, min(255, _int(v[1]))),
-                    max(0, min(255, _int(v[2]))))
+        # 清單30證實：GetRGB 不夾值，分量取位元組（_bgr 已 &0xFF）
+        return _bgr(_int(v[0]), _int(v[1]), _int(v[2]))
     if m == "colortorgb":  # ColorToRGB(顏色,R,G,B) ByRef 輸出
         r, g, b = _parse_bgr(v[0])
         if len(refs) >= 4:
             refs[1].value, refs[2].value, refs[3].value = r, g, b
         return _bgr(r, g, b)
-    if m == "colortohsl":  # ColorToHSL(顏色,H,S,L)；H 0~360、S/L 百分比（推定）
+    if m == "colortohsl":  # 清單30證實：H/S/L 皆 0~240、+0.5 截斷，灰階 H=160
         r, g, b = _parse_bgr(v[0])
-        h, l, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
-        hv, sv, lv = int(round(h * 360)), int(round(s * 100)), int(round(l * 100))
+        if r == g == b:
+            hv, sv = 160, 0
+            lv = int(r / 255.0 * 240 + 0.5)
+        else:
+            h, l, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+            hv = int(h * 240 + 0.5) % 240
+            sv, lv = int(s * 240 + 0.5), int(l * 240 + 0.5)
         if len(refs) >= 4:
             refs[1].value, refs[2].value, refs[3].value = hv, sv, lv
         return "%d|%d|%d" % (hv, sv, lv)
@@ -740,7 +813,7 @@ def _color_plugin(engine, method, refs):
         for i in range(0, w * h * 3, 3):
             if _color_match(data[i:i + 3], target, sim):
                 count += 1
-        return count
+        return count if count > 0 else -1  # 證實：找不到回 -1 非 0
     if m in ("findcolor", "findcolorex", "findcentercolor"):
         x1, y1, x2, y2 = _region(v)
         sim, direction = 1.0, 0
@@ -762,13 +835,23 @@ def _color_plugin(engine, method, refs):
         # 查找方向版、Color.dll 字串 FindMutiColorEx）
         x1, y1, x2, y2 = _region(v)
         sim = _sim(v[6], lo=0.3) if len(v) > 6 else 0.9
-        direction = _direction(v[7] if len(v) > 7 else None,
-                               (0, 1), "Color", method)
+        # 清單30證實：多點 iType 1=正向 0=反向 其他不搜尋；
+        # FindMutiColor 固定正向，Ex 才讀 iType（省略推定正向）
+        if m.endswith("ex"):
+            itype = _int(v[7]) if len(v) > 7 else 1
+            if itype not in (0, 1):
+                return "-1|-1"
+            direction = 1 if itype == 0 else 0
+        else:
+            direction = 0
         offsets = []
         for part in _str(v[5]).split(","):
             bits = part.strip().split("|")
             if len(bits) == 3:
-                offsets.append((_int(bits[0]), _int(bits[1]), _parse_bgr(bits[2])))
+                # 負色=不等於該色（證實偏移檢查 setl 反轉）
+                neg = bits[2].strip().startswith("-")
+                offsets.append((_int(bits[0]), _int(bits[1]),
+                                _parse_bgr(bits[2].strip().lstrip("-")), neg))
         if not offsets:
             # 清單14C：Color.ini 偏移點顏色組為必填特徵串；原空串/
             # 無效格式退化成單點找色假找到起點色，回未找到（推定）
@@ -783,13 +866,14 @@ def _color_plugin(engine, method, refs):
             if not _color_match(data[i:i + 3], first, sim):
                 continue
             good = True
-            for dx, dy, target in offsets:
+            for dx, dy, target, neg in offsets:
                 px, py = x + dx, y + dy
                 if not (0 <= px < w and 0 <= py < h):
                     good = False
                     break
                 j = (py * w + px) * 3
-                if not _color_match(data[j:j + 3], target, sim):
+                hit = _color_match(data[j:j + 3], target, sim)
+                if hit == neg:
                     good = False
                     break
             if good:
@@ -800,8 +884,7 @@ def _color_plugin(engine, method, refs):
         # 1=與起點同色、0=不同色；查找方式 1=右下往左上（ColorEx.ini）
         x1, y1, x2, y2 = _region(v)
         sim = _sim(v[5], lo=0.3) if len(v) > 5 else 0.9
-        direction = _direction(v[6] if len(v) > 6 else None,
-                               (0, 1), "Color", method)
+        direction = 0  # 證實：FindShape iType 忽略永遠正向
         offsets = []
         for part in _str(v[4]).split(","):
             bits = part.strip().split("|")
@@ -825,7 +908,7 @@ def _color_plugin(engine, method, refs):
                     good = False
                     break
                 j = (py * w + px) * 3
-                same = _color_match(data[j:j + 3], base, sim)
+                same = _shape_match(data[j:j + 3], base, sim)
                 if same != bool(flag):
                     good = False
                     break
@@ -837,8 +920,7 @@ def _color_plugin(engine, method, refs):
         # （查找方式見 ColorEx.ini：0 左上往右下、1 右下往左上，推定）
         x1, y1, x2, y2 = _region(v)
         sim = _sim(v[5], lo=0.5) if len(v) > 5 else 0.9
-        direction = _direction(v[6] if len(v) > 6 else None,
-                               (0, 1), "Color", method)
+        direction = 0  # 證實：FindPic iType 丟棄
         pic = _load_pic(engine, v[4])
         w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         fx, fy = _find_pic_in(data, w, h, 0, 0, w - 1, h - 1, pic, sim,
@@ -873,62 +955,57 @@ def _file_plugin(engine, method, refs):
     v = _vals(refs)
     m = method.lower()
     if m == "openfile":  # OpenFile(路徑) -> 檔案代碼（不存在則建立）
+        # 清單34C 證實（File.dll 0x10001c20）：CreateFileA(GENERIC_
+        # READ|WRITE, share0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL)，
+        # 不建父目錄，失敗（空路徑/資料夾/父目錄不存在）回 -1
+        # （INVALID_HANDLE_VALUE），不報錯。
         if not _str(v[0]).strip():
-            raise PluginError("File.OpenFile（打開一個文件，以備讀寫使用）"
-                              "需要文件全路徑（File.ini）")
+            return -1
         path = _resolve(engine, v[0])
         if os.path.isdir(path):
-            # 清單15A：OpenFile(資料夾) 原洩漏 Python Errno 英文
-            # 訊息與絕對路徑；改繁中報錯（錯誤形式推定）。
-            raise PluginError("File.OpenFile（打開一個文件）路徑是"
-                              "資料夾，不是文件：「%s」（File.ini）"
-                              % _str(v[0]))
-        parent = os.path.dirname(os.path.abspath(path))
-        os.makedirs(parent, exist_ok=True)
+            return -1
         try:
             f = open(path, "r+b") if os.path.exists(path) \
                 else open(path, "w+b")
-        except OSError as exc:
-            raise PluginError("File.OpenFile（打開一個文件）無法"
-                              "打開：「%s」（%s）"
-                              % (_str(v[0]), exc.strerror or exc))
+        except OSError:
+            return -1
         fid = _next_file_id[0]
         _next_file_id[0] += 1
         _open_files[fid] = f
         return fid
 
     def _handle(idx=0):
-        fid = _int(v[idx])
-        f = _open_files.get(fid)
-        if f is None:
-            raise PluginError("File 文件插件：文件句柄 %d 無效（未打開或已關閉）" % fid)
-        return f
+        # 清單34C：原版直接把句柄交 WinAPI，無效句柄各法回
+        # 失敗值（Close 0/Read ""/Write 0/Seek 恆1），不報錯。
+        return _open_files.get(_int(v[idx]))
 
-    if m == "closefile":
+    if m == "closefile":  # CloseHandle BOOL（0x10001c40）
         f = _handle()
+        if f is None:
+            return 0
         f.close()
         del _open_files[_int(v[0])]
         return 1
-    if m == "seekfile":  # SeekFile(代碼, 位置)
-        if _int(v[1]) < 0:
-            raise PluginError("File.SeekFile（設置文件的當前讀寫位置）"
-                              "讀寫位置不可為負數：%s（File.ini）" % _str(v[1]))
-        _handle().seek(_int(v[1]))
+    if m == "seekfile":  # SetFilePointer(h,pos,0,FILE_BEGIN)，恆回1
+        f = _handle()    # （0x10001700）；負位置失敗不移動
+        if f is not None and _int(v[1]) >= 0:
+            f.seek(_int(v[1]))
         return 1
-    if m == "readfile":  # ReadFile(代碼, 位元組數)
-        if _int(v[1]) < 0:
-            raise PluginError("File.ReadFile（從文件當前的讀寫位置讀取一定"
-                              "長度的內容）讀取長度不可為負數：%s（File.ini）"
-                              % _str(v[1]))
-        data = _handle().read(_int(v[1]))
+    if m == "readfile":  # ReadFile(代碼, 位元組數)（0x10001b10）
+        f = _handle()
+        if f is None or _int(v[1]) < 0:
+            return ""
+        data = f.read(_int(v[1]))
         for enc in ("big5", "gbk", "utf-8"):
             try:
                 return data.decode(enc)
             except UnicodeDecodeError:
                 continue
         return data.decode("utf-8", "replace")
-    if m == "writefile":  # WriteFile(代碼, 內容)
+    if m == "writefile":  # WriteFile 回 BOOL（0x10001bd0）
         f = _handle()
+        if f is None:
+            return 0
         try:
             data = _str(v[1]).encode("big5")
         except UnicodeEncodeError:
@@ -936,21 +1013,33 @@ def _file_plugin(engine, method, refs):
         f.write(data)
         f.flush()
         return 1
-    if m == "readline":  # ReadLine(代碼) 讀一行
-        line = _handle().readline()
-        if not line:
+    if m == "readline":  # ReadLine(代碼)（0x10001720 證實）
+        # 逐位元組讀到 CR 或 EOF 為止，回傳含尾端 CR（緩衝
+        # NUL 寫在 CR 後數位），LF 留給下一次讀取（下行開頭
+        # 帶 "\n"）——原版行為照抄；4096 緩衝溢位不複製，
+        # 上限 4095 位元組（安全降級明標）。
+        f = _handle()
+        if f is None:
             return ""
+        buf = b""
+        while len(buf) < 4095:
+            ch = f.read(1)
+            if not ch:
+                break
+            buf += ch
+            if ch == b"\r":
+                break
         for enc in ("big5", "gbk", "utf-8"):
             try:
-                return line.decode(enc).rstrip("\r\n")
+                return buf.decode(enc)
             except UnicodeDecodeError:
                 continue
-        return line.decode("utf-8", "replace").rstrip("\r\n")
-    if m == "writeline":  # WriteLine(文件句柄, 寫入內容) 寫一行（File.ini）
-        f = _handle()
-        text = _str(v[1])
-        if not text.endswith("\n"):
-            text += "\r\n"      # 已帶行尾者不重複補，避免多一空行
+        return buf.decode("utf-8", "replace")
+    if m == "writeline":  # WriteLine(句柄,內容)（0x10001800 證實）
+        f = _handle()          # 內容後恆接 "\r\n" 再 WriteFile，
+        if f is None:          # 回 BOOL；已帶行尾亦再補一組
+            return 0
+        text = _str(v[1]) + "\r\n"
         try:
             data = text.encode("big5")
         except UnicodeEncodeError:
@@ -958,19 +1047,22 @@ def _file_plugin(engine, method, refs):
         f.write(data)
         f.flush()
         return 1
-    if m == "readfileex":  # ReadFileEx(路徑) 讀全部內容
+    if m == "readfileex":  # ReadFileEx(路徑)（0x10001860 證實）
+        # CStdioFile ReadString 逐行讀，每行後接 "|" 串接
+        # （字串 0x10006894），開檔失敗回 ""。
         path = _resolve(engine, v[0])
         if not os.path.isfile(path):
             return ""
-        return _read_text_file(path)
+        return "".join(line + "|" for line in
+                       _read_text_file(path).splitlines())
     if m == "writefileex":  # WriteFileEx(路徑, 內容) 附加寫入（不存在則建立）
         # File.ini 說明「向文件$1追加一行文本$2」：補行尾，連續呼叫逐行。
         # 範例變體：獲取窗口信息.Q WriteFileEx(fileHandle, ...) 第一參數
         # 為 OpenFile 句柄（數值）時改寫入該開啟檔案，不建立名為句柄
         # 數字的新檔。
-        text = _str(v[1])
-        if text and not text.endswith("\n"):
-            text += "\r\n"
+        # 清單34C 證實（0x100019b0）：seek 檔尾後寫 內容+"\r\n"
+        # （恆接），開檔失敗回 0，不建父目錄。
+        text = _str(v[1]) + "\r\n"
         if isinstance(v[0], (int, float)) and not isinstance(v[0], bool) \
                 and _int(v[0]) in _open_files:
             f = _open_files[_int(v[0])]
@@ -982,50 +1074,63 @@ def _file_plugin(engine, method, refs):
             f.flush()
             return 1
         if not _str(v[0]).strip():
-            # 清單14C：File.ini WriteFileEx(目標文件路徑,寫入內容)；
-            # 空路徑原洩漏 Python Errno 2 英文訊息，改繁中報錯
-            raise PluginError("File.WriteFileEx（寫文本內容）需要"
-                              "目標文件路徑（File.ini）")
-        _write_text_file(_resolve(engine, v[0]), text, append=True)
-        return 1
-    if m in ("isfileexit", "isfileexist", "existfile"):
-        # 原版拼字 IsFileExit；ExistFile 見 File.dll 字串與 File.ini
-        # 「判斷文件是否存在」
-        return os.path.exists(_resolve(engine, v[0]))
-    if m == "getfilelength":
-        # File.ini 簽名「得到文本內容長度(文本內容)[內容長度]」、
-        # 說明「得到文件$1的大小」：是檔案回大小，否則回文本長度
+            return 0
         path = _resolve(engine, v[0])
-        if os.path.isfile(path):
-            return os.path.getsize(path)
-        return len(_str(v[0]))
+        if os.path.isdir(path) or not os.path.isdir(
+                os.path.dirname(os.path.abspath(path))):
+            return 0
+        try:
+            _write_text_file(path, text, append=True)
+        except OSError:
+            return 0
+        return 1
+    if m in ("isfileexit", "isfileexist"):
+        # 清單34C 證實（0x100011c0）：GetFileAttributes 成功且
+        # 非目錄才 True（目錄回 False），回 BOOL。
+        return os.path.isfile(_resolve(engine, v[0]))
+    if m == "existfile":
+        # 清單34C 證實（0x10001c00）：不存在 0、文件 1、目錄 2。
+        path = _resolve(engine, v[0])
+        if os.path.isdir(path):
+            return 2
+        return 1 if os.path.exists(path) else 0
+    if m == "getfilelength":
+        # 清單34C 證實（0x10001450）：CFile 開檔成功回 GetLength，
+        # 失敗回 0（非文本長度，ini 簽名文字誤導）。
+        path = _resolve(engine, v[0])
+        return os.path.getsize(path) if os.path.isfile(path) else 0
     if m == "copyfile":
-        # File.ini「拷貝文件(目標文件,存放路徑)」：存放路徑可為文件夾
+        # 清單34C 證實（0x100011a0）：CopyFileA(src,dst,FALSE)
+        # 回 BOOL，覆寫既有檔；不建目錄、不把 dst 當資料夾
+        # 拼檔名，失敗回 0。
         src, dst = _resolve(engine, v[0]), _resolve(engine, v[1])
-        if not os.path.isfile(src):
-            raise PluginError("File.CopyFile（拷貝文件）找不到目標文件："
-                              "「%s」（File.ini）" % _str(v[0]))
-        if os.path.isdir(dst) or _str(v[1]).endswith(("\\", "/")):
-            dst = os.path.join(dst, os.path.basename(src))
-        os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-        shutil.copyfile(src, dst)
+        try:
+            shutil.copyfile(src, dst)
+        except OSError:
+            return 0
         return 1
-    if m in ("movefile", "renamefile"):
+    if m == "movefile":
+        # 清單34C 證實（0x10001200）：MoveFileA 回 BOOL，dst 已
+        # 存在失敗回 0；不建目錄、不拼檔名。
         src, dst = _resolve(engine, v[0]), _resolve(engine, v[1])
-        if not os.path.exists(src):
-            # 清單14C：File.ini MoveFile 移動文件/ReNameFile 重命名
-            # 文件；來源不存在原洩漏 Python Errno 與暫存絕對路徑，
-            # 比照 CopyFile 改繁中報錯（錯誤形式推定）
-            raise PluginError("File.%s（%s）找不到源文件：「%s」"
-                              "（File.ini）"
-                              % (method,
-                                 "移動文件" if m == "movefile"
-                                 else "重命名文件", _str(v[0])))
-        if os.path.isdir(dst) or _str(v[1]).endswith(("\\", "/")):
-            dst = os.path.join(dst, os.path.basename(src))
-        os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-        shutil.move(src, dst)
+        if os.path.exists(dst):
+            return 0
+        try:
+            shutil.move(src, dst)
+        except OSError:
+            return 0
         return 1
+    if m == "renamefile":
+        # 清單34C 證實（0x10001300）：CRT rename 回 0 成功/-1
+        # 失敗（dst 已存在亦失敗）；不建目錄、不拼檔名。
+        src, dst = _resolve(engine, v[0]), _resolve(engine, v[1])
+        if os.path.exists(dst):
+            return -1
+        try:
+            os.rename(src, dst)
+        except OSError:
+            return -1
+        return 0
     if m == "deletefile":
         # 清單8：檔案不存在回 0（推定，比照 IsFileExit 0/1 慣例），
         # 原無條件回 1，腳本無法分辨刪到沒有。
@@ -1035,11 +1140,13 @@ def _file_plugin(engine, method, refs):
             return 1
         return 0
     if m == "createfolder":
-        if not _str(v[0]).strip():
-            raise PluginError("File.CreateFolder（建立文件夾）需要創建"
-                              "文件夾路徑（File.ini）")
-        os.makedirs(_resolve(engine, v[0]), exist_ok=True)
-        return 1
+        # 清單34C 證實（0x10001220）：_mkdir 回 0 成功/-1 失敗
+        # （已存在、父目錄不存在皆 -1），不遞迴建立。
+        try:
+            os.mkdir(_resolve(engine, v[0]))
+        except OSError:
+            return -1
+        return 0
     if m == "deletefolder":
         # 清單8：同 DeleteFile，資料夾不存在回 0（推定）。
         path = _resolve(engine, v[0])
@@ -1066,16 +1173,17 @@ def _file_plugin(engine, method, refs):
         # 清單15A：WriteINI 小節/鍵含換行或 ] 原注入偽造小節
         # （[Evil]），寫入後 ReadINI 讀不到；明確報錯不寫入。
         import re as _re
+        # 清單34C 證實（0x100010c0）：WritePrivateProfileStringA
+        # 回 BOOL；無效小節/鍵/路徑回 0，不報錯、不建父目錄。
         if _re.search(r"[\r\n\[\]]", section) or \
                 _re.search(r"[\r\n=]", key):
-            raise PluginError("File.WriteINI（向配置文件裡寫一個"
-                              "鍵值）小節名/鍵名不可含換行、括號或"
-                              "等號（File.ini）")
+            return 0
         value = _re.sub(r"[\r\n]+", " ", value)
         if not section.strip() or not key.strip() or not _str(v[3]).strip():
-            raise PluginError("File.WriteINI（向配置文件裡寫一個鍵值）"
-                              "需要小節名、鍵名與 INI文件路徑（File.ini）")
+            return 0
         path = _resolve(engine, v[3])
+        if not os.path.isdir(os.path.dirname(os.path.abspath(path))):
+            return 0
         lines = []
         if os.path.isfile(path):
             lines = _read_text_file(path).splitlines()
@@ -1132,20 +1240,22 @@ def _file_plugin(engine, method, refs):
         # File.ini 新版簽名「設置文件屬性(目標文件,讀/寫/顯示/隱藏)」；
         # 範例數值 1=只讀、0=取消只讀，兩種寫法皆收
         path = _resolve(engine, v[0])
+        # 清單34C 證實（0x10001320 跳表）：I4 代碼 0=清唯讀、
+        # 1=設唯讀、2=清隱藏（顯示）、3=設隱藏；其他值不改
+        # 屬性，恆回 1（BOOL），檔案不存在亦回 1。
         raw = _str(v[1]).strip()
         if raw in ("1", "讀", "只讀", "唯讀"):
             action = "readonly"
         elif raw in ("0", "寫", "讀寫"):
             action = "writable"
-        elif raw in ("顯示", "隱藏"):
-            action = "show" if raw == "顯示" else "hide"
+        elif raw in ("2", "顯示"):
+            action = "show"
+        elif raw in ("3", "隱藏"):
+            action = "hide"
         else:
-            raise PluginError("File.SetAttrib（設置文件屬性）屬性應為"
-                              "讀/寫/顯示/隱藏（或 1 只讀、0 取消只讀），"
-                              "收到「%s」（File.ini）" % raw)
+            return 1
         if not os.path.exists(path):
-            raise PluginError("File.SetAttrib（設置文件屬性）找不到"
-                              "目標文件：「%s」（File.ini）" % _str(v[0]))
+            return 1
         if True:
             if action in ("readonly", "writable"):
                 mode = os.stat(path).st_mode
@@ -1172,12 +1282,10 @@ def _file_plugin(engine, method, refs):
                 break
             except ValueError:
                 continue
-        if stamp is None:
-            raise PluginError("File.SetDate（設置文件日期和時間）"
-                              "日期格式錯誤：「%s」（File.ini）" % text)
-        if not os.path.exists(path):
-            raise PluginError("File.SetDate（設置文件日期和時間）"
-                              "找不到文件：「%s」（File.ini）" % _str(v[0]))
+        # 清單34C 證實（0x100013a0）：解析/開檔失敗回 0，
+        # SetFileTime 三時間同值，成功回 1。
+        if stamp is None or not os.path.exists(path):
+            return 0
         os.utime(path, (stamp, stamp))
         return 1
     raise _unknown_method("File", method)
@@ -1193,15 +1301,15 @@ def _sys_plugin(engine, method, refs):
         "getscrx", "getscreenresolutionx", "getscry",
         "getscreenresolutiony", "getscdep", "getcolordep",
         "getclb", "setclb") else None  # setsc 值域驗證後才取 backend
-    if m == "gettime":  # 系統啟動至今毫秒數
+    if m == "gettime":  # 清單34C 證實（Sys.dll 0x10001500）：
+        # timeGetTime 32 位元毫秒（約49.7天環繞）
         if IS_WINDOWS:
             import ctypes
-            return int(ctypes.windll.kernel32.GetTickCount64())
-        return int(time.monotonic() * 1000)
+            return int(ctypes.windll.kernel32.GetTickCount()) & 0xFFFFFFFF
+        return int(time.monotonic() * 1000) & 0xFFFFFFFF
     if m == "getdatetime":
-        # 證據：Sys.ini「得到當前系統日期和時間」＋ Sys.dll 匯出名 GetDateTime
-        # （靜態字串檢視，未執行原版）。回傳格式原版未載明，
-        # 採 "YYYY-MM-DD HH:MM:SS"（推定）。
+        # 清單34C 證實（0x10001b00 GetLocalTime，格式字串
+        # 0x10005510 "%04d-%02d-%02d %02d:%02d:%02d"）
         return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if m in ("getscrx", "getscreenresolutionx"):   # 後者為 GetSysInfo 名
         return backend.screen_size()[0]
@@ -1210,20 +1318,14 @@ def _sys_plugin(engine, method, refs):
     if m in ("getscdep", "getcolordep"):
         return backend.screen_depth()
     if m == "setsc":  # SetSc(寬,高,色深)
-        # Sys.ini「設置屏幕分辨率為$1*$2像素，顏色質量為$3位」
-        if _int(v[0]) <= 0 or _int(v[1]) <= 0 or \
-                (len(v) > 2 and v[2] is not None and _int(v[2]) <= 0):
-            raise PluginError("Sys.SetSc（設置屏幕）寬、高、色深應為"
-                              "正數，收到 (%s,%s,%s)（Sys.ini）"
-                              % (_str(v[0]), _str(v[1]),
-                                 _str(v[2]) if len(v) > 2 else ""))
-        depth = _int(v[2], 32) if len(v) > 2 else 32
-        if depth not in (8, 16, 24, 32):
-            # Step16C：Sys.ini「設置屏幕(寬,高,色深)」色深為顏色質量
-            # 位數；原任意值（如 7）直接送 backend（推定值域）。
-            raise PluginError("Sys.SetSc（設置屏幕）色深應為 8/16/24/32"
-                              " 位，收到 %s（Sys.ini）" % depth)
-        return _backend(engine).set_screen(_int(v[0]), _int(v[1]), depth)
+        # 清單34C 證實（0x10001450）：填 DEVMODE 直呼
+        # ChangeDisplaySettings(flags=1，成功再 0x40000000)，
+        # 無參數驗證、void；無效值 API 失敗無效不報錯。
+        depth = _int(v[2], 32) if len(v) > 2 and v[2] is not None else 32
+        try:
+            return _backend(engine).set_screen(_int(v[0]), _int(v[1]), depth)
+        except Exception:
+            return 0
     if m == "getclb":
         return backend.clipboard_get()
     if m == "setclb":
@@ -1236,12 +1338,10 @@ def _sys_plugin(engine, method, refs):
                               "文字參數（Sys.ini）")
         return backend.clipboard_set(_str(v[0]))
     if m in ("getdir", "getpath"):
-        # Step16C：Sys.ini「得到路徑」英文名 GetDir（範例證據）；
-        # GetPath 為常見別名寫法，原報沒有方法（推定別名）。
-        # GetDir 代碼：0=當前路徑（證據：全面測試.Q「獲得當前路徑」、
-        # 範例接 \QMScript）；Sys.ini「得到路徑[系統System32/Windows/
-        # 臨時Temp/當前路徑]」列序對映 1=System32、2=Windows、4=臨時Temp
-        # （推定），3=桌面為本復刻擴充（無 ini 證據）
+        # 清單34C 證實（Sys.dll 0x100017d0）：0=GetCurrentDirectory、
+        # 1=GetSystemDirectory、2=GetWindowsDirectory、
+        # 3=GetTempPath，其他代碼回 ""。GetPath 別名擴充。
+        # （舊版 3=桌面/4=暫存為推定誤植，今改正。）
         code = _int(v[0]) if v else 0
         if code == 0:
             return getattr(engine, "base_dir", "") or os.getcwd()
@@ -1251,13 +1351,9 @@ def _sys_plugin(engine, method, refs):
         if code == 2:
             return os.environ.get("SystemRoot", r"C:\Windows") if IS_WINDOWS else "/"
         if code == 3:
-            return os.path.join(os.path.expanduser("~"), "Desktop")
-        if code == 4:
             import tempfile
             return tempfile.gettempdir()
-        raise PluginError("Sys.GetDir（得到路徑）模式 %s 不在 ini 列出的"
-                          "系統System32/Windows/臨時Temp/當前路徑範圍"
-                          "（Sys.ini）" % code)
+        return ""
     if m in ("gethddsn", "gethddserialnumber"):  # 硬碟第一分區序號（後者 GetSysInfo 名）
         if IS_WINDOWS:
             import ctypes
@@ -1268,9 +1364,18 @@ def _sys_plugin(engine, method, refs):
         _trace(engine, "Sys.GetHDDSN（得到硬盤序列號）：非 Windows 環境無法取得，回傳 0")
         return 0
     if m == "getostype":
-        # GetSysInfo.ini「得到操作系統類型[返回0:Win98, 1:WinNT/2000/XP]」
-        # 回傳數值代碼（非字串）；2=2003、3=2008、4=Vista、5=7、6=CE
-        # 依 QMScript 全面測試.Q 對映，Win8 以後 ini 無代碼回 7（未識別）
+        if getattr(engine, "_qm_plugin_name", "") == "getsysinfo":
+            # 清單35證實（GetSysInfo.dll 0x100010a0）：GetVersion
+            # 高位元判定，0=Win9x、1=NT 家族（與 Sys 版代碼表
+            # 不同）。現代 Windows 皆 NT 回 1；非 Windows 降級
+            # 回 1 並明標（原版無此環境）。
+            if not IS_WINDOWS:
+                _trace(engine, "GetSysInfo.GetOSType：非 Windows 環境，"
+                               "降級回 1（NT 家族代碼）")
+            return 1
+        # 清單34C 證實（Sys.dll 0x100010c0）：讀登錄 ProductName
+        # 對照表 95/98=0、ME/NT/XP/2000=1、2003=2、2008=3、
+        # Vista=4、7=5、CE=6；查無/表外（Win8 以後）回 -1。
         if not IS_WINDOWS:
             _trace(engine, "Sys.GetOSType（得到操作系統類型）：非 Windows "
                    "環境回傳 -1（GetSysInfo.ini 代碼僅 0:Win98、"
@@ -1279,17 +1384,17 @@ def _sys_plugin(engine, method, refs):
         release = platform.release()
         return {"95": 0, "98": 0, "ME": 1, "NT": 1, "2000": 1, "XP": 1,
                 "2003": 2, "2008": 3, "Vista": 4, "7": 5,
-                "CE": 6}.get(release, 7)
+                "CE": 6}.get(release, -1)
     if m == "exitos":
-        # ExitOS(0註銷、1關機、2重啟)（證據：Sys.ini「系統關機(0註銷、1關機、2重啟)」）
-        # 值域外不可默認註銷，先驗證再分平台
+        # 清單34C 證實（Sys.dll 0x100015d0）：I2 代碼
+        # 0=ExitWindowsEx(0,0) 註銷、1=0x0D（關機+斷電+強制）、
+        # 2=0x06（重啟+強制），其他值不動作（void）不報錯。
         code = _int(v[0]) if v and v[0] is not None else 0
         if code not in (0, 1, 2):
-            raise PluginError("Sys.ExitOS（系統關機）模式應為 0註銷、"
-                              "1關機、2重啟，收到 %s（Sys.ini）" % code)
+            return 0
         if not IS_WINDOWS:
             raise PluginError("Sys.ExitOS（系統關機：0註銷、1關機、2重啟）僅支援 Windows，目前環境無法執行")
-        flags = {0: 0x00, 1: 0x01 | 0x08, 2: 0x02}[code]
+        flags = {0: 0x00, 1: 0x0D, 2: 0x06}[code]
         import ctypes
         # 取得關機權限後再呼叫 ExitWindowsEx
         token = ctypes.c_void_p()
@@ -1354,41 +1459,56 @@ def _window_plugin(engine, method, refs):
     # 慣例（原版行為推定）。真句柄寬高非正仍報錯。
     if m in ("size", "setclientsize") and _int(v[0]) == 0:
         return 0
+    # 清單34C 證實：Size（0x10001890）SetWindowPos 無驗證；
+    # GetTextEx（0x10001960）類型非 0/1 或無效窗口回 ""。
     if m in ("size", "setclientsize") and (_int(v[1]) <= 0 or _int(v[2]) <= 0):
-        raise PluginError("Window.%s（%s）寬、高應為正數，收到 (%s,%s)"
-                          "（Window.ini）"
-                          % (method,
-                             "改變窗口大小" if m == "size"
-                             else "改變窗口客戶區大小",
-                             _str(v[1]), _str(v[2])))
-    if m == "gettextex":
-        typ = _int(v[1]) if len(v) > 1 and v[1] is not None else 0
-        if typ not in (0, 1):
-            raise PluginError("Window.GetTextEx（得到窗口信息）類型應為"
-                              "0 標題信息、1 文本信息，收到 %s"
-                              "（Window.ini）" % typ)
+        return 0
     b = _backend(engine)
-    if m == "find":
-        return b.window_find(_str(v[0]), _str(v[1]))
-    if m == "findex":
-        return b.window_find_ex(_int(v[0]), _int(v[1]), _str(v[2]),
-                                _str(v[3]))
+    if m in ("find", "findex"):
+        # 清單35證實（Window.dll Find 0x100010c0/FindEx 0x100011b0）：
+        # 類名/標題首字元為 '0' 時傳 NULL 萬用（範例傳數值 0 經 COM
+        # 轉 "0" 即此約定）；"0abc" 同為萬用，空字串則是精確比對
+        # 空類名/空標題（非萬用）。256 位元組 sprintf 緩衝溢位不複製。
+        def _wild(text):
+            return "0" if text[:1] == "0" else text
+        if m == "find":
+            cls, ttl = _wild(_str(v[0])), _wild(_str(v[1]))
+            if cls == "" or ttl == "":
+                # backend 把 "" 當萬用，與原版精確空字串不同；改以
+                # 全列舉 + 精確過濾（大小寫敏感，同 FindWindowA）。
+                for hwnd in b.window_search(""):
+                    if cls != "0" and b.window_class(hwnd) != cls:
+                        continue
+                    if ttl != "0" and b.window_text(hwnd) != ttl:
+                        continue
+                    return hwnd
+                return 0
+            return b.window_find(cls, ttl)
+        return b.window_find_ex(_int(v[0]), _int(v[1]),
+                                _wild(_str(v[2])), _wild(_str(v[3])))
     if m == "search":  # 回傳 "句柄1|句柄2|"（尾端帶 |，依範例迴圈寫法）
         return "".join("%d|" % h for h in b.window_search(_str(v[0])))
     if m in ("searchex", "searcex"):
         # whatsnew.txt 寫作 SearcEx，Window.dll 字串為 SearchEx，兩拼字皆收
-        # 證據：Window.ini「遍歷符合窗口標題保存到數組裡(窗口類名,窗口標題,
-        # 查找方式)[返回字符串]」；範例未實際使用，英文名與查找方式數值
-        # 為推定：0=標題包含、1=標題完全相同。回傳同 Search 的 "句柄|" 串。
+        # 清單35證實（Window.dll SearchEx 0x10002340→內部 0x10002120）：
+        # 查找方式 0=類名與標題皆子串包含（CString::Find）、
+        # 1=兩者皆精確相等（_mbscmp）、其他值不比對回 ""；
+        # 比對大小寫敏感。原版列舉自前景窗口以 GetWindow
+        # GW_HWNDNEXT/GW_HWNDPREV 向兩側走（不含前景本身，且
+        # GetClassName 誤讀前一窗口的 off-by-one quirk 不複製）；
+        # 本版 backend 僅能全列舉，列舉範圍為降級差異明標。
         class_name = _str(v[0]) if v else ""
         title = _str(v[1]) if len(v) > 1 else ""
         mode = _int(v[2]) if len(v) > 2 else 0
+        if mode not in (0, 1):
+            return ""
         result = []
-        for hwnd in b.window_search(title if mode == 0 else ""):
-            if class_name and b.window_class(hwnd).lower() != \
-                    class_name.lower():
-                continue
-            if mode == 1 and b.window_text(hwnd) != title:
+        for hwnd in b.window_search(""):
+            cls, ttl = b.window_class(hwnd), b.window_text(hwnd)
+            if mode == 0:
+                if class_name not in cls or title not in ttl:
+                    continue
+            elif cls != class_name or ttl != title:
                 continue
             result.append(hwnd)
         return "".join("%d|" % h for h in result)
@@ -1415,10 +1535,6 @@ def _window_plugin(engine, method, refs):
     if m == "move":
         return b.window_move(_int(v[0]), _int(v[1]), _int(v[2]))
     if m == "size":
-        if _int(v[1]) <= 0 or _int(v[2]) <= 0:  # Window.ini 改變窗口大小(寬,高)
-            raise PluginError("Window.Size（改變窗口大小）寬、高應為"
-                              "正數，收到 (%s,%s)（Window.ini）"
-                              % (_str(v[1]), _str(v[2])))
         return b.window_size(_int(v[0]), _int(v[1]), _int(v[2]))
     if m == "top":
         # Window.ini「把窗口總放在最前面(窗口句柄,置頂/取消)」；
@@ -1432,48 +1548,71 @@ def _window_plugin(engine, method, refs):
         elif raw in ("1", "取消"):
             on_top = False
         else:
-            raise PluginError("Window.Top（把窗口總放在最前面）第二參數"
-                              "應為置頂/取消（0 置頂、1 取消），收到「%s」"
-                              "（Window.ini）" % raw)
+            # 清單34C 證實（0x10001850）：0=HWND_TOPMOST，
+            # 任何非零=HWND_NOTOPMOST。
+            try:
+                on_top = float(raw) == 0
+            except ValueError:
+                raise PluginError("Window.Top（把窗口總放在最前面）第二參數"
+                                  "應為置頂/取消（0 置頂、非零取消），收到「%s」"
+                                  "（Window.ini）" % raw)
         return b.window_top(_int(v[0]), on_top)
     if m == "gettext":
+        # 清單35證實（0x100018b0）：IsWindow 否回 ""（4096 緩衝截斷）
+        if not _int(v[0]) or not b.window_is_window(_int(v[0])):
+            return ""
         return b.window_text(_int(v[0]))
     if m == "getclass":
+        # 清單35證實（0x10001a30）：IsWindow 否回 ""
+        if not _int(v[0]) or not b.window_is_window(_int(v[0])):
+            return ""
         return b.window_class(_int(v[0]))
     if m == "iswindow":
         # Window.ini「判斷窗口是否存在(窗口句柄) [不存在0,存在1]」
         return 1 if b.window_is_window(_int(v[0])) else 0
     if m == "getexepath":
+        # 清單35證實（0x10001af0）：IsWindow 否或 PID 為 0 回 ""
+        if not _int(v[0]) or not b.window_is_window(_int(v[0])):
+            return ""
         return b.window_exe_path(_int(v[0]))
     if m == "getclientrect":
+        # 清單34C 證實（0x10001c00）：無效窗口回 "-1|-1|-1|-1"
+        if not _int(v[0]) or not b.window_is_window(_int(v[0])):
+            return "-1|-1|-1|-1"
         return "%d|%d|%d|%d" % b.window_client_rect(_int(v[0]))
     if m == "getwindowrect":
+        # 證實（0x10001cd0）：無效窗口回 "-1|-1|-1|-1"
+        if not _int(v[0]) or not b.window_is_window(_int(v[0])):
+            return "-1|-1|-1|-1"
         return "%d|%d|%d|%d" % b.window_rect(_int(v[0]))
     if m == "sendstring":
         return b.window_send_string(_int(v[0]), _str(v[1]))
-    if m == "sendkeypress":
-        return b.window_send_key(_int(v[0]), _int(v[1]), "press")
-    if m == "sendkeydown":
-        return b.window_send_key(_int(v[0]), _int(v[1]), "down")
-    if m == "sendkeyup":
-        return b.window_send_key(_int(v[0]), _int(v[1]), "up")
+    if m in ("sendkeypress", "sendkeydown", "sendkeyup"):
+        # 清單35證實（內部 0x100029c0）：PostMessage WM_KEYDOWN/
+        # WM_KEYUP，Press 兩訊息間 Sleep(50)，三法恆回 I4 0
+        # （PostMessage BOOL 被丟棄）。
+        b.window_send_key(_int(v[0]), _int(v[1]),
+                          {"sendkeypress": "press",
+                           "sendkeydown": "down",
+                           "sendkeyup": "up"}[m])
+        return 0
     if m == "closeex":  # 完全關閉窗口（Window.ini / Window.dll 字串）
         return b.window_close_ex(_int(v[0]))
-    if m == "settext":  # 改變窗口標題（Window.ini / Window.dll 字串）
+    if m == "settext":
+        # 清單35證實（0x10001ef0）：IsWindow 否不動作（void）；
+        # 有效時 SetWindowTextA。
+        if not _int(v[0]) or not b.window_is_window(_int(v[0])):
+            return 0
         return b.window_set_text(_int(v[0]), _str(v[1]))
     if m == "setclientsize":  # 改變窗口客戶區大小（Window.ini / DLL 字串）
-        if _int(v[1]) <= 0 or _int(v[2]) <= 0:
-            raise PluginError("Window.SetClientSize（改變窗口客戶區"
-                              "大小）寬、高應為正數，收到 (%s,%s)"
-                              "（Window.ini）" % (_str(v[1]), _str(v[2])))
         return b.window_set_client_size(_int(v[0]), _int(v[1]), _int(v[2]))
     if m == "gettextex":
-        # 得到窗口信息(句柄,類型) 0=標題 1=文本（Window.ini / DLL 字串）
+        # 清單34C 證實（0x10001960）：IsWindow 否或類型非 0/1
+        # 回 ""；0=標題（GetText）、1=WM_GETTEXT 文本。
         typ = _int(v[1]) if len(v) > 1 and v[1] is not None else 0
-        if typ not in (0, 1):
-            raise PluginError("Window.GetTextEx（得到窗口信息）類型應為"
-                              "0 標題信息、1 文本信息，收到 %s"
-                              "（Window.ini）" % typ)
+        if typ not in (0, 1) or not _int(v[0]) or \
+                not b.window_is_window(_int(v[0])):
+            return ""
         return b.window_text_ex(_int(v[0]), typ)
     raise _unknown_method("Window", method)
 
@@ -1487,7 +1626,11 @@ def _bkgnd_plugin(engine, method, refs):
     if hwnd == 0 and m == "getpixelcolor":
         # 清單14C：Bkgnd.ini GetPixelColor 回 [16進制顏色值]；
         # 句柄 0 原回數值 0 與回傳型別不符，改回 "000000"
-        # （比照找色類句柄 0 回 "-1|-1" 字串慣例，推定）
+        # （比照找色類句柄 0 回 "-1|-1" 字串慣例，推定）。
+        # 清單35證實：BkgndColor 版 dispatch 回傳 VT=I4、取色
+        # 失敗回 0（0x10001a80），句柄 0 亦回 0。
+        if getattr(engine, "_qm_plugin_name", "") == "bkgndcolor":
+            return 0
         return "000000"
     if hwnd == 0 and m not in ("findcolor", "findcolorex",
                                "findcentercolor", "findpic", "findpicex"):
@@ -1522,23 +1665,36 @@ def _bkgnd_plugin(engine, method, refs):
         if actions is not None:
             actions.append(("bkgnd_" + m, hwnd, x, y))
         return 1
-    if m == "keypress":
-        return b.window_send_key(hwnd, _int(v[1]), "press")
-    if m == "keydown":
-        return b.window_send_key(hwnd, _int(v[1]), "down")
-    if m == "keyup":
-        return b.window_send_key(hwnd, _int(v[1]), "up")
+    if m in ("keypress", "keydown", "keyup"):
+        # 清單34C/35：包裝傳 mode 2/0/1 至內部 0x10002260 回 I4；
+        # 同 Window.SendKey 內部恆回 0（推定同構，明標）。
+        b.window_send_key(hwnd, _int(v[1]),
+                          {"keypress": "press", "keydown": "down",
+                           "keyup": "up"}[m])
+        return 0
     if m == "sendstring":
         return b.window_send_string(hwnd, _str(v[1]))
     if m == "getpixelcolor":
-        return b.bkgnd_pixel_color(hwnd, _int(v[1]), _int(v[2]))
+        color = b.bkgnd_pixel_color(hwnd, _int(v[1]), _int(v[2]))
+        if getattr(engine, "_qm_plugin_name", "") == "bkgndcolor":
+            # 清單35證實（BkgndColor.dll 0x10001a80）：sprintf
+            # "%06X" 後把字串首 4 位元組當 I4 回傳（原版 bug，
+            # 如 "0000FF" 回 0x30303030）；Bkgnd 版回 BSTR
+            # "%06x" 小寫。照原版回傳，腳本比較語意與原版一致。
+            raw = _str(color).upper().encode("ascii", "replace")[:4]
+            raw = raw.ljust(4, b"\x00")
+            return struct.unpack("<i", raw)[0]
+        return color
     if m in ("findcolor", "findcolorex", "findcentercolor"):
         # FindColor(hwnd,x1,y1,x2,y2,顏色) / FindColorEx(...,方向,相似度)
         x1, y1, x2, y2 = _region(v, 1)
         sim, direction = 1.0, 0
         if m == "findcolorex":
-            direction = _direction(v[6] if len(v) > 6 else None,
-                                   (0, 1, 2), "Bkgnd", method)
+            # 證實：Bkgnd iType 0=一般 1=中心最近，其他不搜尋回左上
+            itype = _int(v[6]) if len(v) > 6 else 0
+            if itype not in (0, 1):
+                return "%d|%d" % (x1, y1)
+            direction = 2 if itype == 1 else 0
             sim = _sim(v[7], lo=0.3) if len(v) > 7 else 0.9
         if m == "findcentercolor":
             direction = 2
@@ -1584,16 +1740,13 @@ def _msg_plugin(engine, method, refs):
         _tip(engine, _str(v[0]) if v else "")
         return 1
     if m == "showscrtxt":
-        # ShowScrTXT(x1,y1,x2,y2,文字,顏色)：原版在螢幕上疊字，此處經 UI 提示顯示
-        # Msg.ini「字體<16進制>顏色」與左上/右下坐標先驗證
-        if _int(v[2]) < _int(v[0]) or _int(v[3]) < _int(v[1]):
-            raise PluginError("Msg.ShowScrTXT（顯示屏幕提示文本內容）"
-                              "右下角坐標不可小於左上角（Msg.ini）")
-        if len(v) > 5 and _str(v[5]).strip():
-            _parse_bgr(v[5])
+        # 清單35證實（Msg.dll 0x100014b0）：GetDC(0)+SetTextColor
+        # (strtoul(顏色,16)，無效為 0)+DrawTextA(flags=0)，無座標/
+        # 顏色驗證，恆回 I4 0。本版經 UI 提示疊字（降級），
+        # 反序座標/無效顏色不報錯。
         text = _str(v[4]) if len(v) > 4 else ""
         _tip(engine, text)
-        return 1
+        return 0
     if m == "hidescrtxt":
         _tip(engine, "")
         return 1
@@ -1853,17 +2006,21 @@ def _media_plugin(engine, method, refs):
     m = method.lower()
     if m == "beep":  # Beep(音頻頻率,時間)（Media.ini 蜂鳴器，時間為毫秒）；
         # 省略時頻率 800/時間 200 為推定預設（ini 無預設值，範例皆給全）
+        # 清單34C 證實（Media.dll 0x100010c0）：直呼 Beep 無
+        # 驗證、void；非正值 API 失敗無聲回 0。
         if _int(v[0], 800) <= 0 or \
                 (len(v) > 1 and v[1] is not None and _int(v[1]) <= 0):
-            raise PluginError("Media.Beep（蜂鳴器）音頻頻率與持續時間"
-                              "（毫秒）應為正數（Media.ini）")
+            return 0
         return _backend(engine).beep(
             _int(v[0], 800), _int(v[1], 200) if len(v) > 1 else 200)
     if m == "play":  # Play(聲音檔路徑)
         # Media.ini「播放音頻(音樂<wav,mp3,mid>路徑)」
         if not _str(v[0]).lower().endswith((".wav", ".mp3", ".mid")):
-            raise PluginError("Media.Play（播放音頻）僅支援 wav、mp3、"
-                              "mid 路徑：「%s」（Media.ini）" % _str(v[0]))
+            # 清單34C 證實（0x10001650）：先 Stop 再 MCI open/play，
+            # 無副檔名白名單報錯；不支援格式失敗無聲。
+            _trace(engine, "Media.Play：不支援格式（原版 MCI 失敗無聲）：%s"
+                   % _str(v[0]))
+            return 0
         path = _resolve(engine, v[0])
         if not os.path.isfile(path):
             _trace(engine, "Media.Play（播放音頻）：找不到音樂文件 %s" % path)
@@ -1880,12 +2037,10 @@ def _media_plugin(engine, method, refs):
             import ctypes
             ctypes.windll.winmm.PlaySoundW(None, None, 0)
         return 1
-    if m == "vol":  # Vol(音量值)（Media.ini 設置系統音量）；值域 0~100
-        # 為推定（範例 Vol(50)），超出明確報錯不默默夾值
-        if v[0] is None or not (0 <= _num(v[0], -1) <= 100):
-            raise PluginError("Media.Vol（設置系統音量）音量值應為 "
-                              "0~100，收到 %s（Media.ini）" % _str(v[0]))
-        level = _int(v[0])
+    if m == "vol":  # Vol(音量值)（Media.ini 設置系統音量）
+        # 清單34C 證實（0x100016b0）：mixer 值=level*65535/100
+        # 無夾值；超出範圍 mixer 飽和/失敗，本版夾 0~100 等效。
+        level = max(0, min(100, _int(v[0])))
         if IS_WINDOWS:
             import ctypes
             vol = int(level / 100.0 * 0xFFFF)
@@ -1934,8 +2089,11 @@ def _encrypt_plugin(engine, method, refs):
     v = _vals(refs)
     m = method.lower()
     if m == "md5string":
-        # 原版以 ANSI（Big5/GBK）位元組計算；此處 Big5 優先，無法編碼用 UTF-8
+        # 清單34C 證實（Encrypt.dll 0x100010c0）：輸入空字串
+        # 直接回 ""（非空資料 MD5）。ANSI 位元組 Big5 優先。
         text = _str(v[0]) if v else ""
+        if not text:
+            return ""
         try:
             data = text.encode("big5")
         except UnicodeEncodeError:
@@ -1944,7 +2102,8 @@ def _encrypt_plugin(engine, method, refs):
     if m == "md5file":
         path = _resolve(engine, v[0])
         if not os.path.isfile(path):
-            raise PluginError("Encrypt.Md5File（MD5加密文件）找不到文件：「%s」" % _str(v[0]))
+            # 清單34C 證實（0x100012b0）：不存在/開檔失敗回 ""
+            return ""
         digest = hashlib.md5()
         with open(path, "rb") as f:
             for chunk in iter(lambda: f.read(65536), b""):
@@ -1971,7 +2130,9 @@ def _console_plugin(engine, method, refs):
         _console_open[0] = True
         return 1
     if m == "close":
-        # Console.ini「關閉控制台窗口」：Windows 同步 FreeConsole
+        # 清單34C 證實（Console.dll 0x10001140）：FreeConsole
+        # BOOL，未開啟回 0。
+        was = _console_open[0]
         if IS_WINDOWS:
             try:
                 import ctypes
@@ -1979,13 +2140,21 @@ def _console_plugin(engine, method, refs):
             except Exception:
                 pass
         _console_open[0] = False
-        return 1
+        return 1 if was else 0
     if m == "writeline":
+        # 清單34C 證實（0x10001250）：自動 Open，WriteFile 原文
+        # 不補換行，回寫入位元組數。
+        _console_open[0] = True
         text = _str(v[0]) if v else ""
-        print(text)
+        sys.stdout.write(text)
+        sys.stdout.flush()
         _trace(engine, text)
-        return 1
+        try:
+            return len(text.encode("big5"))
+        except UnicodeEncodeError:
+            return len(text.encode("utf-8"))
     if m == "readline":
+        _console_open[0] = True   # 證實自動 Open（0x10001160）
         # Step14K（E轉交）：stdin 阻塞時 stop 喚不醒（控制台Console
         # 插件.Q:7 實跑 stuck）。改 daemon 執行緒讀一行＋主執行緒
         # 輪詢引擎 stop 事件；停止時回 ""，下一語句 checkpoint
@@ -2022,6 +2191,7 @@ def _console_plugin(engine, method, refs):
             worker.join(0.05)
         return result.get("line", "")
     if m == "waitkey":
+        _console_open[0] = True   # 證實自動 Open（0x10001290）回虛擬鍵碼
         backend = getattr(engine, "backend", None)
         if backend is not None:
             return backend.wait_key()
@@ -2040,15 +2210,13 @@ def _pic_plugin(engine, method, refs):
     if m == "printscreen":
         # PrintScreen(x1,y1,x2,y2,路徑)：存 BMP；.jpg 目前降級存 BMP 內容並提示
         x1, y1, x2, y2 = _int(v[0]), _int(v[1]), _int(v[2]), _int(v[3])
-        # Pic.ini「保存文件路徑[支持jpg和bmp]」
-        if not _str(v[4]).strip():
-            raise PluginError("Pic.PrintScreen（屏幕範圍截圖）需要保存"
-                              "文件路徑[支持jpg和bmp]（Pic.ini）")
-        if not _str(v[4]).lower().endswith((".jpg", ".jpeg", ".bmp")):
-            raise PluginError("Pic.PrintScreen（屏幕範圍截圖）保存文件"
-                              "路徑僅支持 jpg 和 bmp：「%s」（Pic.ini）"
-                              % _str(v[4]))
-        path = _resolve(engine, v[4])
+        # 清單35：原版取路徑右 4 字元比對副檔名，空路徑亦非
+        # .bmp/.jpg 而加 ".bmp" 存檔，不報錯（清單30 Pic 節）。
+        # 證實：非 .bmp/.jpg（全小/全大）自動加 .bmp，不報錯
+        raw = _str(v[4])
+        if not raw.endswith((".bmp", ".BMP", ".jpg", ".JPG")):
+            raw = raw + ".bmp"
+        path = _resolve(engine, raw)
         b = _backend(engine)
         w, h, data = b.capture_region(x1, y1, x2, y2)
         parent = os.path.dirname(os.path.abspath(path))
@@ -2111,7 +2279,9 @@ def _net_plugin(engine, method, refs):
 
 
 # ---------- Memory 內存進程插件 ----------
-# 程序優先級代碼（範例證據：4=高於標準）：1低 2低於標準 3標準 4高於標準 5高 6即時（推定）
+# 清單34C 證實（Memory.dll 0x100010c0 跳表）：1=0x40 IDLE、
+# 2=0x4000 BELOW_NORMAL、3=0x20 NORMAL、4=0x8000 ABOVE_NORMAL、
+# 5=0x80 HIGH、6=0x100 REALTIME
 _PRIORITY_CLASSES = {1: 0x40, 2: 0x4000, 3: 0x20, 4: 0x8000, 5: 0x80, 6: 0x100}
 
 
@@ -2146,6 +2316,15 @@ def _memory_plugin(engine, method, refs):
                               "0-位元組、1-整數、2-長整數")
         reader = getattr(b, "read_memory", None)
         data = reader(addr, sizes[typ]) if callable(reader) else b""
+        if isinstance(data, int):   # 清單35：同引擎 ReadMemory 正規化
+            bits = sizes[typ] * 8
+            value = data & ((1 << bits) - 1)
+            if value >= (1 << (bits - 1)):
+                value -= 1 << bits
+            refs[2].value = value
+            return value
+        if not isinstance(data, (bytes, bytearray)):
+            data = b""
         if len(data) < sizes[typ]:
             raise PluginError("Memory.ReadMemory 讀取記憶體位址 &H%X 失敗"
                               "（位址無效、權限不足，或非 Windows 環境）" % addr)
@@ -2154,10 +2333,11 @@ def _memory_plugin(engine, method, refs):
         return value
     if m in ("read8bit", "read16bit", "read32bit", "readsingle", "readdouble",
              "readstring"):
-        if m == "readstring" and len(v) > 2 and _int(v[2], 255) < 0:
-            raise PluginError("Memory.ReadString（根據地址讀取指定長度的"
-                              "字符串）長度不可為負數：%s（Memory.ini）"
-                              % _int(v[2]))
+        if m == "readstring" and len(v) > 2 and _int(v[2], 255) <= 0:
+            # 清單35證實（Memory.dll 0x10001800）：4096 位元組清零
+            # 緩衝 + ReadProcessMemory，長度<=0 讀取失敗回 ""，
+            # 不報錯（同 ReadBinary 長度<=0 回 ""）。
+            return ""
         _require_windows(method)
         hwnd, addr = _int(v[0]), _int(v[1])
         sizes = {"read8bit": ("<B", 1), "read16bit": ("<H", 2),
@@ -2165,11 +2345,8 @@ def _memory_plugin(engine, method, refs):
                  "readdouble": ("<d", 8)}
         if m == "readstring":
             # 長度省略預設 255（推定，Memory.ini 簽名含長度參數）
-            length = _int(v[2], 255) if len(v) > 2 else 255
-            if length < 0:
-                raise PluginError("Memory.ReadString（根據地址讀取指定"
-                                  "長度的字符串）長度不可為負數：%s"
-                                  "（Memory.ini）" % length)
+            # 長度上限 4096（原版緩衝大小；超過原版溢位不複製）
+            length = min(_int(v[2], 255) if len(v) > 2 else 255, 4096)
             data = b.process_read(hwnd, addr, length)
             data = data.split(b"\x00")[0]
             for enc in ("big5", "gbk", "utf-8"):
@@ -2180,10 +2357,13 @@ def _memory_plugin(engine, method, refs):
             return data.decode("utf-8", "replace")
         fmt, size = sizes[m]
         data = b.process_read(hwnd, addr, size)
+        # 清單34C 證實（Read8Bit 0x100012d0 等）：回傳 BSTR，
+        # 整數 "%u"、浮點 "%f"；讀取失敗緩衝為 0 回 "0"/
+        # "0.000000"，不報錯。
         if len(data) < size:
-            raise PluginError("Memory.%s 讀取失敗（位址 &H%X 可能無效或權限不足）"
-                              % (method, addr))
-        return struct.unpack(fmt, data)[0]
+            return "0.000000" if fmt in ("<f", "<d") else "0"
+        value = struct.unpack(fmt, data)[0]
+        return "%f" % value if fmt in ("<f", "<d") else "%u" % value
     if m in ("write8bit", "write16bit", "write32bit", "writesingle",
              "writedouble", "writestring"):
         _require_windows(method)
@@ -2203,14 +2383,14 @@ def _memory_plugin(engine, method, refs):
         # Find*(hwnd, 值/字串, 起始位址, 結束位址, 步長) -> 第一個符合位址，找不到 0
         # 步長值域先驗證（非 Windows 也先報參數錯，同 SetProcessLive 等級驗證）
         _step = _int(v[4], 1) if len(v) > 4 and v[4] is not None else 1
+        # 清單34C 證實（Find8Bit 0x10001960 等）：步長<=0 回 "0"；
+        # 起始位址 <=0x590000 夾至 0x590000（Find 全系同）；
+        # 回傳 BSTR "%u"，找不到 "0"，含結束位址。
         if _step < 1:
-            raise PluginError("Memory.%s（%s）移動步長應為正數，收到 %s"
-                              "（Memory.ini）"
-                              % (method, plugin_display_name("Memory", method),
-                                 _step))
+            return "0"
         _require_windows(method)
         hwnd = _int(v[0])
-        start, end = _int(v[2]), _int(v[3])
+        start, end = max(_int(v[2]), 0x590000), _int(v[3])
         step = _step  # 省略預設 1（推定，Memory.ini「移動步長」）
         if m == "findstring":
             try:
@@ -2222,29 +2402,27 @@ def _memory_plugin(engine, method, refs):
             needle = struct.pack(fmt, _int(v[1]))
         addr = start
         chunk_size = 65536
-        while addr < end:
-            size = min(chunk_size, end - addr)
+        while addr <= end:
+            size = min(chunk_size, end - addr + len(needle))
             data = b.process_read(hwnd, addr, size)
             if data:
                 pos = 0
                 while True:
                     idx = data.find(needle, pos)
-                    if idx < 0:
+                    if idx < 0 or addr + idx > end:
                         break
                     if (addr + idx - start) % step == 0:
-                        return addr + idx
+                        return "%u" % (addr + idx)
                     pos = idx + 1
             addr += size
-        return 0
+        return "0"
     if m == "readbinary":
-        # ReadBinary(窗口句柄,內存地址,讀取長度)（證據：Memory.ini
-        # 「根據地址讀取指定長度的二進制數據」、Memory.dll 字串 ReadBinary）。
-        # 回傳格式無證據，推定為大寫十六進位字串（無分隔）。
+        # 清單34C 證實（0x10002080）：大寫十六進位每位元組兩字元；
+        # 長度<=0 回 ""。讀取失敗原版格式化未初始化緩衝（bug）
+        # 不複製，本版回實際讀到部分。
         length = _int(v[2], 0) if len(v) > 2 else 0
-        if length < 0:
-            raise PluginError("Memory.ReadBinary（根據地址讀取指定長度的"
-                              "二進制數據）讀取長度不可為負數：%s"
-                              "（Memory.ini）" % length)
+        if length <= 0:
+            return ""
         _require_windows(method)
         hwnd, addr = _int(v[0]), _int(v[1])
         data = b.process_read(hwnd, addr, length)
@@ -2255,16 +2433,10 @@ def _memory_plugin(engine, method, refs):
         # 數據格式推定：十六進位字串（可含空白）；非十六進位則以 Big5 位元組比對。
         # 回傳第一個符合位址，找不到 0（比照 Find8Bit 等，推定）。
         # Memory.ini 第 7 參數「改值要大於等於1」：有給就驗證
-        if len(refs) > 6 and not isinstance(refs[6], _DummyRef) \
-                and _num(v[6], 1) < 1:
-            raise PluginError("Memory.FindBinary（搜索二進制數據並返回該"
-                              "數據的地址）第 7 參數改值要大於等於1，"
-                              "收到 %s（Memory.ini）" % _str(v[6]))
+        # 清單30證實：原版 dispatch 僅 6 參數，第7參數不存在不驗證
         _step = _int(v[5], 1) if len(v) > 5 and v[5] is not None else 1
         if _step < 1:
-            raise PluginError("Memory.FindBinary（搜索二進制數據並返回該"
-                              "數據的地址）移動步長應為正數，收到 %s"
-                              "（Memory.ini）" % _step)
+            return "0"   # 同 Find 系證實（步長<=0 回 "0"）
         _require_windows(method)
         hwnd = _int(v[0])
         raw = _str(v[1]).replace(" ", "").replace("|", "")
@@ -2278,28 +2450,37 @@ def _memory_plugin(engine, method, refs):
         match_len = _int(v[2], 0) if len(v) > 2 else 0
         if match_len > 0:
             needle = needle[:match_len]
-        start, end = _int(v[3]), _int(v[4])
+        start, end = max(_int(v[3]), 0x590000), _int(v[4])
         step = _step
         if not needle:
-            return 0
+            return "0"
         addr = start
-        while addr < end:
-            size = min(65536, end - addr)
+        while addr <= end:
+            size = min(65536, end - addr + len(needle))
             data = b.process_read(hwnd, addr, size)
             if data:
                 pos = 0
                 while True:
                     idx = data.find(needle, pos)
-                    if idx < 0:
+                    if idx < 0 or addr + idx > end:
                         break
                     if (addr + idx - start) % step == 0:
-                        return addr + idx
+                        return "%u" % (addr + idx)
                     pos = idx + 1
             addr += size
-        return 0
+        return "0"
     if m == "getprocesslive":  # 取得程序優先級代碼
+        # 清單34C 證實（0x10001190）：hwnd=-1 為本進程，
+        # 未知等級/失敗回 0。
         _require_windows(method)
         import ctypes
+        if _int(v[0]) == -1:
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            cls = ctypes.windll.kernel32.GetPriorityClass(handle)
+            for code, value in _PRIORITY_CLASSES.items():
+                if cls == value:
+                    return code
+            return 0
         pid = b._pid_of(_int(v[0]))
         handle = ctypes.windll.kernel32.OpenProcess(0x0400, False, pid)
         if not handle:
@@ -2314,13 +2495,16 @@ def _memory_plugin(engine, method, refs):
             ctypes.windll.kernel32.CloseHandle(handle)
     if m == "setprocesslive":  # 設定程序優先級代碼
         # Memory.ini「設置進程優先級(窗口句柄,進程等級1-6)」先驗值域
+        # 清單34C 證實（0x100010c0）：等級非 1-6 回 0；
+        # hwnd=-1 為本進程；回 SetPriorityClass BOOL。
         cls = _PRIORITY_CLASSES.get(_int(v[1]))
         if cls is None:
-            raise PluginError("Memory.SetProcessLive（設置進程優先級）"
-                              "進程等級應為 1-6，收到 %s（Memory.ini）"
-                              % _str(v[1]))
+            return 0
         _require_windows(method)
         import ctypes
+        if _int(v[0]) == -1:
+            return 1 if ctypes.windll.kernel32.SetPriorityClass(
+                ctypes.windll.kernel32.GetCurrentProcess(), cls) else 0
         pid = b._pid_of(_int(v[0]))
         handle = ctypes.windll.kernel32.OpenProcess(0x0200, False, pid)
         if not handle:
@@ -2339,8 +2523,162 @@ def _memory_plugin(engine, method, refs):
     raise _unknown_method("Memory", method)
 
 
+
+# 清單29：xlsx 真格式（標準庫 zip+xml，取代 CSV 降級）。
+# 原版 Office 插件經 Excel COM 讀寫；無 COM 時 .xlsx 以
+# OOXML 直接讀寫常用格（值/字串，多工作表），公式只讀快取值、
+# 寫入為值，無格式。舊 .xls 二進位格式維持 CSV 降級揭露。
+def _xlsx_read(path):
+    import zipfile
+    import xml.etree.ElementTree as ET
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+          "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+    sheets = []
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            for si in root.findall("m:si", ns):
+                shared.append("".join(t.text or "" for t in si.iter(
+                    "{%s}t" % ns["m"])))
+        wb = ET.fromstring(z.read("xl/workbook.xml"))
+        rels = {}
+        if "xl/_rels/workbook.xml.rels" in names:
+            rr = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+            for rel in rr:
+                rels[rel.get("Id")] = rel.get("Target")
+        for sh in wb.iter("{%s}sheet" % ns["m"]):
+            target = rels.get(sh.get("{%s}id" % ns["r"]), "")
+            if not target.startswith("xl/"):
+                target = "xl/" + target.lstrip("/")
+            rows = []
+            if target in names:
+                root = ET.fromstring(z.read(target))
+                for row in root.iter("{%s}row" % ns["m"]):
+                    ridx = int(row.get("r", len(rows) + 1)) - 1
+                    while len(rows) <= ridx:
+                        rows.append([])
+                    for c in row.findall("m:c", ns):
+                        ref = c.get("r", "")
+                        col = 0
+                        for ch in ref:
+                            if ch.isalpha():
+                                col = col * 26 + (ord(ch.upper()) - 64)
+                            else:
+                                break
+                        col -= 1
+                        if col < 0:
+                            continue
+                        while len(rows[ridx]) <= col:
+                            rows[ridx].append("")
+                        t = c.get("t")
+                        v_el = c.find("m:v", ns)
+                        is_el = c.find("m:is", ns)
+                        if t == "s" and v_el is not None:
+                            idx = int(float(v_el.text or 0))
+                            val = shared[idx] if 0 <= idx < len(shared) else ""
+                        elif t == "inlineStr" and is_el is not None:
+                            val = "".join(x.text or "" for x in is_el.iter(
+                                "{%s}t" % ns["m"]))
+                        elif v_el is not None:
+                            val = v_el.text or ""
+                            try:
+                                f = float(val)
+                                val = int(f) if f == int(f) else f
+                            except ValueError:
+                                pass
+                        else:
+                            val = ""
+                        rows[ridx][col] = val
+            sheets.append(rows)
+    return sheets or [[]]
+
+
+def _xlsx_write(path, sheets):
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    def col_name(n):
+        out = ""
+        while n > 0:
+            n, r = divmod(n - 1, 26)
+            out = chr(65 + r) + out
+        return out
+
+    sheet_xmls = []
+    for rows in sheets:
+        parts = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+                 '<worksheet xmlns="http://schemas.openxmlformats.org/'
+                 'spreadsheetml/2006/main"><sheetData>']
+        for ri, row in enumerate(rows, 1):
+            parts.append('<row r="%d">' % ri)
+            for ci, val in enumerate(row, 1):
+                if val == "" or val is None:
+                    continue
+                ref = "%s%d" % (col_name(ci), ri)
+                try:
+                    num = float(val)
+                    if str(val).strip() not in ("",) and \
+                            not (isinstance(val, str) and
+                                 val.strip().lstrip("-").isdigit() is False
+                                 and any(ch.isalpha() for ch in val)):
+                        parts.append('<c r="%s"><v>%r</v></c>' % (ref, num))
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                parts.append('<c r="%s" t="inlineStr"><is><t>%s</t></is></c>'
+                             % (ref, escape(str(val))))
+            parts.append("</row>")
+        parts.append("</sheetData></worksheet>")
+        sheet_xmls.append("".join(parts))
+    wb_sheets = "".join(
+        '<sheet name="Sheet%d" sheetId="%d" r:id="rId%d"/>'
+        % (i + 1, i + 1, i + 1) for i in range(len(sheets)))
+    wb_rels = "".join(
+        '<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/'
+        'officeDocument/2006/relationships/worksheet" '
+        'Target="worksheets/sheet%d.xml"/>' % (i + 1, i + 1)
+        for i in range(len(sheets)))
+    overrides = "".join(
+        '<Override PartName="/xl/worksheets/sheet%d.xml" ContentType='
+        '"application/vnd.openxmlformats-officedocument.spreadsheetml.'
+        'worksheet+xml"/>' % (i + 1) for i in range(len(sheets)))
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Types xmlns="http://schemas.openxmlformats.org/package/'
+                   '2006/content-types"><Default Extension="rels" '
+                   'ContentType="application/vnd.openxmlformats-package.'
+                   'relationships+xml"/><Default Extension="xml" '
+                   'ContentType="application/xml"/><Override '
+                   'PartName="/xl/workbook.xml" ContentType="application/'
+                   'vnd.openxmlformats-officedocument.spreadsheetml.sheet.'
+                   'main+xml"/>' + overrides + "</Types>")
+        z.writestr("_rels/.rels",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/'
+                   'package/2006/relationships"><Relationship Id="rId1" '
+                   'Type="http://schemas.openxmlformats.org/officeDocument/'
+                   '2006/relationships/officeDocument" '
+                   'Target="xl/workbook.xml"/></Relationships>')
+        z.writestr("xl/workbook.xml",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<workbook xmlns="http://schemas.openxmlformats.org/'
+                   'spreadsheetml/2006/main" xmlns:r="http://schemas.'
+                   'openxmlformats.org/officeDocument/2006/relationships">'
+                   "<sheets>" + wb_sheets + "</sheets></workbook>")
+        z.writestr("xl/_rels/workbook.xml.rels",
+                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/'
+                   'package/2006/relationships">' + wb_rels +
+                   "</Relationships>")
+        for i, xml in enumerate(sheet_xmls):
+            z.writestr("xl/worksheets/sheet%d.xml" % (i + 1), xml)
+
+
 # ---------- Office 辦公文檔插件 ----------
-_office_state = {"path": None, "rows": None, "com": None, "workbook": None}
+_office_state = {"path": None, "rows": None, "com": None, "workbook": None, "sheets": None}
 
 
 def _office_plugin(engine, method, refs):
@@ -2367,9 +2705,15 @@ def _office_plugin(engine, method, refs):
                 return 1
             except Exception as exc:
                 _trace(engine, "Office.OpenXls：Excel COM 不可用（%s），改以 CSV 降級模式" % exc)
-        if path.lower().endswith((".xls", ".xlsx")):
+        if path.lower().endswith(".xlsx"):
+            # 清單29：xlsx 真格式讀寫（多工作表、值/字串）
+            _office_state["sheets"] = _xlsx_read(path) \
+                if os.path.isfile(path) else [[]]
+            _office_state["rows"] = None
+            return 1
+        if path.lower().endswith(".xls"):
             _trace(engine, "Office.OpenXls（打開Excel文檔）：目前環境無 Excel COM，"
-                           ".xls/.xlsx 以 CSV 文字降級讀寫（限制：僅第 1 工作表頁、無格式）")
+                           ".xls 以 CSV 文字降級讀寫（限制：僅第 1 工作表頁、無格式）")
         rows = []
         if os.path.isfile(path):
             text = _read_text_file(path)
@@ -2405,6 +2749,21 @@ def _office_plugin(engine, method, refs):
                 return "" if value is None else value
             ws.Cells(row, col).Value = v[3]
             return 1
+        sheets = _office_state.get("sheets")
+        if sheets is not None:
+            while len(sheets) < sheet:
+                sheets.append([])
+            rows = sheets[sheet - 1]
+            if m == "readxls":
+                if 1 <= row <= len(rows) and 1 <= col <= len(rows[row - 1]):
+                    return rows[row - 1][col - 1]
+                return ""
+            while len(rows) < row:
+                rows.append([])
+            while len(rows[row - 1]) < col:
+                rows[row - 1].append("")
+            rows[row - 1][col - 1] = v[3]
+            return 1
         rows = _office_state.get("rows")
         if rows is None:
             raise PluginError("Office.%s：尚未 OpenXls（打開Excel文檔）打開文件" % method)
@@ -2427,11 +2786,14 @@ def _office_plugin(engine, method, refs):
             wb.SaveAs(path) if path and not os.path.isfile(path) else wb.Save()
             wb.Close()
             _office_state["com"].Quit()
+        elif _office_state.get("sheets") is not None and _office_state.get("path"):
+            _xlsx_write(_office_state["path"], _office_state["sheets"])
         elif _office_state.get("rows") is not None and _office_state.get("path"):
             buf = io.StringIO()
             csv.writer(buf).writerows(_office_state["rows"])
             _write_text_file(_office_state["path"], buf.getvalue())
-        _office_state.update(path=None, rows=None, com=None, workbook=None)
+        _office_state.update(path=None, rows=None, com=None, workbook=None,
+                             sheets=None)
         return 1
     raise _unknown_method("Office", method)
 
@@ -3090,7 +3452,7 @@ def _colorex_plugin(engine, method, refs):
         index = int(getattr(engine, "_colorex_index", 0)) + 1
         engine._colorex_index = index
         engine._colorex_snapshot = (x1, y1, w, h, data, index)
-        return index
+        return 1 if data else 0  # 證實：回 1 有圖/0 無圖，非下標
     if m in ("free", "releasecapture", "freecapture", "release"):
         # ColorEx.ini「釋放屏幕截圖信息」無參數；範例/測試有 Free(下標)
         # 寫法，參數接受但不核對（推定），釋放目前快照。
@@ -3100,15 +3462,17 @@ def _colorex_plugin(engine, method, refs):
         backend = _backend(engine)
         x1, y1, x2, y2 = _region(v)
         sim = _sim(v[5], lo=0.3) if len(v) > 5 else 0.9
-        direction = _direction(v[6] if len(v) > 6 else None,
-                               (0, 1, 2), "ColorEx", method)
+        itype = _int(v[6]) if len(v) > 6 else 1
+        if itype not in (0, 1):
+            return "-1|-1"
+        direction = 1 if itype == 0 else 0
         engine._colorex_use_snapshot = True
         try:
             w, h, data = _capture_region(engine, backend, x1, y1, x2, y2)
         finally:
             engine._colorex_use_snapshot = False
         fx, fy = _find_color_in(data, w, h, 0, 0, w - 1, h - 1, v[4],
-                                sim, direction)
+                                sim, direction, mode="color")
         if fx < 0:
             return "-1|-1"
         return "%d|%d" % (fx + x1, fy + y1)
@@ -3127,6 +3491,251 @@ def _colorex_plugin(engine, method, refs):
 # command.xml「插件命令」節點本身無子節點（原版動態由插件 ini 載入），
 # 故面板資料以 ini 為準。每項格式：(英文方法名, 中文簽名, 說明模板)。
 # 中文簽名寫法同 ini：名稱(參數1,參數2)[回傳]；無參數只寫名稱。
+# ---------- 資料庫插件（清單37C，新版 2014 新增） ----------
+# 證據：newver extracted/plugin/{Access,Oracle,SQLServer}.ini
+# （靜態讀取，未執行原版 dll/ocx）：每支七法 連接數據庫/查詢/
+# 修改/增加/刪除/執行SQL語句/獲取最近發生的錯誤信息，另斷開
+# 數據庫連接；Access 連接參數（資料庫檔路徑,密碼），Oracle/
+# SQLServer（伺服器地址名,使用者名稱,密碼,資料庫名）；查詢
+# （表名,欄位名,查詢條件）回查詢結果，其餘回 True/False。
+# ini 無英文法名，英文名 Connect/Query/Modify/Add/Delete/
+# ExecSQL/GetError/Disconnect 為推定，中文法名亦可呼叫。
+# 驅動：Access/SQLServer 用 pyodbc、Oracle 用 oracledb/cx_Oracle
+# （皆非標準庫）；缺驅動/連不上回 False 並以 GetError 明確降級
+# 錯誤，不假裝成功。SQLite 為本復刻版追加的本機替代（明標，
+# Plugin.SQLite.* 同介面、標準庫 sqlite3 實際 CRUD）；Access
+# 連到 .db/.sqlite/.sqlite3 檔亦走 SQLite 替代並在錯誤/提示明標。
+_DB_METHODS = {
+    "connect": "Connect", "連接數據庫": "Connect", "連接資料庫": "Connect",
+    "query": "Query", "查詢": "Query",
+    "modify": "Modify", "修改": "Modify",
+    "add": "Add", "增加": "Add", "insert": "Add",
+    "delete": "Delete", "刪除": "Delete",
+    "execsql": "ExecSQL", "執行sql語句": "ExecSQL",
+    "執行sql": "ExecSQL", "executesql": "ExecSQL",
+    "geterror": "GetError", "獲取最近發生的錯誤信息": "GetError",
+    "獲取錯誤信息": "GetError", "獲取錯誤資訊": "GetError",
+    "disconnect": "Disconnect", "斷開數據庫連接": "Disconnect",
+    "斷開資料庫連接": "Disconnect", "close": "Disconnect",
+}
+_DB_LABELS = {"access": "ACCESS資料庫插件", "oracle": "ORACLE資料庫插件",
+              "sqlserver": "SQL資料庫插件",
+              "sqlite": "SQLite資料庫插件（本機替代，復刻追加）"}
+
+
+def _db_state(engine, plugin):
+    store = getattr(engine, "_qm_db_plugins", None)
+    if store is None:
+        store = {}
+        try:
+            engine._qm_db_plugins = store
+        except Exception:
+            pass
+    return store.setdefault(plugin, {"conn": None, "error": "",
+                                     "backend": ""})
+
+
+def _db_fail(state, message):
+    state["error"] = message
+    return False
+
+
+def _db_ident(name, plugin):
+    """表名/欄位名驗證：單一識別字（或 *），防把整句 SQL 塞進
+    表名欄位；條件/指令欄位照原版設計為 SQL 片段，不在此擋。"""
+    text = _str(name).strip()
+    if text == "*":
+        return text
+    if not re.fullmatch(r"[^\s;'\"]+", text) or \
+            re.search(r"--|/\*|\b(select|union|drop|insert|update|"
+                      r"delete)\b", text, re.I):
+        raise PluginError("%s：表名/欄位名不合法「%s」"
+                          % (_DB_LABELS.get(plugin, plugin), text))
+    return '"%s"' % text.replace('"', '""')
+
+
+def _db_fields(fields, plugin):
+    text = _str(fields).strip() or "*"
+    return ",".join(_db_ident(part, plugin)
+                    for part in text.split(",") if part.strip())
+
+
+def _db_connect(engine, plugin, state, vals):
+    # 先斷舊連接，避免洩漏
+    if state["conn"] is not None:
+        try:
+            state["conn"].close()
+        except Exception:
+            pass
+        state["conn"] = None
+    if plugin in ("access", "sqlite"):
+        path = _resolve(engine, _str(vals[0]).strip())
+        password = _str(vals[1]) if len(vals) > 1 else ""
+        if not path:
+            return _db_fail(state, "%s：未指定資料庫檔路徑"
+                            % _DB_LABELS[plugin])
+        if plugin == "sqlite" or path.lower().endswith(
+                (".db", ".sqlite", ".sqlite3")):
+            import sqlite3
+            try:
+                state["conn"] = sqlite3.connect(path)
+            except Exception as exc:
+                return _db_fail(state, "SQLite 本機替代連接失敗：%s"
+                                % exc)
+            state["backend"] = "sqlite"
+            state["error"] = ("（明標）以 SQLite 本機替代連接 %s，"
+                              "非 Access 原生格式" % path) \
+                if plugin == "access" else ""
+            return True
+        try:
+            import pyodbc
+        except ImportError:
+            return _db_fail(
+                state, "ACCESS資料庫插件降級：缺 pyodbc 驅動，無法"
+                "連接 Access 檔 %s；可改用 Plugin.SQLite 連接 "
+                ".db/.sqlite 本機資料庫（復刻追加替代）" % path)
+        conn_str = ("DRIVER={Microsoft Access Driver (*.mdb, "
+                    "*.accdb)};DBQ=%s;" % path)
+        if password:
+            conn_str += "PWD=%s;" % password
+        try:
+            state["conn"] = pyodbc.connect(conn_str)
+        except Exception as exc:
+            return _db_fail(state, "ACCESS 連接失敗：%s" % exc)
+        state["backend"] = "pyodbc"
+        state["error"] = ""
+        return True
+    server, user = _str(vals[0]).strip(), _str(vals[1])
+    password, database = _str(vals[2]), _str(vals[3]).strip()
+    if plugin == "oracle":
+        driver = None
+        for module in ("oracledb", "cx_Oracle"):
+            try:
+                driver = __import__(module)
+                break
+            except ImportError:
+                continue
+        if driver is None:
+            return _db_fail(
+                state, "ORACLE資料庫插件降級：缺 oracledb/cx_Oracle "
+                "驅動，無法連接 %s/%s；本機替代可用 Plugin.SQLite"
+                % (server, database))
+        try:
+            dsn = "%s/%s" % (server, database) if database else server
+            state["conn"] = driver.connect(user=user,
+                                            password=password, dsn=dsn)
+        except Exception as exc:
+            return _db_fail(state, "ORACLE 連接失敗：%s" % exc)
+    else:  # sqlserver
+        try:
+            import pyodbc
+        except ImportError:
+            return _db_fail(
+                state, "SQL資料庫插件降級：缺 pyodbc 驅動，無法連接 "
+                "SQL Server %s/%s；本機替代可用 Plugin.SQLite"
+                % (server, database))
+        try:
+            state["conn"] = pyodbc.connect(
+                "DRIVER={ODBC Driver 17 for SQL Server};SERVER=%s;"
+                "DATABASE=%s;UID=%s;PWD=%s"
+                % (server, database, user, password))
+        except Exception as exc:
+            return _db_fail(state, "SQL Server 連接失敗：%s" % exc)
+    state["backend"] = plugin
+    state["error"] = ""
+    return True
+
+
+def _db_plugin(engine, method, refs):
+    plugin = getattr(engine, "_qm_plugin_name", "") or "access"
+    if plugin not in _DB_LABELS:
+        plugin = "access"
+    canonical = _DB_METHODS.get(str(method).strip().lower()) or \
+        _DB_METHODS.get(str(method).strip())
+    if canonical is None:
+        raise _unknown_method(plugin.capitalize()
+                              if plugin != "sqlserver" else "SQLServer",
+                              method)
+    state = _db_state(engine, plugin)
+    vals = _vals(refs)
+    if canonical == "GetError":
+        return state["error"]
+    if canonical == "Connect":
+        return _db_connect(engine, plugin, state, vals)
+    if canonical == "Disconnect":
+        if state["conn"] is None:
+            return _db_fail(state, "%s：尚未連接，無法斷開"
+                            % _DB_LABELS[plugin])
+        try:
+            state["conn"].close()
+        except Exception as exc:
+            return _db_fail(state, "%s 斷開失敗：%s"
+                            % (_DB_LABELS[plugin], exc))
+        state["conn"] = None
+        state["backend"] = ""
+        state["error"] = ""
+        return True
+    if state["conn"] is None:
+        message = ("%s：尚未連接資料庫，請先 Connect；最近錯誤：%s"
+                   % (_DB_LABELS[plugin], state["error"] or "無"))
+        if canonical == "Query":
+            state["error"] = message
+            return ""
+        return _db_fail(state, message)
+    try:
+        cursor = state["conn"].cursor()
+        if canonical == "Query":
+            sql = "SELECT %s FROM %s" % (_db_fields(vals[1], plugin),
+                                         _db_ident(vals[0], plugin))
+            condition = _str(vals[2]).strip()
+            if condition:
+                sql += " WHERE " + condition
+            cursor.execute(sql)
+            rows = cursor.fetchall()
+            state["error"] = ""
+            # 查詢結果格式 ini 未載，推定：欄位以 | 分隔、列以換行
+            return "\n".join(
+                "|".join("" if cell is None else str(cell)
+                         for cell in row) for row in rows)
+        if canonical == "Modify":
+            sql = "UPDATE %s SET %s" % (_db_ident(vals[0], plugin),
+                                        _str(vals[1]).strip())
+            condition = _str(vals[2]).strip()
+            if condition:
+                sql += " WHERE " + condition
+        elif canonical == "Add":
+            sql = "INSERT INTO %s (%s) VALUES (%s)" % (
+                _db_ident(vals[0], plugin),
+                _db_fields(vals[1], plugin), _str(vals[2]).strip())
+        elif canonical == "Delete":
+            sql = "DELETE FROM %s" % _db_ident(vals[0], plugin)
+            condition = _str(vals[1]).strip()
+            if condition:
+                sql += " WHERE " + condition
+        else:  # ExecSQL
+            sql = _str(vals[0]).strip()
+            if not sql:
+                return _db_fail(state, "%s：SQL 語句為空"
+                                % _DB_LABELS[plugin])
+        cursor.execute(sql)
+        state["conn"].commit()
+        state["error"] = ""
+        return True
+    except PluginError:
+        raise
+    except Exception as exc:
+        try:
+            state["conn"].rollback()
+        except Exception:
+            pass
+        message = "%s 執行失敗：%s" % (_DB_LABELS[plugin], exc)
+        if canonical == "Query":
+            state["error"] = message
+            return ""
+        return _db_fail(state, message)
+
+
+
 PLUGIN_UI = (
     ("Color", "顏色插件", "Color.ini", (
         ("ColorToRGB", "把顏色RGB值轉化為紅綠藍份量(16進制顏色)[R<10進制>,G<10進制>,B<10進制>]",
@@ -3398,6 +4007,72 @@ PLUGIN_UI = (
         ("GetDialogContent", "獲取對話框靜態文本[文本字符串]", "獲取對話框靜態文本"),
         ("GetTitle", "獲取當前標籤頁的標題[文本字符串]", "獲取當前標籤頁的標題"),
     )),
+    # 清單37C 新版資料庫插件三支（ini 證據，英文法名推定；
+    # SQLite 為復刻追加本機替代，明標）
+    ("Access", "ACCESS資料庫插件", "Access.ini", (
+        ("Connect", "連接數據庫(數據庫文件路徑,數據庫密碼)[True, False]", "指定數據庫文件路徑$1，使用密碼$2進行數據庫連接"),
+        ("Query", "查詢(表名,欄位名,查詢條件)[查詢結果]",
+         "根據查詢條件$3，在指定的表名$1欄位名$2中查詢數據"),
+        ("Modify", "修改(表名,修改指令,修改條件)[True, False]",
+         "根據修改條件$3，設置修改指令$2，在指定的表名$1中修改數據"),
+        ("Add", "增加(表名,欄位名,增加指令)[True, False]",
+         "設置增加指令$3，在指定的表名$1欄位名$2中增加數據"),
+        ("Delete", "刪除(表名,刪除條件)[True, False]",
+         "根據刪除條件$2，在指定的表名$1中刪除數據"),
+        ("ExecSQL", "執行SQL語句(SQL命令)[True, False]",
+         "執行SQL語句$1命令"),
+        ("Disconnect", "斷開數據庫連接[True, False]", "斷開數據庫連接"),
+        ("GetError", "獲取最近發生的錯誤信息()[錯誤信息]",
+         "獲取最近發生的錯誤信息"),
+    )),
+    ("Oracle", "ORACLE資料庫插件", "Oracle.ini", (
+        ("Connect", "連接數據庫(服務器地址名,用戶名,密碼,數據庫名)[True, False]", "指定服務器地址$1，使用用戶名$2密碼$3連接到數據庫名$4"),
+        ("Query", "查詢(表名,欄位名,查詢條件)[查詢結果]",
+         "根據查詢條件$3，在指定的表名$1欄位名$2中查詢數據"),
+        ("Modify", "修改(表名,修改指令,修改條件)[True, False]",
+         "根據修改條件$3，設置修改指令$2，在指定的表名$1中修改數據"),
+        ("Add", "增加(表名,欄位名,增加指令)[True, False]",
+         "設置增加指令$3，在指定的表名$1欄位名$2中增加數據"),
+        ("Delete", "刪除(表名,刪除條件)[True, False]",
+         "根據刪除條件$2，在指定的表名$1中刪除數據"),
+        ("ExecSQL", "執行SQL語句(SQL命令)[True, False]",
+         "執行SQL語句$1命令"),
+        ("Disconnect", "斷開數據庫連接[True, False]", "斷開數據庫連接"),
+        ("GetError", "獲取最近發生的錯誤信息()[錯誤信息]",
+         "獲取最近發生的錯誤信息"),
+    )),
+    ("SQLServer", "SQL資料庫插件", "SQLServer.ini", (
+        ("Connect", "連接數據庫(服務器地址名,用戶名,密碼,數據庫名)[True, False]", "指定服務器地址$1，使用用戶名$2密碼$3連接到數據庫名$4"),
+        ("Query", "查詢(表名,欄位名,查詢條件)[查詢結果]",
+         "根據查詢條件$3，在指定的表名$1欄位名$2中查詢數據"),
+        ("Modify", "修改(表名,修改指令,修改條件)[True, False]",
+         "根據修改條件$3，設置修改指令$2，在指定的表名$1中修改數據"),
+        ("Add", "增加(表名,欄位名,增加指令)[True, False]",
+         "設置增加指令$3，在指定的表名$1欄位名$2中增加數據"),
+        ("Delete", "刪除(表名,刪除條件)[True, False]",
+         "根據刪除條件$2，在指定的表名$1中刪除數據"),
+        ("ExecSQL", "執行SQL語句(SQL命令)[True, False]",
+         "執行SQL語句$1命令"),
+        ("Disconnect", "斷開數據庫連接[True, False]", "斷開數據庫連接"),
+        ("GetError", "獲取最近發生的錯誤信息()[錯誤信息]",
+         "獲取最近發生的錯誤信息"),
+    )),
+    ("SQLite", "SQLite資料庫插件（本機替代，復刻追加）", "SQLite.ini", (
+        ("Connect", "連接數據庫(數據庫文件路徑,數據庫密碼)[True, False]", "指定SQLite文件路徑$1進行連接（本機替代，密碼忽略）"),
+        ("Query", "查詢(表名,欄位名,查詢條件)[查詢結果]",
+         "根據查詢條件$3，在指定的表名$1欄位名$2中查詢數據"),
+        ("Modify", "修改(表名,修改指令,修改條件)[True, False]",
+         "根據修改條件$3，設置修改指令$2，在指定的表名$1中修改數據"),
+        ("Add", "增加(表名,欄位名,增加指令)[True, False]",
+         "設置增加指令$3，在指定的表名$1欄位名$2中增加數據"),
+        ("Delete", "刪除(表名,刪除條件)[True, False]",
+         "根據刪除條件$2，在指定的表名$1中刪除數據"),
+        ("ExecSQL", "執行SQL語句(SQL命令)[True, False]",
+         "執行SQL語句$1命令"),
+        ("Disconnect", "斷開數據庫連接[True, False]", "斷開數據庫連接"),
+        ("GetError", "獲取最近發生的錯誤信息()[錯誤信息]",
+         "獲取最近發生的錯誤信息"),
+    )),
     ("GetSysInfo", "獲取系統信息(兼容老版本，不推薦使用)", "GetSysInfo.ini", (
         ("GetOSType", "得到操作系統類型[返回0:Win98, 1:WinNT/2000/XP]", "得到操作系統類型"),
         ("GetScreenResolutionX", "得到當前屏幕分辨率寬度[返回寬度]", "得到當前屏幕分辨率寬度"),
@@ -3596,6 +4271,11 @@ _PLUGINS = {
     "memory": _memory_plugin,
     "office": _office_plugin,
     "web": _web_plugin,
+    # 清單37C 資料庫插件（新版三支＋SQLite 本機替代）
+    "access": _db_plugin,
+    "oracle": _db_plugin,
+    "sqlserver": _db_plugin,
+    "sqlite": _db_plugin,
 }
 
 
@@ -3625,6 +4305,35 @@ PLUGIN_METHOD_ALIASES = {
 }
 
 
+# 清單31：插件標準介面（證據 evidence31_plugins_engine.md）
+# 原版 BSTR Get_Plugin_Description/Interpret_Template(LPSTR)：查表
+# 大小寫敏感精確比對，命中回原文、未命中回 ""、"" 描述回插件名、
+# "" 模板回 ""。BkgndColor/GetSysInfo 無 Interpret_Template。
+# 現版文字用 PLUGIN_UI 繁體版（原版 MFC 為 GBK 簡體原文，揭露）。
+_NO_TEMPLATE = {"bkgndcolor", "getsysinfo"}
+
+def plugin_standard_interface(name, method, arg):
+    """回傳標準介面結果；非標準介面回 None。"""
+    m = str(method).strip().lower()
+    if m not in ("get_plugin_description", "get_plugin_interpret_template"):
+        return None
+    pname = next((n for n, _c, _i, _m in PLUGIN_UI
+                  if n.lower() == str(name).strip().lower()), None)
+    if pname is None:
+        return None
+    if m == "get_plugin_interpret_template" and pname.lower() in _NO_TEMPLATE:
+        raise _unknown_method(pname, str(method))
+    arg = "" if arg is None else str(arg)
+    if arg == "":
+        return pname if m == "get_plugin_description" else ""
+    for n, _c, _i, methods in PLUGIN_UI:
+        if n != pname:
+            continue
+        for meth, signature, desc in methods:
+            if meth == arg:  # strcmp 精確比對（證實）
+                return signature if m == "get_plugin_description" else desc
+    return ""
+
 def call_plugin(engine, name, method, refs):
     """執行 Plugin.<name>.<method>(...)；refs 為 Ref 清單（.value 可讀寫）。
 
@@ -3638,13 +4347,18 @@ def call_plugin(engine, name, method, refs):
     handler = _PLUGINS.get(str(name).strip().lower())
     if handler is None:
         raise PluginError(
-            "未知的插件「%s」：本復刻版支援官方 17 個插件（Color 顏色/"
+            "未知的插件「%s」：本復刻版支援官方 20 個插件（Color 顏色/"
             "ColorEx 顏色增強/File 文件/Sys 系統/Window 窗口/Bkgnd 後台/"
             "BkgndColor 後台取色找色/Msg 信息提示/Media 多媒體/Encrypt 加解密/"
             "Console 控制台/Pic 圖像/Net 網絡/Memory 內存進程/Office 辦公文檔/"
-            "Web 網頁/GetSysInfo 獲取系統信息），第三方插件 DLL 無法直接載入"
+            "Web 網頁/GetSysInfo 獲取系統信息/Access、Oracle、SQLServer "
+            "資料庫，另有 SQLite 本機替代），第三方插件 DLL 無法直接載入"
             % name)
     refs = list(refs or [])
+    _std = plugin_standard_interface(
+        name, method, refs[0].value if refs else "")
+    if _std is not None:
+        return _std
     if str(method).strip().lower() in _REGION_METHODS:
         for r in refs[:8]:
             if isinstance(r.value, (int, float)) and abs(r.value) > 100000:
@@ -3653,6 +4367,14 @@ def call_plugin(engine, name, method, refs):
                     "巨量記憶體" % (name, method, r.value))
     while len(refs) < 12:
         refs.append(_DummyRef())
+    # 清單35：共用 handler（Sys/GetSysInfo、Bkgnd/BkgndColor）需知
+    # 實際插件名——兩者同名法原版行為不同（GetOSType 代碼、
+    # BkgndColor.GetPixelColor 回傳型別，見 evidence35）。
+    _prev_plugin = getattr(engine, "_qm_plugin_name", None)
+    try:
+        engine._qm_plugin_name = str(name).strip().lower()
+    except Exception:
+        pass
     try:
         return handler(engine, str(method), refs)
     except PluginError as e:
@@ -3666,3 +4388,8 @@ def call_plugin(engine, name, method, refs):
             struct.error) as e:
         raise PluginError("%s.%s 參數錯誤或執行失敗：%s"
                           % (name, method, e or type(e).__name__))
+    finally:
+        try:
+            engine._qm_plugin_name = _prev_plugin
+        except Exception:
+            pass

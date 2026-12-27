@@ -23,7 +23,14 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：內存進程Memory插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "內存進程Memory插件"
+// 內存進程 Memory 插件說明（安全版）
+// Memory 插件可讀寫其他進程的記憶體，例如
+// Plugin.Memory.Read32Bit(窗口句柄, 地址) 讀取 32 位元數值，
+// 也有 Read8Bit / Read16Bit / ReadString / Find32Bit 等。
+// 讀寫記憶體必須先知道正確地址，寫錯可能讓目標程式當掉，
+// 所以本示範只查詢前景窗口句柄，不讀寫任何記憶體。
+窗口句柄 = Plugin.Window.Foreground()
+TracePrint "前景窗口句柄：" & 窗口句柄
+TracePrint "窗口標題：" & Plugin.Window.GetText(窗口句柄)
+TracePrint "讀取寫法範例（已註解）：數值 = Plugin.Memory.Read32Bit(窗口句柄, &H400000)"
+TracePrint "安全示範：未讀寫記憶體。實作前請先確認地址與型別"

@@ -2,7 +2,7 @@
 """按鍵精靈9 — Python 復刻版 Step16（繁體中文介面、純 tkinter、套用原版 UI icon）。
 
 主視窗比照原版 2014 綠色主題：綠色標題橫幅、左 icon 直欄
-（我的腳本/錄製腳本/抓點抓色/快速引導/設置；原版雲腳本/找腳本/賣腳本為
+（我的腳本/錄製腳本/抓點抓色/快速引導/設置；原版買腳本/賣腳本為
 線上服務，本復刻版不做假功能，改放本機功能）、工具列照原版順序、
 腳本目錄＋腳本表格（有效/描述雙行/啟動熱鍵/中止熱鍵/修改時間）、
 快速引導頁、狀態列。腳本格式與原版 .Q 通用；執行引擎見 qm_engine.py。
@@ -41,7 +41,7 @@ from qm_editor import EditorWindow
 # Windows 125% 縮放時由系統整體放大，與原版影片量測一致。
 SETTINGS_DU_X = 1.5
 SETTINGS_DU_Y = 1.625
-SETTINGS_DIALOG_DU = (416, 268)      # DIALOG 237 外框（按鈕列 y245+18+邊距）
+SETTINGS_DIALOG_DU = (416, 270)      # DIALOG 237 外框 416x270DU（evidence31 §2.1）
 SETTINGS_NAV_DU = (1, 1, 93, 236)    # DIALOG 237 左導航 ListBox id1170
 SETTINGS_PAGE_DU = (102, 1, 307, 236)  # DIALOG 237 右頁 id1174
 
@@ -83,6 +83,10 @@ try:
     # Step15C：qmacro.ini 額外鍵 + STRING 未用訊息/篩選（qm_help）
     from qm_help import (qmacro_extra_apply, qmacro_extra_extract,
                          STRING_MESSAGES, tk_filetypes, show_update_reminder,
+                         show_compile_progress, show_download_progress,
+                         show_auto_upgrade_dialog,
+                         show_software_upgrade_dialog,
+                         show_browse_qmacro_dialog, show_webbrowser_dialog,
                          SENTENCE_COLOR_CATEGORIES, PROP_DESCRIPTIONS)
 except Exception:
     _show_about_dialog = None
@@ -96,6 +100,9 @@ except Exception:
     PROP_DESCRIPTIONS = {}
     tk_filetypes = None
     show_update_reminder = None
+    show_compile_progress = show_download_progress = None
+    show_auto_upgrade_dialog = show_software_upgrade_dialog = None
+    show_browse_qmacro_dialog = show_webbrowser_dialog = None
     SENTENCE_COLOR_CATEGORIES = ()
 try:
     import qm_icons
@@ -115,6 +122,7 @@ try:
                            QMACRO_CUSTOM_SECTION,
                            QMACRO_CUSTOM_TOOLS_SECTION,
                            qmacro_hotkeys, qmacro_state,
+                           pack_sys_hotkey,
                            qmacro_external_tools, qmacro_window_rect)
     try:
         from qm_script import parse_q_text, decode_text
@@ -130,6 +138,7 @@ except Exception as _e:
     QMACRO_CUSTOM_SECTION = "QM9Python"
     QMACRO_CUSTOM_TOOLS_SECTION = "QM9PythonTools"
     qmacro_state = qmacro_external_tools = qmacro_window_rect = None
+    pack_sys_hotkey = lambda vk, mod=0: 0  # noqa: E731
     parse_q_text = decode_text = None
 try:
     from qm_engine import QMEngine
@@ -191,14 +200,152 @@ def _qmacro_path():
 ALL_CATEGORY = "全部腳本"
 ROOT_CATEGORY = "未分類"
 VERSION_TEXT = "版本號：9.51 Python復刻 Step16"
-OFFICIAL_URL = "https://www.anjian.com"
-FORUM_URL = "https://bbs.anjian.com"
+# 清單32A：照原版 handler URL（evidence30 §4.2：官網 ShellExecute
+# tw.vrbrothers.com/qmacro、論壇 bbs.vrbrothers.com）；
+# www.anjian.com/bbs.anjian.com 僅見內嵌廣告 HTML，非 handler。
+OFFICIAL_URL = "http://tw.vrbrothers.com/qmacro"
+FORUM_URL = "http://bbs.vrbrothers.com"
 
 # Step14 工人G（影片4 video4_main.mp4 逐幀證據，見清單4_G.md）：
 # 底部跑馬燈兩句輪播（0-1s/5-7s/11s 與 2-4s/8-10s 交替，約每 3 秒換句，
 # 間隔為推定）；原文含全形驚嘆號。
 MARQUEE_MESSAGES = ("按鍵精靈2014繁體版發佈！", "支持WIN8系統錄製腳本哦！")
+# 清單34D：間隔 3000ms 由內嵌 BOTTOM_BAR_AD.HTM marqueeDelay=3000
+# 證實（非推定）；兩句文字為影片/遠端底部列內容，內嵌 HTML 三則
+# 廣告句（FLASH視頻教程/NT$160會員/遊戲加速工具）為另一版，保留現句。
 MARQUEE_INTERVAL_MS = 3000
+# 清單34D 底部列（原版無 CStatusBar/msctls_statusbar32；底部為
+# WebBrowser 廣告列 BOTTOM_BAR_AD.HTM，evidence34 §3）：左五連結
+# 官方教程/命令大全/知識庫/腳本/成為作者＋跑馬燈＋右 官網/論壇。
+# href 為原版內嵌 HTML 原文；本版前四改本機頁（降級明標），
+# 成為作者/官網/論壇照原 href 開啟。
+BOTTOM_BAR_LINKS = (
+    ("官方教程", "http://zy.anjian.com/videomanual/index.html"),
+    ("命令大全", "http://zy.anjian.com/index.php?action-category-catid-14"),
+    ("知識庫", "http://zy.anjian.com/index.php?action-study"),
+    ("腳本", "http://zy.anjian.com/index.php?action-script"),
+    ("成為作者", "http://www.anjian.com/sellscript/sellscript.html"),
+    ("官網", "http://tw.vrbrothers.com/qmacro"),
+    ("論壇", "http://bbs.vrbrothers.com"),
+)
+SELL_SCRIPT_URL = BOTTOM_BAR_LINKS[4][1]
+# 清單34D MENU 全表（17 個，evidence34 §3 逐項）：主視窗無選單列
+# （MENU 128 僅 NULL 佔位）；右鍵 156（選中）/157（空白）由
+# handler 0x467e90 依選取數載入；托盤 250；幫助 436；其餘屬
+# 編輯器/設計器/工具（139/158/159/209/214/256/264/348/355/447/
+# 473/570），不在主程式選單重複實作。本檔 ▾ 彈出選單為復刻追加
+# 入口（原版無），項目文字照原版 MENU/STRING，順序見 _build_menu。
+ORIGINAL_MENU_IDS = (128, 139, 156, 157, 158, 159, 209, 214, 250,
+                     256, 264, 348, 355, 436, 447, 473, 570)
+TRAY_MENU_ITEMS = ("顯示主視窗", "運行腳本", "關閉按鍵精靈")  # MENU 250
+HELP_MENU_ITEMS = ("幫助(&H)", "按鍵精靈官網", "按鍵精靈論壇",
+                   "關於 (&A)...")  # MENU 436（論壇後分隔線）
+# 清單34D DIALOG 163/1005（evidence34 §1）：163 為 CHILD 354x28DU
+# 窗格（隱藏 SysTabControl32 id1102「Tab1」90x10＋可見排序下拉
+# ComboBox id1215 152x125 CBS_SORT|CBS_DROPDOWN＋SS_ETCHEDVERT
+# 分隔線）；1005 為 POPUP 60x42DU 空彈窗（WS_CAPTION|WS_SYSMENU|
+# DS_MODALFRAME，無控件無標題）。兩者 .text 無模板建立引用、
+# 無 DLGINIT、STRING 163/1005 皆空，用途未解（疑舊版殘留/保護區
+# 建立），不做假 UI，僅記錄證據常數。
+DIALOG_163_EVIDENCE = {"size_du": (354, 28), "implemented": False,
+                       "controls": ((1102, "SysTabControl32", "Tab1"),
+                                    (1215, "ComboBox", "")),
+                       # 清單35D：MFC message map 全掃 id1215 無 handler、
+                       # 全表無 TCN_SELCHANGE/SELCHANGING handler；
+                       # id1102 兩 handler 分屬 DIALOG 597/149；
+                       # push 163 四處皆非模板建立。用途仍未解。
+                       "msgmap_handler_1215": None,
+                       "tcn_handler": None}
+DIALOG_1005_EVIDENCE = {"size_du": (60, 42), "implemented": False,
+                        "controls": (),
+                        # 清單35D：message map id1005 無 handler；
+                        # push 1005 三處皆控件 DDX，非模板建立。
+                        "msgmap_handler_1005": None}
+# 清單35D MENU 全表（17 個逐項 id/文字，evidence35 §5；分隔=id0
+# 空文字，子選單以巢狀 tuple 記）。主視窗無選單列（128 佔位）；
+# 156 尾空項 id0 為資源原樣（程式 ModifyMenu 32882 令腳本有效/
+# 無效因資源無此項而不顯示，見 evidence35）；158 無載入點疑殘留；
+# 264/447 無 message map handler；209 滑鼠熱鍵多無 handler
+# （動態處理推定）。現版右鍵/下拉順序與此表一致（測試驗證）。
+ORIGINAL_MENU_TABLE_35D = {
+    128: ((65535, "NULL"),),
+    139: ((32772, "語句下移"), (32773, "語句上移"), (32774, "語句刪除"),
+          (0, ""), (32862, "設置中斷點"), (0, ""), (57635, "剪下"),
+          (57634, "複製"), (57637, "貼上"), (0, ""), (57607, "列印")),
+    156: ((32810, "修改腳本"), (32811, "刪除腳本"),
+          (33009, "複製到當前分類"),
+          ("複製到分類", ((1000, "未分類"),)),
+          ("移動到分類", ((0, "未分類"),)),
+          (33015, "查看原始檔案"), (0, ""), (32884, "導出腳本"),
+          (32817, "製作按鍵小精靈"), (32814, "分享腳本源碼"),
+          (32885, "製作簡單遊腳本"), (32855, "製作加密腳本"), (0, ""),
+          (32857, "運行腳本"), (0, ""), (33008, "對比腳本"), (0, ""),
+          (32808, "刷新腳本列表"), (0, "")),
+    157: ((32809, "新建腳本"), (32812, "錄製腳本"), (32813, "導入腳本"),
+          (32883, "備份所有腳本"), (0, ""), (32815, "全部有效"),
+          (32816, "全部無效"), (0, ""), (32808, "刷新腳本列表")),
+    158: ((32772, "語句下移"), (32773, "語句上移"), (32774, "語句刪除"),
+          (0, ""), (57635, "剪下"), (57634, "複製"), (57637, "貼上"),
+          (0, ""), (57607, "列印")),
+    159: ((32865, "記錄鍵盤操作"), (32864, "記錄滑鼠點擊"),
+          (32769, "記錄滑鼠移動軌跡")),
+    209: (("鍵盤熱鍵", ((0, "Shift"), (1, "Ctrl"), (2, "Alt"), (0, ""))),
+          ("滑鼠熱鍵", ((32796, "左鍵按下"), (32797, "左鍵彈起"),
+                        (32798, "左鍵雙擊"), (0, ""), (32799, "右鍵按下"),
+                        (32800, "右鍵彈起"), (32801, "右鍵雙擊"), (0, ""),
+                        (32802, "中鍵按下"), (32803, "中鍵彈起"),
+                        (32804, "中鍵雙擊"), (0, ""),
+                        (32805, "滾輪向下滾動"), (32806, "滾輪向上滾動")))),
+    214: ((57642, "選擇所有"), (0, ""), (57635, "剪下"), (57634, "複製"),
+          (57637, "貼上"), (0, ""), (57643, "復原"), (57644, "重做"),
+          (0, ""), (33012, "全部展開"), (33013, "全部折疊"), (0, ""),
+          (33014, "批註"), (57636, "查找"), (57641, "查找並替換"),
+          (0, ""), (57607, "列印")),
+    250: ((32858, "顯示主視窗"),
+          ("運行腳本", ((65535, "請選擇要運行的腳本"),)),
+          (32859, "關閉按鍵精靈")),
+    256: ((32866, "大圖示"), (32867, "小圖示"), (32868, "列表"),
+          (32869, "詳細資訊")),
+    264: ((32870, "青銅級A型神盾（穩定性好）"), (32871, "青銅級B型神盾"),
+          (32872, "白銀級A型神盾"), (32873, "白銀級B型神盾"),
+          (32874, "黃金級A型神盾"),
+          (32875, "黃金級B型神盾（功能強大）")),
+    348: (("open", ((0, "這是open功能表的預留位置，保持這個字串儘量"
+                        "複雜，以免衝突"),)),
+          ("write", ((32996, "保存腳本"), (33016, "保存所有腳本"))),
+          ("publish", ((32884, "導出腳本"), (32817, "製作按鍵小精靈"),
+                       (32814, "分享腳本源碼"),
+                       (32885, "製作簡單遊腳本"),
+                       (32855, "製作加密腳本")))),
+    355: ((32998, "修改"), (33010, "新建"), (33062, "導出"),
+          (33011, "刪除"), (32999, "刷新")),
+    436: ((32820, "幫助(&H)"), (33060, "按鍵精靈官網"),
+          (33061, "按鍵精靈論壇"), (0, ""), (32784, "關於 (&A)...")),
+    447: ((33051, "使用按鍵精靈製作界面"), (33052, "選擇OCX界面..."),
+          (33053, "沒有設置界面")),
+    473: ((57635, "剪下(&T)"), (57634, "複製(&C)"), (57637, "貼上(&P)"),
+          (33035, "刪除(&D)"), (0, ""), (33065, "置於頂層"),
+          (33066, "置於底層"), (0, ""), (33071, "鎖定"),
+          (33072, "解鎖")),
+    570: ((33064, "查看腳本"), (0, ""), (57637, "粘帖"),
+          (57642, "全選")),
+}
+# 清單35D 主程式快捷鍵（原版無 ACCELERATOR 資源、選單文字無
+# \t 標記；F10 啟動見 DIALOG 182/STRING，Delete 刪腳本見
+# WM_KEYDOWN handler 0x428bf0 脈絡）。▾ 彈出選單為復刻追加。
+MAIN_SHORTCUTS_35D = (("F10", "運行選中腳本"), ("Delete", "刪除腳本"),
+                      ("雙擊", "修改腳本"), ("右鍵", "MENU 156/157"))
+# 清單35D 底部列內嵌跑馬燈三則（BOTTOM_BAR_AD.HTM 原文，
+# marqueeDelay=3000）；現版兩句為影片/遠端版，兩版並存明標，
+# 何者為準未解，不擅自換句。
+BOTTOM_BAR_MARQUEE_EMBEDDED = (
+    ("按鍵精靈FLASH視頻教程",
+     "http://zy.anjian.com/videomanual/index.html"),
+    ("只需NT$160元即可成為會員",
+     "http://ec.softking.com.tw/sale/index.asp?id=6274"),
+    ("超好用的遊戲加速工具",
+     "http://tw.vrbrothers.com/speeder/speeduptips.htm"),
+)
 # Step15（chang 要求）：範例腳本只以外部 .Q 存在 QMScript 資料夾
 # （專案 zip 內附、exe 不打包），代碼不寫死範例內容/清單/分類；
 # 分類由 QMScript 資料夾結構決定，QMScript 為空清單為空。
@@ -272,7 +419,7 @@ ABOUT_TEXT = """按鍵精靈9 — Python 復刻版 Step16
 以純 Python（tkinter/ctypes）復刻按鍵精靈9 的介面與腳本功能，
 UI icon 由原版程式靜態導出套用（image/），無插件，繁體中文介面，
 腳本與原版 .Q 格式通用。
-主視窗比照原版綠色主題；原版雲腳本/找腳本/賣腳本為線上服務，
+主視窗比照原版綠色主題；原版買腳本/賣腳本/會員為線上服務，
 本復刻版左欄改放本機功能（錄製腳本/抓點抓色/設置）。
 
 原版版本參考：9.51.11790
@@ -435,7 +582,7 @@ class MainWindow:
         self._build_body()
         self.refresh()
         # 啟動顯示快速引導或我的腳本，依設定（快速引導頁「不再顯示」）
-        # [MacroMgr] ActiveTab 還原（0寫腳本/1找腳本/2賣腳本/3會員，
+        # [MacroMgr] ActiveTab 還原（0寫腳本/1買腳本/2賣腳本/3會員，
         # 對應為推定；缺 qmacro.ini 時照舊寫腳本頁）
         _tab_pages = ("scripts", "find", "sell", "member")
         _active = int(self.settings.get("active_tab", 0) or 0)
@@ -613,7 +760,16 @@ class MainWindow:
 
     # ------------------------------------------------------------ 系統托盤
     def _init_tray(self):
-        """Windows 系統托盤；非 Windows/失敗時停用，不影響主視窗。"""
+        """Windows 系統托盤；非 Windows/失敗時停用，不影響主視窗。
+
+        原版行為（清單34D，handler 0x487530）：uID=1、tip=STRING
+        119「按鍵精靈」、callback 0x467；左鍵按下還原＋SW_RESTORE，
+        右鍵按下時視窗可見→還原、不可見→彈 MENU 250（顯示主
+        視窗/運行腳本▸分類▸腳本/關閉按鍵精靈）；最小化（lParam
+        非零）無條件 SW_MINIMIZE 後 SW_HIDE 到托盤。TrayIcon 已照
+        原版改為按下觸發＋右鍵分可見狀態（清單34 彙整修）；
+        minimize_to_tray 設定開關為復刻追加（原版無此 ini 鍵）。
+        """
         self.tray = None
         try:
             tray = TrayIcon(
@@ -624,7 +780,9 @@ class MainWindow:
                 get_scripts=lambda: [(os.path.basename(path), path)
                                      for path in sorted(self.scripts)],
                 on_run_script=lambda path: self.root.after(
-                    0, lambda: self.run_script(path)))
+                    0, lambda: self.run_script(path)),
+                is_visible=lambda: self.root.state()
+                not in ("withdrawn", "iconic"))
             if tray.start():
                 self.tray = tray
                 self.root.bind("<Unmap>", self._on_unmap)
@@ -738,10 +896,21 @@ class MainWindow:
                     "attach_view_mode": 0,
                     "step_in_hotkey": 145, "step_in_hotkey_mod": 0,
                     "step_over_hotkey": 145, "step_over_hotkey_mod": 4,
-                    # 清單9：STRING 62013 全局熱鍵五功能之全部有效/無效
-                    # （原版預設值無證據，未設定=0 不編造）
-                    "enable_all_hotkey": 0, "enable_all_hotkey_mod": 0,
-                    "disable_all_hotkey": 0, "disable_all_hotkey_mod": 0,
+                    # 清單37C 新版 qmacro.ini [SysHokey] EnableAll=
+                    # 393338/DisableAll=393337 預填（打包編碼推定
+                    # F11/F10+Ctrl+Shift，見 qm_script.pack_sys_hotkey；
+                    # 沒改修剪不寫 ini）
+                    "enable_all_hotkey": 122, "enable_all_hotkey_mod": 6,
+                    "disable_all_hotkey": 121, "disable_all_hotkey_mod": 6,
+                    # 清單37C 新版新增區段（MacroGuide/PatchUpdate/
+                    # ToolBarPublishActionID/EditScriptViewCodeColors
+                    # 6色/MacroViewSentenceColors 第13色，預設照新版
+                    # 隨附 ini，沒改不產生 ini）
+                    "macro_guide_hide": 0, "patch_check": 0,
+                    "publish_action_id": 1, "color_sentence_12": "#ffffff",
+                    "edit_color_0": "#000000", "edit_color_1": "#0000ff",
+                    "edit_color_2": "#008000", "edit_color_3": "#808080",
+                    "edit_color_4": "#316ac5", "edit_color_5": "#ffffff",
                     # Step15C qmacro.ini 額外鍵（主 exe ASCII 字串證據，
                     # 見 qm_help.QMACRO_EXTRA_KEYS；預設值無證據者取
                     # 關閉/空，不編造原版預設）
@@ -779,7 +948,7 @@ class MainWindow:
                 if key in ("script_dir", "theme", "backup_dir",
                            "last_backup_date", "editor_font_family",
                            "debug_last_watch_vars") \
-                        or key.startswith("color_"):
+                        or key.startswith(("color_", "edit_color_")):
                     settings[key] = value
                 else:
                     try:
@@ -816,6 +985,15 @@ class MainWindow:
                 settings["step_over_hotkey"], \
                     settings["step_over_hotkey_mod"] = \
                     hotkeys["step_over"][:2]
+            # 清單37C [SysHokey] EnableAll/DisableAll 打包值優先
+            # 於舊 [QM9Python] 自創鍵（遷移：存檔後自創鍵清除）
+            for _name in ("enable_all", "disable_all"):
+                _key = "EnableAll" if _name == "enable_all" \
+                    else "DisableAll"
+                if _has("SysHokey", _key) or _has("SysHotkey", _key):
+                    settings[_name + "_hotkey"], \
+                        settings[_name + "_hotkey_mod"] = \
+                        hotkeys[_name][:2]
             state = qmacro_state(self._qmacro_data)
             if _has("BeginnerHelpShow", "HelpShowState"):
                 settings["help_show"] = 1 if state["help_show"] else 0
@@ -859,8 +1037,6 @@ class MainWindow:
         "startup_hide",
         "default_run_once", "theme", "editor_autocomplete",
         "all_stop_hotkey", "all_stop_hotkey_mod",
-        "enable_all_hotkey", "enable_all_hotkey_mod",
-        "disable_all_hotkey", "disable_all_hotkey_mod",
         "login_user", "login_server", "login_auto", "login_remember")
 
     def _current_window_rect(self):
@@ -908,6 +1084,14 @@ class MainWindow:
         put("SysHokey", "StepOverHotkey", s.get("step_over_hotkey", 145))
         put("SysHokey", "StepOverHotkeyMod",
             s.get("step_over_hotkey_mod", 4))
+        # 清單37C 新版鍵名 [SysHokey] EnableAll/DisableAll 打包值
+        # （預設 393338/393337 經修剪不寫，沒改不產生 ini）
+        put("SysHokey", "EnableAll", pack_sys_hotkey(
+            s.get("enable_all_hotkey", 122),
+            s.get("enable_all_hotkey_mod", 6)))
+        put("SysHokey", "DisableAll", pack_sys_hotkey(
+            s.get("disable_all_hotkey", 121),
+            s.get("disable_all_hotkey_mod", 6)))
         if qmacro_extra_extract is not None:
             for _sec, _items in qmacro_extra_extract(s).items():
                 data.setdefault(_sec, {}).update(_items)
@@ -992,7 +1176,7 @@ class MainWindow:
         menubar = tk.Menu(self.root, font=FONT)
         file_menu = tk.Menu(menubar, tearoff=0, font=FONT)
         file_menu.add_command(label="新建腳本", command=self.new_script_action)
-        file_menu.add_command(label="導入腳本…", command=self.import_scripts)
+        file_menu.add_command(label="導入腳本", command=self.import_scripts)  # MENU 157 原文
         # Step15 chang 要求：導入鈕直接選檔；DIALOG 192 嚮導保留為次要入口不擋路
         file_menu.add_command(label="導入腳本（貼上內容）…",
                               command=self.import_scripts_wizard)
@@ -1050,22 +1234,25 @@ class MainWindow:
         self._rebuild_custom_tools_menu()
         menubar.add_cascade(label="工具", menu=tool_menu)
 
-        # MENU 436 原文順序/分隔線：幫助(&H)/按鍵精靈官網/按鍵精靈論壇/關於 (&A)...
+        # MENU 436 原文順序/分隔線（清單34D 逐項證實）：
+        # 幫助(&H)32820/按鍵精靈官網33060/按鍵精靈論壇33061/
+        # 分隔/關於 (&A)...32784；新手幫助/升級說明為復刻追加，
+        # 置原版四項之後，不插隊。
         help_menu = tk.Menu(menubar, tearoff=0, font=FONT)
-        help_menu.add_command(label="幫助(&H)", underline=3,
+        help_menu.add_command(label="幫助(&H)", underline=4,  # 清單35D：&H 的 H 在索引4
                               command=self.show_help)
         help_menu.add_command(label="按鍵精靈官網",
                               command=lambda: webbrowser.open(OFFICIAL_URL))
         help_menu.add_command(label="按鍵精靈論壇",
                               command=lambda: webbrowser.open(FORUM_URL))
-        # Step14K A接線：新手幫助（Help.exe）/升級說明（whatsnew）
+        help_menu.add_separator()
+        help_menu.add_command(label="關於 (&A)...", underline=5,
+                              command=self.show_about)
+        help_menu.add_separator()
         help_menu.add_command(label="新手幫助",
                               command=self.show_beginner_help)
         help_menu.add_command(label="升級說明",
                               command=self.show_whatsnew)
-        help_menu.add_separator()
-        help_menu.add_command(label="關於 (&A)...", underline=5,
-                              command=self.show_about)
         menubar.add_cascade(label="幫助", menu=help_menu)
         self._main_menu = menubar  # 原版無選單列，移入設置▾彈出
         self.root.configure(menu="")
@@ -1100,7 +1287,7 @@ class MainWindow:
         tabbar.pack(fill="x")
         self._tab_items = {}
         for key, text, icon in (("scripts", "寫腳本", "tab_write"),
-                                ("find", "找腳本", "tab_find"),
+                                ("find", "買腳本", "tab_find"),
                                 ("sell", "賣腳本", "tab_sell"),
                                 ("member", "會員", "tab_member")):
             img = self._icon(icon)
@@ -1111,6 +1298,14 @@ class MainWindow:
                             command=lambda k=key: self.show_page(k))
             btn.pack(side="left", padx=(6 if key == "scripts" else 2, 0),
                      pady=(4, 0))
+            # 清單32A tooltip 原文（STRING 32841/32974/32818 首行）
+            _tab_tip = {"find": "到網上購買你需要的腳本",
+                        "sell": "賣腳本",
+                        "member": "註冊用戶可以查看會員專區，"
+                                  "大量豐富的內容等著您！"}.get(key)
+            if _tab_tip:
+                btn.bind("<Enter>",
+                         lambda _e, t=_tab_tip: self._set_status(t))
             self._tab_items[key] = btn
         logo = tk.Frame(tabbar, bg=self.c_main)
         logo.pack(side="right", padx=16)
@@ -1147,12 +1342,12 @@ class MainWindow:
                  ("錄製", "main_record", 1, self.open_recorder,
                   "建立一個新的腳本並開始錄製滑鼠鍵盤操作"),
                  ("導入", "main_import", 1, self.import_scripts,
-                  "選擇 .Q 腳本檔案導入當前分類（可多選）"),
+                  "從本機導入一個腳本檔案"),  # STRING 32813（清單35D）
                  ("發佈", "main_publish", 1, None, "對腳本發佈"),
                  ("神盾", "main_shield", 1, self._shendun,
                   "啟動按鍵精靈保護系統，讓按鍵精靈不受其他程式攻擊"),
                  # STRING 33020 按鍵精靈學習資料（狀態列短提示）
-                 ("學習中心", "main_study", 1, self.show_help,
+                 ("學習中心", "main_study", 1, self.show_study_center,
                   "按鍵精靈學習資料")]
         self._banner_tools = []
         for text, icon, scale, func, tip in tools:
@@ -1201,7 +1396,8 @@ class MainWindow:
 
     # ------------------------------------------------ Step13 神盾
     def _shendun(self):
-        """神盾按鈕：下拉六型選單（MENU 264 原文，id 32870-32875）。"""
+        """神盾按鈕：離線降級六型選單（MENU 264 原文 id 32870-32875；
+        原版為 DIALOG 471 網頁選型，清單33）。"""
         if qm_shield is None or self._shield is None:
             messagebox.showerror(
                 "神盾", qm_shield.ERROR_TEXT % 2 if qm_shield else
@@ -1241,20 +1437,31 @@ class MainWindow:
         self.page_scripts = tk.Frame(body, bg="white")
         self.page_guide = tk.Frame(body, bg="white")
         self.page_find = self._build_online_page(
-            body, "找腳本",
-            # STRING 62028 免費按鍵精靈腳本 / 61936 腳本網提示原文
+            body, "買腳本",
+            # STRING 32841 tooltip/62028/61936 原文（61936 兩行照原文）
+            "到網上購買你需要的腳本\n"
             "免費按鍵精靈腳本\n"
-            "點擊這裡瀏覽按鍵精靈腳本網，可以直接從網站下載腳本。\n"
-            "原版「找腳本」為線上腳本庫服務。本復刻版本地降級："
+            "點擊這裡瀏覽按鍵精靈腳本網\n"
+            "可以直接從網站下載腳本\n"
+            "原版「買腳本」為線上腳本庫服務。本復刻版本地降級："
             "不連網、不假裝搜尋；可改用本機「腳本庫」查看 lib 命令庫，"
-            "或用右側屬性面板「快查」搜尋本機腳本。")
+            "或用右側屬性面板「快查」搜尋本機腳本。",
+            extra=(("瀏覽按鍵精靈網", self.show_browse_qmacro),))
         self.page_sell = self._build_online_page(
-            body, "賣腳本", "原版「賣腳本」為線上交易服務。本復刻版本地降級："
+            body, "賣腳本",
+            # STRING 32974 賣腳本原文
+            "賣腳本\n"
+            "原版「賣腳本」為線上交易服務。本復刻版本地降級："
             "不連網、不假裝上架；可透過「發佈」導出腳本或製作按鍵小精靈分享。")
         self.page_member = self._build_online_page(
-            body, "會員", "原版「會員」為線上帳號服務。本復刻版本地降級："
+            body, "會員",
+            # STRING 32818/61945 原文
+            "註冊用戶可以查看會員專區，大量豐富的內容等著您！\n"
+            "會員專區\n"
+            "原版「會員」為線上帳號服務。本復刻版免費開源、本地降級："
             "無需登錄，所有本機功能直接可用。",
-            extra=("登錄", self.open_login_dialog))  # DIALOG 426
+            extra=(("登錄", self.open_login_dialog),  # DIALOG 426
+                   ("會員功能", lambda: self.show_webbrowser(2))))
         for page in (self.page_scripts, self.page_guide, self.page_find,
                      self.page_sell, self.page_member):
             page.grid(row=0, column=0, sticky="nsew")
@@ -1279,9 +1486,14 @@ class MainWindow:
                   command=lambda: self.show_page("scripts")).pack(
                       side="left")
         if extra is not None:
-            tk.Button(row, text=extra[0], font=FONT, bg="white",
-                      relief="groove", bd=1, cursor="hand2",
-                      command=extra[1]).pack(side="left", padx=(10, 0))
+            # extra 為單一 (文字,函數) 或其 tuple（清單32A 多入口）
+            _extras = (extra,) if (len(extra) == 2
+                                   and isinstance(extra[0], str)
+                                   and callable(extra[1])) else extra
+            for _label, _func in _extras:
+                tk.Button(row, text=_label, font=FONT, bg="white",
+                          relief="groove", bd=1, cursor="hand2",
+                          command=_func).pack(side="left", padx=(10, 0))
         return page
 
     def open_login_dialog(self):
@@ -1523,6 +1735,9 @@ class MainWindow:
         self._build_prop_panel(paned)
 
     def _on_category_right_click(self, event):
+        # 原版 MENU 157 為腳本列表空白處右鍵（handler 0x467e90
+        # 選取數 0 時載入）；分類樹右鍵原版選單未證實，本版沿用
+        # 157 項目/順序為推定，不自創分類專用選單。
         iid = self.category_tree.identify_row(event.y)
         if iid:
             self.category_tree.selection_set(iid)
@@ -2261,7 +2476,9 @@ class MainWindow:
         show_command_help(self.root)
 
     def open_script_library(self):
-        """腳本庫：列 lib 命令庫與函數（原版底部連結）。"""
+        """腳本庫：列 lib 命令庫與函數（原版底部連結）。
+        清單32A：原版「資源庫」（STRING 33047/33050 會員增值服務
+        下載）為線上服務，本窗改顯示本機 lib 命令庫，明標本機降級。"""
         import re as _re
         win = tk.Toplevel(self.root)
         win.title("腳本庫 — 命令庫")
@@ -2299,6 +2516,12 @@ class MainWindow:
                         r"(?im)^\s*(?:Sub|Function)\s+([^\s(]+)", text):
                     tree.insert(parent, "end", text="",
                                 values=(func,))
+        tk.Label(win, font=FONT_SMALL, bg="white", fg="#666666",
+                 justify="left", wraplength=620, text=(
+                     "資源庫：會員增值服務功能，提供精品插件、命令庫等"
+                     "資源下載（STRING 33050）為原版線上服務；"
+                     "本復刻版改顯示本機 lib 命令庫（本機降級，"
+                     "不連線下載）。")).pack(anchor="w", padx=8, pady=(0, 4))
         bar = tk.Frame(win, bg="white")
         bar.pack(fill="x", padx=8, pady=(0, 8))
         tk.Label(bar, text="在腳本中以 Import \"lib/命令庫.qml\" 載入後呼叫函數。",
@@ -2477,7 +2700,9 @@ class MainWindow:
                  ("命令大全", "list_add", 1, self.open_command_help),
                  ("知識庫", "interface", 1, self.open_script_library),
                  ("腳本", "rail_script", 3, lambda: self.show_page("scripts")),
-                 ("成為作者", "home", 2, lambda: webbrowser.open(OFFICIAL_URL))]
+                 # 成為作者照 BOTTOM_BAR_AD.HTM href（清單34D）
+                 ("成為作者", "home", 2,
+                  lambda: webbrowser.open(SELL_SCRIPT_URL))]
         for text, icon, sub, func in links:
             img = self._icon(icon, subsample=sub)
             btn = tk.Button(bar, text=text, image=img,
@@ -2487,8 +2712,10 @@ class MainWindow:
                             activebackground=self.c_main,
                             activeforeground="white")
             btn.pack(side="left", padx=8, pady=9)  # Step14I 量測底欄44px
-        # Step14G：底部中央跑馬燈兩句輪播（影片4，約3秒換句，推定間隔）；
-        # 原版句前有燈泡圖示，本復刻無對應原圖，只顯示文字。
+        # 底部中央跑馬燈（BOTTOM_BAR_AD.HTM marquee，間隔
+        # marqueeDelay=3000 證實）；句前燈泡圖示 icon_06，本版
+        # 無對應原圖，只顯示文字。左五連結/右官網論壇照該 HTML
+        # 順序，前四改本機頁降級（見 BOTTOM_BAR_LINKS）。
         self.status = tk.Label(bar, text=MARQUEE_MESSAGES[self._marquee_index],
                                font=FONT_SMALL, bg=self.c_dark, fg="white",
                                anchor="center")
@@ -2939,6 +3166,29 @@ class MainWindow:
             choices.append((rel, os.path.join(self.script_dir, rel)))
         return choices
 
+    @staticmethod
+    def _script_menu_states(paths):
+        """清單35D MENU 156 啟用狀態（handler 0x467e90
+        EnableMenuItem 證據）：選中加密腳本（原版物件 +0x14；
+        本版以 .Qe/.qme 副檔名判）停用修改32810/分享32814/
+        小精靈32817/簡單遊32885/加密32855；選取數>1 停用分享；
+        對比33008 僅恰選2支且皆非加密才啟用。回傳 label->state。"""
+        def _enc(p):
+            return str(p).lower().endswith((".qe", ".qme"))
+        paths = list(paths or [])
+        encrypted = bool(paths) and _enc(paths[0])
+        states = {}
+        if encrypted:
+            for label in ("修改腳本", "分享腳本源碼", "製作按鍵小精靈",
+                          "製作簡單遊腳本", "製作加密腳本"):
+                states[label] = "disabled"
+        if len(paths) > 1:
+            states["分享腳本源碼"] = "disabled"
+        states["對比腳本"] = ("normal" if len(paths) == 2
+                              and not any(_enc(p) for p in paths)
+                              else "disabled")
+        return states
+
     def _on_list_right_click(self, event):
         # 證據：MENU 156（選中腳本）/ MENU 157（空白處），順序與文字照原版
         iid = self.script_list.identify_row(event.y)
@@ -2947,7 +3197,13 @@ class MainWindow:
             # 已多選（含此列）時保留選取，供「對比腳本」選 2 支右鍵對比
             if iid not in self.script_list.selection():
                 self.script_list.selection_set(iid)
-            menu.add_command(label="修改腳本", command=self.edit_selected)
+            _states = self._script_menu_states(
+                [self._row_paths.get(i) for i in
+                 self.script_list.selection()])
+            def _st(label):
+                return _states.get(label, "normal")
+            menu.add_command(label="修改腳本", command=self.edit_selected,
+                             state=_st("修改腳本"))
             menu.add_command(label="刪除腳本", command=self.delete_selected)
             menu.add_command(label="複製到當前分類",
                              command=self.copy_to_current_category)
@@ -2967,16 +3223,22 @@ class MainWindow:
             menu.add_separator()
             menu.add_command(label="導出腳本", command=self.export_script)
             menu.add_command(label="製作按鍵小精靈",
-                             command=self.make_package_action)
+                             command=self.make_package_action,
+                             state=_st("製作按鍵小精靈"))
             menu.add_command(label="分享腳本源碼",
-                             command=self.share_script_source)
+                             command=self.share_script_source,
+                             state=_st("分享腳本源碼"))
             menu.add_command(label="製作簡單遊腳本",
-                             command=self.make_jdyou_script)
-            menu.add_command(label="製作加密腳本", command=self.export_encrypted)
+                             command=self.make_jdyou_script,
+                             state=_st("製作簡單遊腳本"))
+            menu.add_command(label="製作加密腳本",
+                             command=self.export_encrypted,
+                             state=_st("製作加密腳本"))
             menu.add_separator()
             menu.add_command(label="運行腳本", command=self.run_selected)
             menu.add_separator()
-            menu.add_command(label="對比腳本", command=self.compare_scripts)
+            menu.add_command(label="對比腳本", command=self.compare_scripts,
+                             state=_st("對比腳本"))
             menu.add_separator()
             menu.add_command(label="刷新腳本列表", command=self.refresh)
         else:
@@ -3124,8 +3386,13 @@ class MainWindow:
         win.transient(self.root)
         if qm_icons is not None:
             qm_icons.set_window_icon(win, "app")
+        # DIALOG 184 id1127「請稍侯...」原文（原版連網頁面提示）；
+        # 本機降級明標不連網、以下為本機源碼
+        tk.Label(win, font=FONT, bg=COLOR_BG, text=(
+            "請稍侯...（原版連網頁面提示；本復刻版不連網，"
+            "以下為本機源碼）")).pack(anchor="w", padx=10, pady=(8, 0))
         tk.Label(win, text=os.path.basename(path), font=FONT_BOLD,
-                 bg=COLOR_BG).pack(anchor="w", padx=10, pady=(8, 4))
+                 bg=COLOR_BG).pack(anchor="w", padx=10, pady=(4, 4))
         text = tk.Text(win, font=FONT, wrap="none",
                        bg="white", relief="sunken", borderwidth=1)
         text.insert("1.0", source)
@@ -3211,16 +3478,31 @@ class MainWindow:
                        attachments=dict(getattr(qs, "attachments", {})
                                         or {}))
         except Exception as exc:
-            messagebox.showerror("製作簡單遊腳本",
-                                 "產生 qmn 失敗：%s" % exc,
-                                 parent=self.root)
+            # STRING 62160 原文＋細節（清單33）
+            messagebox.showerror(
+                "製作簡單遊腳本",
+                "出現問題，加密不成功。\n產生 qmn 失敗：%s" % exc,
+                parent=self.root)
             return
         self._set_status("已製作簡單遊腳本：%s" % target)
-        messagebox.showinfo(
-            "製作簡單遊腳本",
-            "成功生成簡單遊加密腳本(qmn格式)，是否打開腳本所在資料夾？\n"
-            "已輸出：%s\n（本復刻版自有封裝，未加密、與原版不互通）"
-            % target, parent=self.root)
+        # STRING 62129：原版成功後詢問開資料夾並 /select 選取
+        # （0x48aa70）；本版封裝未加密，降級說明一併顯示
+        if messagebox.askyesno(
+                "製作簡單遊腳本",
+                "成功生成簡單遊加密腳本(qmn格式)，是否打開腳本所在"
+                "資料夾？\n已輸出：%s\n（本復刻版自有封裝，未加密、"
+                "與原版不互通）" % target, parent=self.root):
+            folder = os.path.dirname(os.path.abspath(target))
+            try:
+                if sys.platform == "win32":
+                    subprocess.Popen(["explorer", "/select,",
+                                      os.path.abspath(target)])
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", folder])
+                else:
+                    subprocess.Popen(["xdg-open", folder])
+            except Exception:
+                pass
 
     def compare_scripts(self):
         # STRING 33008 對比當前選中的腳本；whatsnew 8.0 選中 2 個腳本
@@ -3853,10 +4135,9 @@ class MainWindow:
         clip_btn.pack(side="left", padx=4)
         file_btn = ttk.Button(bar, text="讀取腳本檔案", command=read_file)
         file_btn.pack(side="left", padx=4)
-        # 瀏覽按鍵網：原版 DIALOG 193 內嵌瀏覽器，本復刻版開系統瀏覽器（降級）
+        # 瀏覽按鍵網：DIALOG 193 本機降級對話框（不連線，見 qm_help）
         web_btn = ttk.Button(
-            bar, text="瀏覽按鍵網",
-            command=lambda: webbrowser.open(OFFICIAL_URL))
+            bar, text="瀏覽按鍵網", command=self.show_browse_qmacro)
         web_btn.pack(side="left", padx=4)
         import_btn = ttk.Button(bar, text="導 入 腳 本", command=do_import)
         import_btn.pack(side="right", padx=(4, 92))
@@ -4959,6 +5240,21 @@ class MainWindow:
                 history_version=elf.get("history_version"),
                 history_versions=elf.get("history_versions"),
                 icon_file=elf.get("icon_file"),
+                tray_icon_file=elf.get("tray_icon_file"),
+                background_image=elf.get("background_image"),
+                elf_type=elf.get("elf_type"),
+                # 清單44：ask_package 扁平欄位（support_trial/
+                # trial_time/show_message_page/ad_banner 等）原被
+                # 丟棄；與 show_elf_maker 的 extra_settings 合併傳入
+                extra_settings=dict(
+                    elf.get("extra_settings") or {},
+                    **{k: choice[k] for k in (
+                        "support_trial", "trial_time", "member_no_ads",
+                        "show_message_page", "ad_banner", "elf_category",
+                        "scheme_name", "elf_number", "script_tab")
+                       if k in choice},
+                    shield_ask=elf.get("shield_ask", 1),
+                    shield_default=elf.get("shield_default", 0)),
                 stop_hotkey=choice.get("stop_hotkey", 123),
                 stop_hotkey_mod=choice.get("stop_hotkey_mod", 0))
             # STRING 62038 恭喜您，小精靈製作成功！…是否打開資料夾
@@ -5217,7 +5513,7 @@ class MainWindow:
             return False
 
     def open_settings(self):
-        # 清單24：完全比照原版。DIALOG 237 外框 416x268DU、左導航
+        # 清單24：完全比照原版。DIALOG 237 外框 416x270DU、左導航
         # id1170 (1,1,93,236)、右頁 id1174 (102,1,307,236)、預設值
         # id3 (225,245,50,18)/確定 id1 (290,245)/取消 id2 (354,245)/
         # 設置使用幫助 id1210 (8,251,80,10)；DIALOG 238 五頁 77 控件
@@ -5387,8 +5683,8 @@ class MainWindow:
         _label(hotkeys, "熱鍵設定", 120, 147, 56, 12)
         # id1177 下拉 (31,376,85) + id1178 hotkey (118,376,93)
         _global_defs = (("中止全部腳本運行", "stop", (123, 0)),
-                        ("全部腳本有效", "enable_all", (0, 0)),
-                        ("全部腳本無效", "disable_all", (0, 0)),
+                        ("全部腳本有效", "enable_all", (122, 6)),
+                        ("全部腳本無效", "disable_all", (121, 6)),
                         ("單步調試熱鍵", "step_in", (145, 0)),
                         ("步過調試熱鍵", "step_over", (145, 4)))
         _global_values = {
@@ -5624,16 +5920,21 @@ class MainWindow:
         _section(update, "手動升級", 14, 113, 59, 231)
         _label(update, "您可以立即檢查更新，升級到最新版本。", 31, 130, 230, 11)
         _label(update, "查看更多資訊請訪問", 31, 143, 73, 10)
-        link = tk.Label(update, text="www.anjian.com", font=SFONT,
+        link = tk.Label(update, text="tw.vrbrothers.com", font=SFONT,
                         bg=COLOR_BG, fg="#0645ad", cursor="hand2",
                         anchor="w")
         _p(link, 105, 143, 80, 10)
         link.bind("<Button-1>", lambda _e: webbrowser.open(OFFICIAL_URL))
+        # 清單32A：檢查更新開 DIALOG 1003 軟體升級本機降級窗
+        # （不連線檢測；勾選回寫本頁 upgrade_var，確定時存 ini）
         _p(tk.Button(update, text="檢查更新", font=SFONT,
-                      command=lambda: (show_update_reminder(
-                          win, on_confirm=lambda: webbrowser.open(
-                              OFFICIAL_URL))
-                          if show_update_reminder is not None
+                      command=lambda: (
+                          show_software_upgrade_dialog(
+                              win, auto_check=upgrade_var.get(),
+                              on_auto_check=upgrade_var.set,
+                              on_official=lambda: webbrowser.open(
+                                  OFFICIAL_URL))
+                          if show_software_upgrade_dialog is not None
                           else webbrowser.open(OFFICIAL_URL))),
            201, 141, 52, 13)
 
@@ -5848,8 +6149,8 @@ class MainWindow:
             # 清單9：五功能預設（EndHotkey F12、有效/無效未設定、
             # StepIn ScrollLock、StepOver Mod=4，qmacro.ini 證據）
             for _key, _default in (("stop", (123, 0)),
-                                   ("enable_all", (0, 0)),
-                                   ("disable_all", (0, 0)),
+                                   ("enable_all", (122, 6)),
+                                   ("disable_all", (121, 6)),
                                    ("step_in", (145, 0)),
                                    ("step_over", (145, 4))):
                 _global_captures[_key].set(*_default)
@@ -5942,6 +6243,60 @@ class MainWindow:
 
     def show_help(self):
         show_text_dialog(self.root, "使用說明", HELP_TEXT)
+
+    def show_study_center(self):
+        """學習中心（STRING 32815/33020 按鍵精靈學習資料）：原版
+        線上學習服務，本復刻版改開本機使用說明，明標本機降級。"""
+        self._set_status("學習中心：原版為線上學習資料，本復刻版改開"
+                         "本機使用說明（本機降級，不連線）。")
+        show_text_dialog(
+            self.root, "學習中心",
+            "按鍵精靈學習資料\n學習中心\n\n"
+            "本機降級：原版學習中心為線上服務，本復刻版不連線，"
+            "以下為本機使用說明。\n\n" + HELP_TEXT)
+
+    # ---- 清單32A DIALOG 本機降級對話框（qm_help 實作）----
+    def show_browse_qmacro(self):
+        """DIALOG 193 瀏覽按鍵精靈網本機降級（不連線）。"""
+        if show_browse_qmacro_dialog is None:
+            return None
+        win = show_browse_qmacro_dialog(
+            self.root, on_official=lambda: webbrowser.open(OFFICIAL_URL))
+        center_window(win, self.root)
+        return win
+
+    def show_webbrowser(self, mode):
+        """DIALOG 471 通用 WebBrowser 四模式本機降級（不連線）：
+        0神盾/1購買/2會員功能/3退出。"""
+        if show_webbrowser_dialog is None:
+            return None
+        win = show_webbrowser_dialog(self.root, mode)
+        center_window(win, self.root)
+        return win
+
+    def show_compile_progress(self):
+        """DIALOG 376 編譯進度把手；進度由呼叫端真實回報。"""
+        if show_compile_progress is None:
+            return None
+        handle = show_compile_progress(self.root)
+        center_window(handle.win, self.root)
+        return handle
+
+    def show_download_progress(self):
+        """DIALOG 572 下載進度把手（本機降級，不連網下載）。"""
+        if show_download_progress is None:
+            return None
+        handle = show_download_progress(self.root)
+        center_window(handle.win, self.root)
+        return handle
+
+    def show_auto_upgrade(self):
+        """DIALOG 594 自動升級本機降級（不檢測不下載）。"""
+        if show_auto_upgrade_dialog is None:
+            return None
+        handle = show_auto_upgrade_dialog(self.root)
+        center_window(handle.win, self.root)
+        return handle
 
     def show_beginner_help(self):
         """新手幫助（Step14K A接線：qm_help.show_beginner_help，
@@ -6304,16 +6659,18 @@ class MainWindow:
                      bg=COLOR_BG).pack(anchor="w", padx=16, pady=3)
         tk.Label(win, text="版權所有  (C) 2001-2012  兄弟軟體  保留所有權利",
                  font=FONT, bg=COLOR_BG).pack(anchor="w", padx=16, pady=3)
-        for label, url in (("按鍵精靈網站：", "www.anjian.com"),
-                           ("兄弟軟體官網：", "www.vrbrothers.com")):
+        for label, text, url in (
+                ("按鍵精靈網站：", "tw.vrbrothers.com/qmacro", OFFICIAL_URL),
+                ("兄弟軟體官網：", "www.vrbrothers.com",
+                 "http://www.vrbrothers.com")):
             row = tk.Frame(win, bg=COLOR_BG)
             row.pack(anchor="w", padx=16, pady=3)
             tk.Label(row, text=label, font=FONT, bg=COLOR_BG).pack(side="left")
-            link = tk.Label(row, text=url, font=FONT, bg=COLOR_BG,
+            link = tk.Label(row, text=text, font=FONT, bg=COLOR_BG,
                             fg="#0645ad", cursor="hand2")
             link.pack(side="left")
             link.bind("<Button-1>",
-                      lambda _e, u=url: webbrowser.open("https://" + u))
+                      lambda _e, u=url: webbrowser.open(u))
         tk.Label(win, text="本復刻版為學習與相容用途，與原作者無關；"
                            "UI icon 由原版靜態導出，腳本與原版 .Q 通用。",
                  font=FONT_SMALL, bg=COLOR_BG, fg="#555555",

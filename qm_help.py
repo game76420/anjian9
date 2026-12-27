@@ -1673,6 +1673,17 @@ QMACRO_EXTRA_KEYS = (
      "exe 裸鍵名，區段推定 EditWndStatus"),
     ("Debug", "LastWatchVarList", "debug_last_watch_vars", "str",
      "exe 字串 Debug\\LastWatchVarList"),
+    # 清單37C 新版（2014）qmacro.ini 新增鍵（證據 newver REPORT
+    # §18 與隨附 qmacro.ini 原文；預填值見 qm_script 修剪預設，
+    # 沒改不產生 ini）。ProcessPriority/HotkeyMode/HotkeyBeep
+    # 已在上方 General 三鍵；EnableAll/DisableAll 在
+    # qm_script.qmacro_hotkeys（[SysHokey] 打包值）。
+    ("MacroGuide", "IsHideGuide", "macro_guide_hide", "int",
+     "新版 qmacro.ini [MacroGuide] IsHideGuide=0"),
+    ("PatchUpdate", "PatchCheck", "patch_check", "int",
+     "新版 qmacro.ini [PatchUpdate] PatchCheck=0"),
+    ("ToolBarPublishActionID", "PublishActionID", "publish_action_id",
+     "int", "新版 qmacro.ini [ToolBarPublishActionID] PublishActionID=1"),
 )
 
 # 普通視圖代碼顏色：exe 字串 MacroViewSentenceColors +
@@ -1684,6 +1695,37 @@ SENTENCE_COLOR_KEYS = (
     "color_label", "color_loop", "color_control", "color_sub",
 )
 SENTENCE_COLOR_SECTION = "MacroViewSentenceColors"
+# 清單37C 新版顏色區段：MacroViewSentenceColors 13 色（多
+# SentenceColorType12）、EditScriptViewCodeColors 6 色；新版
+# 隨附 ini 值為十進位 COLORREF（BGR，如 255=紅、16711680=藍），
+# 讀取時轉 #rrggbb，寫回維持本復刻版 RRGGBB 十六進位。
+EDIT_COLOR_KEYS = tuple("edit_color_%d" % i for i in range(6))
+EDIT_COLOR_SECTION = "EditScriptViewCodeColors"
+_COLOR_SECTIONS = (
+    (SENTENCE_COLOR_SECTION, "SentenceColorType",
+     SENTENCE_COLOR_KEYS + ("color_sentence_12",)),
+    (EDIT_COLOR_SECTION, "EditScriptViewCodeColorType", EDIT_COLOR_KEYS),
+)
+
+
+def _parse_ini_color(raw):
+    """ini 顏色值 → #rrggbb；接受 RRGGBB 十六進位（本復刻版）
+    與十進位 COLORREF BGR（新版隨附 ini）。無法解析回 None。"""
+    text = str(raw).strip().lstrip("#")
+    if len(text) == 6:
+        try:
+            int(text, 16)
+            return "#" + text.lower()
+        except ValueError:
+            pass
+    try:
+        value = int(float(text))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not 0 <= value <= 0xFFFFFF:
+        return None
+    return "#%02x%02x%02x" % (value & 0xFF, (value >> 8) & 0xFF,
+                               (value >> 16) & 0xFF)
 
 
 def qmacro_extra_apply(data, settings):
@@ -1734,18 +1776,16 @@ def qmacro_extra_apply(data, settings):
         else:
             settings[field] = str(raw)
         applied.append(field)
-    for index, field in enumerate(SENTENCE_COLOR_KEYS):
-        raw = lowered.get((SENTENCE_COLOR_SECTION.lower(),
-                           ("SentenceColorType%d" % index).lower()))
-        if raw is None:
-            continue
-        text = str(raw).strip().lstrip("#")
-        if len(text) == 6:
-            try:
-                int(text, 16)
-            except ValueError:
+    for section, prefix, fields in _COLOR_SECTIONS:
+        for index, field in enumerate(fields):
+            raw = lowered.get((section.lower(),
+                               ("%s%d" % (prefix, index)).lower()))
+            if raw is None:
                 continue
-            settings[field] = "#" + text.lower()
+            color = _parse_ini_color(raw)
+            if color is None:
+                continue
+            settings[field] = color
             applied.append(field)
     return applied
 
@@ -1764,11 +1804,12 @@ def qmacro_extra_extract(settings):
         else:
             continue
         out.setdefault(section, {})[key] = value
-    for index, field in enumerate(SENTENCE_COLOR_KEYS):
-        if field in settings:
-            out.setdefault(SENTENCE_COLOR_SECTION, {})[
-                "SentenceColorType%d" % index] = \
-                str(settings[field]).lstrip("#").upper()
+    for section, prefix, fields in _COLOR_SECTIONS:
+        for index, field in enumerate(fields):
+            if field in settings:
+                out.setdefault(section, {})[
+                    "%s%d" % (prefix, index)] = \
+                    str(settings[field]).lstrip("#").upper()
     return out
 
 
@@ -2014,3 +2055,624 @@ def show_update_reminder(parent, on_confirm=None):
                 on_escape=win.destroy, on_return=_ok)
     win.grab_set()
     return win
+
+
+# ============================================================ 清單32A
+# DIALOG 13 無對應（evidence31_dialogs_online.md §1/§3、analyze27_out
+# 逐控件 dump；原版僅靜態分析未執行）。376/572/594/1003/193/471 做
+# 本機降級對話框：原版標題/文字/DU 座標照模板換算（x 1DU=1.5px、
+# y 1DU=1.625px，MS Sans Serif 8pt/96DPI 基準，實際 px 隨字體/DPI
+# 變屬推定），WebBrowser 區明標本機降級、不連原版伺服器、不假裝
+# 載入/下載/檢測；本復刻版免費開源，本機功能直接可用。
+# 129/216/475（推定廣告條/WebBrowser 子窗格）與 163/1005
+# （用途未解）只留證據常數，不做假 UI。清單33C：229 證實為
+# 自定義界面宿主空窗格、593 證實為升級檢查等待窗（GIF 596），
+# 593 做本機降級窗（不連線檢測、不下載 ver10.xml）。
+DIALOG_DU_X = 1.5
+DIALOG_DU_Y = 1.625
+
+
+def dialog_du_rect(x, y, w=None, h=None):
+    """DIALOG 模板 DU 座標 → px (x, y, w, h)；w/h None 時回 None。"""
+    return (round(x * DIALOG_DU_X), round(y * DIALOG_DU_Y),
+            None if w is None else round(w * DIALOG_DU_X),
+            None if h is None else round(h * DIALOG_DU_Y))
+
+
+# 13 缺全表：status 證實/推定/未解；implemented=False 者不做假 UI。
+DIALOG_32A_EVIDENCE = {
+    129: {"size_du": (1920, 20), "title": "", "implemented": False,
+          "status": "推定：主視窗頂部 WebBrowser 廣告/公告條"
+                    "（id1182 全寬、id1103 按鈕、id1314 小瀏覽器，全隱藏）；"
+                    "確切用途/觸發未解，不做假 UI"},
+    163: {"size_du": (354, 28), "title": "", "implemented": False,
+          "status": "未解：TabControl id1102 隱藏＋ComboBox id1215＋分隔線，"
+                    "無標題無文字；清單33C 掃 .text 無 CDialog ctor/"
+                    "Create(163) 引用（push 163 皆非模板建立）；"
+                    "清單35D MFC message map 全掃 id1215 無 handler、"
+                    "全表無 TCN_SELCHANGE/SELCHANGING handler、"
+                    "id1102 兩 handler 分屬 DIALOG 597/149，"
+                    "疑舊版殘留模板（推定），不做假 UI"},
+    193: {"size_du": (398, 305), "title": "瀏覽按鍵精靈網",
+          "implemented": True,
+          "status": "證實：後退/前進/停止/刷新/首頁 47x18DU＋"
+                    "WebBrowser id1141 (0,237,398,68)DU；本機降級不連線"},
+    216: {"size_du": (534, 20), "title": "", "implemented": False,
+          "status": "推定：工具列 WebBrowser 條（id1103 按鈕＋"
+                    "id1254 WebBrowser 隱藏）；確切用途未解，不做假 UI"},
+    229: {"size_du": (16, 2), "title": "", "implemented": False,
+          "status": "證實：自定義界面宿主空窗格——主框架建立後"
+                    "MoveWindow(17,17,605,246)（0x43e120 Create(229)、"
+                    "0x43e146），605x246 與 DIALOG 266 群組句"
+                    "「界面最佳尺寸支援605X246像素」一致；現版設計器"
+                    "面板已承載此區，不另做假 UI"},
+    376: {"size_du": (187, 46), "title": "", "implemented": True,
+          "status": "證實：「正在編譯腳本，請耐心等候...」(13,9)DU＋"
+                    "ProgressBar id1273 (13,25,161,14)DU"},
+    471: {"size_du": (400, 267), "title": "按鍵精靈", "implemented": True,
+          "status": "證實：通用 WebBrowser id1155 (0,0,318,214)DU，"
+                    "神盾/購買/會員功能/退出四模式（evidence30 §2.3）；"
+                    "本機降級不連線"},
+    475: {"size_du": (206, 114), "title": "", "implemented": False,
+          "status": "推定：WebBrowser 子窗格（id1310＋隱藏 id1314）；"
+                    "用途未解，不做假 UI"},
+    572: {"size_du": (187, 46), "title": "", "implemented": True,
+          "status": "證實：「正在下載，請耐心等候...」(7,9)DU＋"
+                    "ProgressBar id1231 (7,25,173,14)DU；"
+                    "本機降級僅供本機工作進度，不連網下載"},
+    593: {"size_du": (187, 96), "title": "", "implemented": True,
+          "status": "證實：升級檢查等待窗——ctor 0x4796f0 push 593、"
+                    "控件 id1334 載入 GIF 資源 596（416x21）並依圖"
+                    "尺寸縮窗、SetTimer 1000ms、執行緒下載 "
+                    "ver10.xml 至 tmpver10.xml 後 PostMessage "
+                    "0x473/0x474（0x479870/0x479b30）；本機降級"
+                    "不連線檢測、不下載"},
+    594: {"size_du": (315, 185), "title": "自動升級", "implemented": True,
+          "status": "證實：已檢測到新版本句 id1005＋說明 Edit id1004＋"
+                    "下載進度/ProgressBar id1231＋取消 id1335；"
+                    "本機降級不檢測不下載"},
+    1003: {"size_du": (312, 193), "title": "軟體升級", "implemented": True,
+           "status": "證實：正在檢測句 id1005＋啟動時自動檢查升級 id1305＋"
+                     "說明 Edit id1004，升 級/下載進度初始隱藏、退 出 id2；"
+                     "本機降級不連線檢測"},
+    1005: {"size_du": (60, 42), "title": "", "implemented": False,
+           "status": "未解：空彈窗（0 控件，style 0x96c800c0）；"
+                     "清單33C 掃 .text push 1005 皆為控件 id1005 的"
+                     "DDX_Control（DIALOG 1000/594/1003 說明句），"
+                     "無模板建立引用；清單35D message map id1005 "
+                     "無 handler，不做假 UI"},
+}
+
+# 清單35D 廣告 schema 完整化（evidence35 §3；模板 .mt9 靜態分析，
+# 原版只靜態分析未執行）。第一階段分類元素名經 Blowfish 加密
+# 字串靜態解密證實（key "password"，解密 0x41f610）；根元素名
+# 程式不檢查（只遍歷子元素按分類名比對）。begintime/endtime
+# 兩端皆含已證實（now>endtime 或 now<begintime 才跳過，
+# 0x401e17-0x401e4d）；任一為空保留該筆。XML 編碼/日期格式
+# 未解。本復刻版不連線、不抓 adurl，僅本機降級呈現；
+# 清單44 已併入 qm_runner：只認根子元素六分類、逐類選筆/
+# 本機降級呈現、有效期狀態分開記錄（evidence44_ad_message）。
+AD_SCHEMA_35D = {
+    "source_url": "http://ad.vrbrothers.com/qmacro/v9/cht/ad-mymacro.xml",
+    "local_dir": "adcon\\",
+    "root_element_checked": False,
+    "categories": (
+        {"type": 0, "element": "pop", "attrs": ("url",),
+         "pick": "random", "use": "彈出廣告視窗"},
+        {"type": 1, "element": "banner", "attrs": ("url",),
+         "pick": "random", "use": "橫幅廣告下載/顯示"},
+        {"type": 2, "element": "bro_ads", "attrs": ("desc", "clickurl"),
+         "pick": "sequential", "use": "文字條廣告"},
+        {"type": 3, "element": "newswndad",
+         "attrs": ("newswndurl", "title"), "pick": "random",
+         "use": "新聞視窗廣告（title 作視窗名）"},
+        {"type": 4, "element": "othersoft",
+         "attrs": ("downloadurl", "title", "ver"), "pick": "first",
+         "use": "其他軟體/更新下載（ver atoi 比對）"},
+        {"type": 5, "element": "staticad", "attrs": ("adurl",),
+         "pick": "first", "use": "第二階段 XML 來源"},
+    ),
+    "common_attrs": ("begintime", "endtime"),
+    "validity": "begintime<=now<=endtime（兩端皆含，證實）；"
+                "任一為空保留（證實）；日期格式/無法解析行為未解",
+    "stage2": {"parent": "ads", "item": "ad",
+               "child_text": {"title": "desc", "curl": "clickurl"},
+               "note": "ad/title、ad/curl 子元素文字轉寫為 bro_ads "
+                       "的 desc/clickurl 屬性後顯示（模板專屬）"},
+    "encoding": "未解（模板無 encoding 字串）",
+    "local_downgrade": "不連線、不抓 adurl；本機 XML 降級呈現明標",
+    "implemented_list44": "qm_runner parse_ad_xml/select_ad_items/"
+                          "ad_time_status/load_ad_items 已實作六分類",
+}
+
+# 清單35D 留言 schema（evidence35 §4）：主程式 ShowMessagePage
+# 方案鍵預設 0；模板 DIALOG 154「留言」僅 WebBrowser id1059，
+# 成員 +0x90 空→彈 STRING 62055「請先註冊本軟體再使用！」，
+# 非空→Navigate 留言頁（無 query），載入後把成員值寫入頁面
+# 元素 arg 的 value 屬性。成員填入端/語意（推定小精靈編號/
+# 註冊身分）未證實。本版不連線，本機留言降級明標。
+MESSAGE_SCHEMA_35D = {
+    "scheme_key": "ShowMessagePage",
+    "scheme_default": 0,
+    "dialog": 154,
+    "url": "http://c.nishuoa.com/vrb/leaveword.aspx",
+    "arg_element": "arg",
+    "arg_attribute": "value",
+    "register_text": "請先註冊本軟體再使用！",
+    "member": "+0x90 CString（ctor 初始化空字串；填入端未解）",
+    "local_downgrade": "不連線；本機留言降級明標",
+    "register_gate_list44": "無編號/註冊身分時頁內明標 62055 與"
+                            "原版不載入差異，不阻擋本機留言",
+}
+
+# 線上服務原版 STRING 原文（evidence31 §3.1/§3.2；tooltip\n短名）。
+ONLINE_ORIGINAL_TEXTS = {
+    32815: "學習中心\n學習中心",
+    32818: "註冊用戶可以查看會員專區，大量豐富的內容等著您！\n會員",
+    32841: "到網上購買你需要的腳本\n買腳本",
+    32974: "賣腳本\n賣腳本",
+    33020: "按鍵精靈學習資料\n學習中心",
+    33047: "資源庫\n資源庫",
+    33050: "會員增值服務功能，提供精品插件、命令庫等資源下載\n資源庫",
+    61936: "點擊這裡瀏覽按鍵精靈腳本網\n可以直接從網站下載腳本",
+    61945: "會員專區",
+    62028: "免費按鍵精靈腳本",
+}
+
+# DIALOG 471 四模式原版 URL（evidence30 §2.3）：僅作證據記錄，
+# 本復刻版絕不自動連線/載入；local 為本機降級說明（復刻追加）。
+WEBBROWSER_471_MODES = (
+    {"mode": 0, "name": "神盾",
+     "original_url": "http://zy.anjian.com/soft/anjian/"
+                     "anjianshieldV1-cht.php",
+     "local": "原版此窗載入神盾選型網頁。本復刻版神盾改為本機"
+              "用戶態降級（主視窗「神盾」選單選型），不連原版伺服器。"},
+    {"mode": 1, "name": "購買",
+     "original_url": "http://zy.anjian.com/soft/anjian/"
+                     "anjiannotice-cht.php?page=purchase",
+     "local": "原版此窗載入購買頁面。本復刻版為免費開源復刻，"
+              "無需購買、不連原版伺服器，所有本機功能直接可用。"},
+    {"mode": 2, "name": "會員功能",
+     "original_url": "http://zy.anjian.com/soft/anjian/"
+                     "anjiannotice-cht.php?page=function",
+     "local": "原版此窗載入會員功能頁面（會員專區）。本復刻版"
+              "免費開源、無會員限制，不連原版伺服器，"
+              "所有本機功能直接可用。"},
+    {"mode": 3, "name": "退出",
+     "original_url": "http://zy.anjian.com/soft/anjian/"
+                     "anjianquit-cht.php",
+     "local": "原版退出時此窗載入退出頁面。本復刻版不連原版"
+              "伺服器；關閉此窗即可，不影響本機功能。"},
+)
+
+_DIALOG_FONT = ("微軟正黑體", 9)   # 原版 MS Sans Serif 8pt 對應字級（推定）
+
+
+def _dialog_window(parent, title, size_du):
+    import tkinter as tk
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.resizable(False, False)
+    win.transient(parent)
+    width, height = dialog_du_rect(*size_du)[:2]
+    win.geometry("%dx%d" % (width, height))
+    win._qm_widgets = {}
+    return win
+
+
+def _dialog_place(widget, rect_du):
+    px, py, pw, ph = dialog_du_rect(*rect_du)
+    widget.place(x=px, y=py, width=pw, height=ph)
+    return widget
+
+
+class ProgressDialogHandle:
+    """376/572/594 進度窗把手：進度由呼叫端真實工作回報，
+    本把手不自動遞增、不假裝編譯/下載。"""
+
+    def __init__(self, win, bar, label=None, value_label=None):
+        self.win = win
+        self.bar = bar
+        self.label = label
+        self.value_label = value_label
+
+    def set_progress(self, value):
+        value = max(0, min(100, float(value)))
+        self.bar.configure(value=value)
+        if self.value_label is not None:
+            # 值格式原版無證據（id1336 動態填），百分比為推定
+            self.value_label.configure(text="%d%%" % round(value))
+        return value
+
+    def set_text(self, text):
+        if self.label is not None:
+            self.label.configure(text=text)
+
+    def close(self):
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+
+
+def _show_progress_dialog(parent, dialog_id, text, label_rect, bar_rect):
+    import tkinter as tk
+    from tkinter import ttk
+    info = DIALOG_32A_EVIDENCE[dialog_id]
+    win = _dialog_window(parent, info["title"], info["size_du"])
+    label = tk.Label(win, text=text, font=_DIALOG_FONT, anchor="w")
+    _dialog_place(label, label_rect)
+    bar = ttk.Progressbar(win, orient="horizontal", mode="determinate",
+                          maximum=100, value=0)
+    _dialog_place(bar, bar_rect)
+    win._qm_widgets.update({"label": label, "bar": bar})
+    win.bind("<Escape>", lambda _e: win.destroy())
+    return ProgressDialogHandle(win, bar, label)
+
+
+def show_compile_progress(parent):
+    """DIALOG 376 編譯進度（187x46DU，無標題）：原版文字/座標照
+    模板；進度須由呼叫端以 handle.set_progress(0-100) 真實回報，
+    完成後 handle.close()，不自動假裝編譯。"""
+    return _show_progress_dialog(
+        parent, 376, "正在編譯腳本，請耐心等候...",
+        (13, 9, 161, 8), (13, 25, 161, 14))
+
+
+def show_download_progress(parent):
+    """DIALOG 572 下載進度（187x46DU，無標題）：本機降級僅供
+    本機工作（如本機檔案處理）進度顯示，不連網下載、不假裝下載；
+    進度由呼叫端真實回報。原版下載失敗句 STRING 62349
+    「網路連接失敗，無法下載，請確定您可以上網，稍後重試。」
+    本復刻版不連線故不觸發。"""
+    return _show_progress_dialog(
+        parent, 572, "正在下載，請耐心等候...",
+        (7, 9, 173, 8), (7, 25, 173, 14))
+
+
+def show_auto_upgrade_dialog(parent, on_cancel=None):
+    """DIALOG 594 自動升級（315x185DU）：原版標題/文字/座標照
+    模板；本機降級明標未連線檢測、未下載補丁，不假裝已檢測到
+    新版本（首句為原版模板原文）。取消鈕關窗並回呼 on_cancel。"""
+    import tkinter as tk
+    from tkinter import ttk
+    win = _dialog_window(parent, "自動升級", (315, 185))
+    head = tk.Label(win, font=_DIALOG_FONT, anchor="w",
+                    text="已檢測到新版本，開始下載補丁並升級到最新版本。")
+    _dialog_place(head, (7, 5, 194, 9))
+    note = tk.Text(win, font=_DIALOG_FONT, wrap="word",
+                   relief="sunken", borderwidth=1)
+    note.insert("1.0",
+                "本機降級：本復刻版未連線檢測新版本、未下載任何補丁，"
+                "上方為原版 DIALOG 594 模板原文，僅還原版面。\n"
+                "本復刻版為免費開源的本機復刻，不連原版伺服器、"
+                "不自動升級；如需查看原版資訊，請自行前往官網。")
+    note.configure(state="disabled")
+    _dialog_place(note, (7, 16, 301, 133))
+    prog_label = tk.Label(win, text="下載進度：", font=_DIALOG_FONT,
+                          anchor="w")
+    _dialog_place(prog_label, (7, 153, 44, 8))
+    value_label = tk.Label(win, text="", font=_DIALOG_FONT, anchor="w")
+    _dialog_place(value_label, (47, 153, 87, 9))
+    bar = ttk.Progressbar(win, orient="horizontal", mode="determinate",
+                          maximum=100, value=0)
+    _dialog_place(bar, (7, 167, 149, 8))
+
+    def _cancel():
+        win.destroy()
+        if on_cancel is not None:
+            on_cancel()
+    cancel_btn = tk.Button(win, text="取消", font=_DIALOG_FONT,
+                           command=_cancel)
+    _dialog_place(cancel_btn, (243, 160, 56, 15))
+    win._qm_widgets.update({"head": head, "note": note, "bar": bar,
+                            "value_label": value_label,
+                            "cancel": cancel_btn})
+    dialog_keys(win, [cancel_btn], focus=cancel_btn, on_escape=_cancel)
+    return ProgressDialogHandle(win, bar, head, value_label)
+
+
+def show_software_upgrade_dialog(parent, auto_check=True,
+                                 on_auto_check=None, on_official=None):
+    """DIALOG 1003 軟體升級（312x193DU）：原版標題/文字/座標照
+    模板，升 級 id1232 與下載進度/ProgressBar 初始隱藏照模板
+    （本機降級永不顯示，因未連線檢測、不假裝有新版）。
+    啟動時自動檢查升級勾選回呼 on_auto_check(bool) 存設定；
+    官網鈕為本機降級追加（原版無此鈕），點擊才回呼 on_official。"""
+    import tkinter as tk
+    from tkinter import ttk
+    win = _dialog_window(parent, "軟體升級", (312, 193))
+    head = tk.Label(win, font=_DIALOG_FONT, anchor="w",
+                    text="正在檢測最新版本，請稍候...")
+    _dialog_place(head, (8, 7, 194, 9))
+    auto_var = tk.BooleanVar(value=bool(auto_check))
+
+    def _toggle():
+        if on_auto_check is not None:
+            on_auto_check(bool(auto_var.get()))
+    auto_check_btn = tk.Checkbutton(
+        win, text="啟動時自動檢查升級", font=_DIALOG_FONT,
+        variable=auto_var, command=_toggle, anchor="w", bd=0,
+        highlightthickness=0)
+    _dialog_place(auto_check_btn, (219, 6, 88, 10))
+    note = tk.Text(win, font=_DIALOG_FONT, wrap="word",
+                   relief="sunken", borderwidth=1)
+    note.insert("1.0",
+                "本機降級：本復刻版不連線檢測最新版本、不下載升級檔，"
+                "上方為原版 DIALOG 1003 模板原文，僅還原版面。\n"
+                "本復刻版為免費開源的本機復刻，不連原版伺服器；"
+                "「啟動時自動檢查升級」僅保存設定，不實際連線檢查。\n"
+                "如需查看原版資訊，請點「官網」自行前往。")
+    note.configure(state="disabled")
+    _dialog_place(note, (8, 19, 295, 138))
+    # 初始隱藏控件照模板建立但不 place（原版檢測到新版才顯示）
+    upgrade_btn = tk.Button(win, text="升 級", font=_DIALOG_FONT,
+                            state="disabled")
+    prog_label = tk.Label(win, text="下載進度：", font=_DIALOG_FONT)
+    value_label = tk.Label(win, text="", font=_DIALOG_FONT)
+    bar = ttk.Progressbar(win, orient="horizontal", mode="determinate",
+                          maximum=100, value=0)
+    official_btn = tk.Button(
+        win, text="官網", font=_DIALOG_FONT,
+        command=lambda: on_official() if on_official else None,
+        state="normal" if on_official else "disabled")
+    _dialog_place(official_btn, (182, 168, 56, 18))
+    exit_btn = tk.Button(win, text="退 出", font=_DIALOG_FONT,
+                         command=win.destroy)
+    _dialog_place(exit_btn, (247, 168, 56, 18))
+    win._qm_widgets.update({
+        "head": head, "auto_check": auto_check_btn, "note": note,
+        "upgrade_hidden": upgrade_btn, "prog_label_hidden": prog_label,
+        "value_label_hidden": value_label, "bar_hidden": bar,
+        "official": official_btn, "exit": exit_btn})
+    dialog_keys(win, [auto_check_btn, official_btn, exit_btn],
+                focus=exit_btn, on_escape=win.destroy)
+    return win
+
+
+def show_upgrade_wait_dialog(parent):
+    """DIALOG 593 升級檢查等待窗（187x96DU，無標題，單一
+    Static id1334 (16,27,21,11)DU）：原版載入 GIF 596 動畫
+    （416x21px）並依圖縮窗、背景下載 ver10.xml 檢測升級。
+    本機降級明標不連線檢測、不下載、不假裝等待結果；動畫區
+    以文字佔位（不內嵌原版 GIF 資源）。"""
+    import tkinter as tk
+    win = _dialog_window(parent, "", (187, 96))
+    label = tk.Label(win, font=_DIALOG_FONT, anchor="w",
+                     text="本機降級：原版此窗顯示升級檢查動畫並連線"
+                          "檢測新版本。\n本復刻版不連原版伺服器、"
+                          "不下載升級資訊，\n所有本機功能直接可用。",
+                     justify="left")
+    _dialog_place(label, (7, 7, 173, 48))
+    close_btn = tk.Button(win, text="關閉", font=_DIALOG_FONT,
+                          command=win.destroy)
+    _dialog_place(close_btn, (68, 68, 50, 18))   # 降級追加，原版無此鈕
+    win._qm_widgets.update({"label": label, "close": close_btn})
+    dialog_keys(win, [close_btn], focus=close_btn, on_escape=win.destroy)
+    return win
+
+
+def _webbrowser_degrade_panel(parent, rect_du, text):
+    """WebBrowser 區本機降級面板：明標不連線、不載入原版頁面。"""
+    import tkinter as tk
+    panel = tk.Frame(parent, bg="white", relief="sunken", borderwidth=1)
+    _dialog_place(panel, rect_du)
+    tk.Label(panel, text=text, font=_DIALOG_FONT, bg="white",
+             wraplength=max(200, dialog_du_rect(0, 0, rect_du[2])[2] - 24),
+             justify="left", anchor="nw").pack(
+                 anchor="nw", padx=12, pady=12)
+    return panel
+
+
+def show_browse_qmacro_dialog(parent, on_official=None):
+    """DIALOG 193 瀏覽按鍵精靈網（398x305DU）：工具列五鈕照模板
+    座標（後退1/前進49/停止97/刷新145/首頁193，47x18DU）；
+    WebBrowser id1141 模板 (0,237,398,68)DU，推定原版執行期
+    動態撐滿工具列下方，本機降級面板比照撐滿並明標不連線。
+    後退/前進/停止/刷新無內嵌瀏覽器故停用；首頁回降級說明；
+    官網鈕為降級追加，點擊才回呼 on_official 開系統瀏覽器。"""
+    import tkinter as tk
+    win = _dialog_window(parent, "瀏覽按鍵精靈網", (398, 305))
+    buttons = {}
+    for label, x in (("後退", 1), ("前進", 49), ("停止", 97),
+                     ("刷新", 145), ("首頁", 193)):
+        btn = tk.Button(win, text=label, font=_DIALOG_FONT,
+                        state="normal" if label == "首頁" else "disabled")
+        _dialog_place(btn, (x, 1, 47, 18))
+        buttons[label] = btn
+    panel = _webbrowser_degrade_panel(
+        win, (0, 21, 398, 284),
+        "本機降級：原版此區為內嵌 WebBrowser 瀏覽按鍵精靈網。\n"
+        "本復刻版不內嵌瀏覽器、不連原版伺服器、不假裝載入網頁；"
+        "後退/前進/停止/刷新因此停用。\n"
+        "本復刻版為免費開源的本機復刻，本機功能直接可用；"
+        "如需瀏覽官網，請點下方按鈕以系統瀏覽器開啟。")
+    official_btn = tk.Button(
+        panel, text="以系統瀏覽器開啟官網", font=_DIALOG_FONT,
+        command=lambda: on_official() if on_official else None,
+        state="normal" if on_official else "disabled")
+    official_btn.pack(anchor="w", padx=12)
+    close_btn = tk.Button(win, text="關閉", font=_DIALOG_FONT,
+                          command=win.destroy)
+    _dialog_place(close_btn, (341, 1, 47, 18))   # 降級追加，原版無此鈕
+    win._qm_widgets.update({"buttons": buttons, "panel": panel,
+                            "official": official_btn, "close": close_btn})
+    dialog_keys(win, [buttons["首頁"], official_btn, close_btn],
+                focus=close_btn, on_escape=win.destroy)
+    return win
+
+
+def show_webbrowser_dialog(parent, mode=0):
+    """DIALOG 471 通用 WebBrowser（400x267DU，標題「按鍵精靈」）
+    四模式：0神盾/1購買/2會員功能/3退出（evidence30 §2.3）。
+    WebBrowser id1155 模板 (0,0,318,214)DU，推定原版執行期
+    動態撐滿，本機降級面板比照撐滿並明標不連線、不載入原版
+    URL（URL 僅存 WEBBROWSER_471_MODES 證據常數）。"""
+    import tkinter as tk
+    if mode not in (0, 1, 2, 3):
+        raise ValueError("DIALOG 471 模式須為 0-3：%r" % (mode,))
+    info = WEBBROWSER_471_MODES[mode]
+    win = _dialog_window(parent, "按鍵精靈", (400, 267))
+    panel = _webbrowser_degrade_panel(
+        win, (0, 0, 400, 238),
+        "本機降級（%s）：%s" % (info["name"], info["local"]))
+    close_btn = tk.Button(win, text="關閉", font=_DIALOG_FONT,
+                          command=win.destroy)
+    _dialog_place(close_btn, (343, 242, 50, 18))  # 降級追加，原版無此鈕
+    win._qm_widgets.update({"panel": panel, "close": close_btn,
+                            "mode": mode, "mode_name": info["name"]})
+    dialog_keys(win, [close_btn], focus=close_btn, on_escape=win.destroy)
+    return win
+
+
+# ---------------------------------------------------------------- 命令庫 HTML 幫助
+# 清單37C：新版 lib 新增 9 支 .html 幫助檔（REPORT §5）；本復刻版
+# 不複製原版 html，改由現有 lib/*.qml 即時產生繁體 HTML 幫助頁
+# （函數名/參數/前方 // 註解/[Comment] 說明），寫到本機暫存後以
+# 系統瀏覽器開啟。加密命令庫（自有格式）經 decode_text 解密後
+# 同樣列函數；密碼模式未給密碼者只列檔名並明標無法解析。
+
+def _default_lib_dir():
+    import os
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+
+
+def collect_lib_help(lib_dir=None):
+    """掃 lib 目錄 .qml → [{name,path,comment,encrypted,error,
+    functions:[{kind,name,params,doc}]}]（依檔名排序）。"""
+    import os
+    import re
+    try:
+        from qm_script import decode_text, is_encrypted_qml
+    except Exception:
+        decode_text = is_encrypted_qml = None
+    folder = lib_dir or _default_lib_dir()
+    libs = []
+    if not os.path.isdir(folder):
+        return libs
+    for name in sorted(os.listdir(folder)):
+        if not name.lower().endswith(".qml"):
+            continue
+        path = os.path.join(folder, name)
+        entry = {"name": os.path.splitext(name)[0], "file": name,
+                 "path": path, "comment": "", "encrypted": False,
+                 "error": "", "functions": []}
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except OSError as exc:
+            entry["error"] = "讀取失敗：%s" % exc
+            libs.append(entry)
+            continue
+        if is_encrypted_qml is not None:
+            entry["encrypted"] = bool(is_encrypted_qml(raw))
+        try:
+            text = decode_text(raw) if decode_text else \
+                raw.decode("utf-8", "replace")
+        except Exception as exc:
+            entry["error"] = str(exc)
+            libs.append(entry)
+            continue
+        comment = re.search(r"(?is)\[Comment\](.*?)(?=\n\[|\Z)", text)
+        if comment:
+            entry["comment"] = "\n".join(
+                line.strip() for line in
+                comment.group(1).strip().splitlines() if line.strip())
+        body = text.split("[Script]", 1)[1] if "[Script]" in text else text
+        pending_doc = []
+        for line in body.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("//"):
+                pending_doc.append(stripped[2:].strip())
+                continue
+            match = re.match(
+                r"(?i)(?:Public\s+|Private\s+)?(Sub|Function)\s+"
+                r"([^\s(]+)\s*(?:\(([^)]*)\))?", stripped)
+            if match:
+                entry["functions"].append({
+                    "kind": match.group(1).capitalize(),
+                    "name": match.group(2),
+                    "params": (match.group(3) or "").strip(),
+                    "doc": "\n".join(d for d in pending_doc if d)})
+            if stripped:
+                pending_doc = []
+        libs.append(entry)
+    return libs
+
+
+def build_lib_html_help(lib_dir=None):
+    """由現有 lib 命令庫產生 HTML 幫助頁文字（繁體、自產內容，
+    非原版 html）。含目錄錨點與即時搜尋框。"""
+    import html as _html
+    libs = collect_lib_help(lib_dir)
+    total = sum(len(lib["functions"]) for lib in libs)
+    parts = [
+        "<!DOCTYPE html><html lang=\"zh-Hant\"><head><meta charset="
+        "\"utf-8\"><title>命令庫幫助</title><style>"
+        "body{font-family:'Microsoft JhengHei',sans-serif;margin:24px;"
+        "color:#222}h1{font-size:20px}h2{font-size:16px;margin-top:28px;"
+        "border-bottom:2px solid #2e9be6;padding-bottom:4px}"
+        ".func{margin:10px 0 10px 16px}.sig{font-family:Consolas,"
+        "monospace;background:#f1f6fb;padding:4px 8px;border-radius:4px}"
+        ".doc{white-space:pre-wrap;color:#444;margin:4px 0 0 8px;"
+        "font-size:13px}.note{color:#666;font-size:13px}"
+        ".err{color:#b00020}input{padding:6px;width:320px}</style>"
+        "</head><body>",
+        "<h1>命令庫幫助</h1>",
+        "<p class=\"note\">本頁由本復刻版依現有 lib 命令庫（.qml）"
+        "即時產生，非原版 HTML 幫助檔。共 %d 個命令庫、%d 個函數。"
+        "在腳本中以 Import \"lib/命令庫.qml\" 載入，或以 "
+        "Lib.命令庫.函數(...) 呼叫。</p>" % (len(libs), total),
+        "<input id=\"q\" placeholder=\"搜尋函數…\" oninput=\""
+        "var q=this.value.toLowerCase();document.querySelectorAll"
+        "('.func').forEach(function(e){e.style.display="
+        "e.textContent.toLowerCase().includes(q)?'':'none'})\">",
+        "<ul>"]
+    for lib in libs:
+        parts.append("<li><a href=\"#lib-%s\">%s</a>（%d 個函數）</li>"
+                     % (_html.escape(lib["name"], quote=True),
+                        _html.escape(lib["file"]),
+                        len(lib["functions"])))
+    parts.append("</ul>")
+    for lib in libs:
+        parts.append("<h2 id=\"lib-%s\">%s%s</h2>" % (
+            _html.escape(lib["name"], quote=True),
+            _html.escape(lib["file"]),
+            "（加密命令庫）" if lib["encrypted"] else ""))
+        if lib["error"]:
+            parts.append("<p class=\"err\">無法解析：%s</p>"
+                         % _html.escape(lib["error"]))
+        if lib["comment"]:
+            parts.append("<p class=\"doc\">%s</p>"
+                         % _html.escape(lib["comment"]))
+        for func in lib["functions"]:
+            sig = "Lib.%s.%s(%s)" % (lib["name"], func["name"],
+                                     func["params"])
+            parts.append("<div class=\"func\"><div class=\"sig\">%s"
+                         "</div>" % _html.escape(sig))
+            if func["doc"]:
+                parts.append("<p class=\"doc\">%s</p>"
+                             % _html.escape(func["doc"]))
+            parts.append("</div>")
+        if not lib["functions"] and not lib["error"]:
+            parts.append("<p class=\"note\">（無 Sub/Function）</p>")
+    parts.append("</body></html>")
+    return "\n".join(parts)
+
+
+def open_lib_html_help(lib_dir=None, out_path=None, opener=None):
+    """產生命令庫 HTML 幫助並以系統瀏覽器本機開啟，回傳檔案路徑。
+    out_path 未給寫系統暫存目錄；opener 可注入（測試用），
+    預設 webbrowser.open。"""
+    import os
+    import tempfile
+    import webbrowser
+    path = out_path or os.path.join(tempfile.gettempdir(),
+                                     "qm9_lib_help.html")
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(build_lib_html_help(lib_dir))
+    (opener or webbrowser.open)("file:///" +
+                                 os.path.abspath(path).replace("\\", "/"))
+    return path

@@ -429,6 +429,202 @@ def load_editor_settings():
     }
 
 
+# ------------------------------------------------------------ 清單37B
+# 新版（2014.02）編輯器功能，證據 anjian9_evidence/newver/REPORT.md
+# 第6項：快速引導（STRING 32822）、新建腳本嚮導、同字高亮、
+# 標準/精簡兩種布局模式、拖放多腳本匯入、附件縮略圖。
+# 引導文字/嚮導範本內容無原版證據，屬本復刻版追加（推定明標），
+# 範本只用既有命令語法（範例腳本/QMScript 與插入命令格式證實）。
+
+EDITOR_LAYOUTS = ("standard", "compact")
+EDITOR_LAYOUT_LABELS = {"standard": "標準布局", "compact": "精簡布局"}
+
+
+def layout_from_config(value):
+    """qmacro.ini editor_layout 值 → standard/compact（壞值回標準）。"""
+    raw = str(value or "").strip().lower()
+    if raw in ("compact", "精簡", "精簡布局", "1"):
+        return "compact"
+    return "standard"
+
+
+# 新建腳本嚮導類型：(key, 名稱, 說明, 範本碼；{name} 代入腳本名)
+WIZARD_SCRIPT_TYPES = (
+    ("blank", "空白腳本", "不預置任何命令，從零開始寫。", ""),
+    ("basic", "基本操作範本",
+     "移動滑鼠、點擊、按鍵與延時的起手式。",
+     "// {name}\n"
+     "MoveTo 100, 100\n"
+     "LeftClick 1\n"
+     "Delay 500\n"
+     "KeyPress \"F1\", 1\n"),
+    ("loop", "循環範本",
+     "For 循環重複執行一段動作（次數與延時可改）。",
+     "// {name}\n"
+     "For i = 1 To 10\n"
+     "    TracePrint \"第\" & i & \"次\"\n"
+     "    Delay 1000\n"
+     "Next\n"),
+    ("findcolor", "找圖找色範本",
+     "FindColor 找色，找到後點擊該座標（顏色/範圍可改）。",
+     "// {name}\n"
+     "FindColor 0, 0, 1024, 768, \"0000FF\", intX, intY\n"
+     "If intX > -1 Then\n"
+     "    MoveTo intX, intY\n"
+     "    LeftClick 1\n"
+     "End If\n"),
+    ("sub", "子程序範本",
+     "Sub 子程序＋Call 呼叫，把重複動作包起來。",
+     "// {name}\n"
+     "Call 主流程()\n"
+     "Sub 主流程()\n"
+     "    TracePrint \"開始執行\"\n"
+     "    Delay 500\n"
+     "End Sub\n"),
+)
+
+
+def wizard_template(type_key, name=""):
+    """嚮導類型 → 範本碼（未知類型回空白）。"""
+    for key, _label, _desc, code in WIZARD_SCRIPT_TYPES:
+        if key == type_key:
+            return code.replace("{name}", str(name or "我的腳本"))
+    return ""
+
+
+def same_word_spans(code, word, limit=500):
+    """同字高亮：word 在 code 中的所有出現位置 [(start, end), ...]。
+
+    識別字（英數底線）以全詞比對（不含前後識別字元，大小寫不敏感，
+    VB 慣例）；其餘（中文/符號）以子字串比對。含換行或過長回 []。"""
+    code = str(code or "")
+    word = str(word or "")
+    if not word or "\n" in word or len(word) > 64 or not code:
+        return []
+    spans = []
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", word):
+        pattern = re.compile(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])"
+                             % re.escape(word), re.I)
+        for match in pattern.finditer(code):
+            spans.append((match.start(), match.end()))
+            if len(spans) >= limit:
+                break
+    else:
+        start = 0
+        while len(spans) < limit:
+            index = code.find(word, start)
+            if index < 0:
+                break
+            spans.append((index, index + len(word)))
+            start = index + max(1, len(word))
+    return spans
+
+
+def parse_drop_paths(data):
+    """拖放資料 → 路徑清單。支援 tkdnd %D（大括號包住含空白路徑）、
+    換行分隔、file:// URI（百分號解碼）。純解析，不檢查檔案存在。"""
+    if isinstance(data, (list, tuple)):
+        raw = [str(item) for item in data]
+    else:
+        text = str(data or "")
+        raw = []
+        index = 0
+        while index < len(text):
+            char = text[index]
+            if char in " \t\r\n":
+                index += 1
+            elif char == "{":
+                end = text.find("}", index + 1)
+                if end < 0:
+                    raw.append(text[index + 1:])
+                    break
+                raw.append(text[index + 1:end])
+                index = end + 1
+            else:
+                end = index
+                while end < len(text) and text[end] not in " \t\r\n":
+                    end += 1
+                raw.append(text[index:end])
+                index = end
+    paths = []
+    for item in raw:
+        item = item.strip().strip('"')
+        if not item:
+            continue
+        if item.lower().startswith("file://"):
+            from urllib.parse import unquote, urlparse
+            parsed = urlparse(item)
+            item = unquote(parsed.path or "")
+            if parsed.netloc and parsed.netloc not in ("", "localhost"):
+                item = "//" + parsed.netloc + item
+            if re.match(r"^/[A-Za-z]:/", item):
+                item = item[1:]
+        if item:
+            paths.append(item)
+    return paths
+
+
+def filter_script_paths(paths):
+    """只留 .Q/.Qe 腳本路徑、去重複（大小寫不敏感）保序。"""
+    seen = set()
+    out = []
+    for path in paths or []:
+        path = str(path or "").strip()
+        if not path.lower().endswith((".q", ".qe")):
+            continue
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(path)
+    return out
+
+
+# 快速引導步驟：(標題, 說明, EditorWindow 方法名或 None)
+QUICK_GUIDE_STEPS = (
+    ("1. 新建腳本", "用新建腳本嚮導選類型、名稱與啟動熱鍵，"
+     "或按工具列「新建」開空白腳本。", "open_new_script_wizard"),
+    ("2. 插入命令", "左側「基本命令」表單選好參數按「插入」，"
+     "或「全部命令」搜尋命令；中央普通視圖逐行中文顯示。",
+     None),
+    ("3. 錄製動作", "按工具列「錄製」錄滑鼠鍵盤動作，"
+     "可暫停/繼續，保存後插入目前游標位置。", "open_recorder"),
+    ("4. 抓點抓圖", "按工具列「抓抓」取座標與顏色，"
+     "供找圖找色命令使用。", "open_picker"),
+    ("5. 調試運行", "按工具列「調試」或 F5 試跑，"
+     "底部看調試輸出，右側改啟動熱鍵等腳本屬性。", "debug_run"),
+    ("6. 保存腳本", "Ctrl+S 保存；保存後回主視窗勾選「有效」，"
+     "按啟動熱鍵即可運行。", "save"),
+)
+
+
+def _config_set_or_clear(key, value, default):
+    """寫自創鍵到 qmacro.ini [QM9Python]；等於預設時移除鍵
+    （清單18 懶寫入：全預設不產生檔案）。"""
+    if save_qmacro_ini is None:
+        return False
+    try:
+        data = _config_data()
+        section = None
+        for sec in data:
+            if sec.lower() == QMACRO_CUSTOM_SECTION.lower():
+                section = sec
+                break
+        if section is None:
+            section = QMACRO_CUSTOM_SECTION
+            data[section] = {}
+        for old in [k for k in data[section] if k.lower() == key.lower()]:
+            del data[section][old]
+        if str(value) != str(default):
+            data[section][key] = str(value)
+        if not data[section]:
+            del data[section]
+        save_qmacro_ini(CONFIG_PATH, data)
+        return True
+    except OSError:
+        return False
+
+
 def _send_to_trash(path):
     """把檔案放入回收站（whatsnew 9.50）。成功回 True，不直接永久刪除。
 
@@ -641,6 +837,51 @@ EXT_TOOL_ADD_TIP = "添加工具"      # STRING 62090 第一行
 EXT_TOOL_REMOVE_TIP = "刪除工具"   # STRING 62090 第二行
 EXT_TOOL_EXE_FILTER = "EXE Files (*.exe)"
 EXT_TOOL_Q_FILTER = "腳本檔案(*.Q)"   # STRING 62136
+
+# 清單35D 編輯器選單/快捷鍵全表（evidence35 §5-§7；原版無
+# ACCELERATOR 資源）。右鍵 139（行號區，含設置中斷點）/158
+# （普通視圖，無載入點疑殘留，現版沿用其順序）/214（原始檔
+# 案）；348 工具列下拉 open/write/publish；159 錄製選項；
+# 256 附件檢視；355 命令庫右鍵；447 界面選擇（三項無 handler，
+# 未解）。調試列 DIALOG 182：啟動[F10]1101/暫停[Pause]1121/
+# 中止[F12]1105/單步[ScrollLock]1123/步過[Alt+ScrollLock]1124
+# （ini 預設步過 Shift+ScrollLock 與模板標籤矛盾，現版依 ini）。
+EDITOR_MENUS_35D = {
+    139: ("語句下移", "語句上移", "語句刪除", "", "設置中斷點", "",
+          "剪下", "複製", "貼上", "", "列印"),
+    158: ("語句下移", "語句上移", "語句刪除", "", "剪下", "複製",
+          "貼上", "", "列印"),
+    159: ("記錄鍵盤操作", "記錄滑鼠點擊", "記錄滑鼠移動軌跡"),
+    214: ("選擇所有", "", "剪下", "複製", "貼上", "", "復原", "重做",
+          "", "全部展開", "全部折疊", "", "批註", "查找",
+          "查找並替換", "", "列印"),
+    256: ("大圖示", "小圖示", "列表", "詳細資訊"),
+    348: ("保存腳本", "保存所有腳本", "導出腳本", "製作按鍵小精靈",
+          "分享腳本源碼", "製作簡單遊腳本", "製作加密腳本"),
+    355: ("修改", "新建", "導出", "刪除", "刷新"),
+    447: ("使用按鍵精靈製作界面", "選擇OCX界面...", "沒有設置界面"),
+}
+# 快捷鍵來源分級：證實=STRING/DIALOG 標籤明載；推定=MFC 標準
+# id（57636 查找/57641 查找並替換）慣例；追加=復刻既有功能，
+# 不宣稱原版（Ctrl+Space/F2/Ctrl+F2/Ctrl+G）。
+EDITOR_SHORTCUTS_35D = (
+    ("F5", "調試", "證實 STRING 32997"),
+    ("F10", "調試啟動", "證實 DIALOG 182 id1101"),
+    ("Pause", "暫停/繼續調試", "證實 DIALOG 182 id1121"),
+    ("F12", "中止", "證實 DIALOG 182 id1105"),
+    ("ScrollLock", "單步", "證實 DIALOG 182 id1123/ini"),
+    ("Shift+ScrollLock", "步過", "證實 ini（模板標 Alt，矛盾明標）"),
+    ("F4", "自動縮進", "證實 STRING 61892"),
+    ("Ctrl+S", "保存", "證實 STRING 32996"),
+    ("Ctrl+滑鼠左鍵", "跳轉", "證實 STRING 61892"),
+    ("Ctrl+A", "全選", "證實 WM_KEYDOWN handler 0x44cc60"),
+    ("Delete", "刪除語句/控件", "證實 STRING 33035/handler"),
+    ("Ctrl+F", "查找", "推定 MFC 標準 id57636"),
+    ("Ctrl+H", "查找並替換", "推定 MFC 標準 id57641"),
+    ("Ctrl+Space", "補全", "追加（不宣稱原版）"),
+    ("F2/Ctrl+F2", "書籤", "追加（不宣稱原版）"),
+    ("Ctrl+G", "跳轉到行", "追加（不宣稱原版）"),
+)
 
 
 def ext_tools_from_data(data, exe_dir="", windows_dir="", system_dir=""):
@@ -1047,6 +1288,15 @@ class EditorWindow(tk.Toplevel):
         self._view_mode = "raw"
         self._left_collapsed = False    # 清單14D 圖釘收合
         self._right_collapsed = False
+        # 清單37B：標準/精簡布局（qmacro.ini editor_layout）、
+        # 同字高亮排程、拖放匯入模式（tkdnd/tkinterdnd2/fallback）
+        self._layout_mode = layout_from_config(
+            _config_get("editor_layout", "standard"))
+        self._same_word_job = None
+        self._same_word = ""
+        self._drag_drop_mode = "fallback"
+        self._guide_win = None
+        self._wizard_win = None
         # Step13 工人L 多腳本分頁（影片 video2_frames f005-f010）：
         # 每分頁獨立 qscript/修改旗標/普通-原始視圖/左欄模式/斷點書籤
         # 折疊/游標捲動/附件快照/批註/底部腳本資訊；self.qscript 等
@@ -1168,6 +1418,19 @@ class EditorWindow(tk.Toplevel):
         # 保存熱鍵 Ctrl+S（STRING 32996 工具提示明載，原無綁定）
         self.bind("<Control-s>", lambda _e: (self.save(), "break")[1])
         self.bind("<Control-S>", lambda _e: (self.save(), "break")[1])
+        # 清單35D：暫停[Pause]（DIALOG 182 id1121，handler
+        # 0x423f00 狀態切換）；查找/查找並替換 Ctrl+F/H 為 MFC
+        # 標準 id 57636/57641 慣例（推定明標，MENU 214 項目證實）。
+        self.bind("<Pause>",
+                  lambda _e: (self.debug_pause_toggle(), "break")[1])
+        self.bind("<Control-f>",
+                  lambda _e: (self.find_replace(False), "break")[1])
+        self.bind("<Control-F>",
+                  lambda _e: (self.find_replace(False), "break")[1])
+        self.bind("<Control-h>",
+                  lambda _e: (self.find_replace(True), "break")[1])
+        self.bind("<Control-H>",
+                  lambda _e: (self.find_replace(True), "break")[1])
         if IMPORT_ERRORS:
             self._append_output("【模組載入警告】" + "；".join(IMPORT_ERRORS))
         if not getattr(self, "_restored_qmacro_rect", False):
@@ -1179,6 +1442,15 @@ class EditorWindow(tk.Toplevel):
         # 清單18：未移動/未改附件檢視時關閉不寫 qmacro.ini
         self._initial_attach_display = self._attach_display
         self._initial_editor_rect = self._editor_rect()
+        # 清單37B：拖放匯入（無 tkdnd 時降級多選匯入，明標）；
+        # 快速引導自動顯示為使用者勾選項（預設關，editor_quick_guide_show）
+        self._setup_drag_drop()
+        self.bind("<Control-Shift-n>",
+                  lambda _e: (self.open_new_script_wizard(), "break")[1])
+        self.bind("<Control-Shift-N>",
+                  lambda _e: (self.open_new_script_wizard(), "break")[1])
+        if _config_bool("editor_quick_guide_show", False):
+            self.after(300, self.open_quick_guide)
 
     # ------------------------------------------------ Step7 腳本格式設定
     def _apply_editor_settings(self):
@@ -1393,6 +1665,9 @@ class EditorWindow(tk.Toplevel):
                 header.coords(tag + "_tx", x1 + 21, 20)
             header.coords("hdr_feedback", w - 216, 20)
             header.coords("hdr_settings", w - 262, 20)
+            # 清單37B：快速引導（STRING 32822）＋標準/精簡布局切換
+            header.coords("hdr_guide", w - 336, 20)
+            header.coords("hdr_layout", w - 424, 20)
         self._draw_header = draw_header
         icon = _small_icon("app_small", master=self, sub=2)
         if icon is not None:
@@ -1419,7 +1694,12 @@ class EditorWindow(tk.Toplevel):
         for tag, text, func in (("hdr_settings", "設置",
                                  self._settings_action),
                                 ("hdr_feedback", "反饋",
-                                 self._feedback_action)):
+                                 self._feedback_action),
+                                ("hdr_guide", "快速引導",
+                                 self.open_quick_guide),
+                                ("hdr_layout",
+                                 EDITOR_LAYOUT_LABELS[self._layout_mode],
+                                 self.toggle_layout_mode)):
             header.create_text(0, 20, text=text, fill="white", font=FONT,
                                tags=tag)
             header.tag_bind(tag, "<Button-1>", lambda _e, f=func: f())
@@ -1485,6 +1765,10 @@ class EditorWindow(tk.Toplevel):
         record_btn = self._toolbar_buttons["record"]
         for widget in (record_btn, record_btn.icon_label, record_btn.label):
             widget.bind("<Button-3>", self._record_options_menu)
+        # 清單37B：新建右鍵選單（左鍵維持原版直接新建空白腳本）
+        new_btn = self._toolbar_buttons["new"]
+        for widget in (new_btn, new_btn.icon_label, new_btn.label):
+            widget.bind("<Button-3>", self._new_script_menu)
         # video6 工具列右側空白（無狀態字）；狀態訊息改顯示在
         # 底部標題列右側（_build_bottom attach），不佔工具列。
         self.status = _StatusProxy()
@@ -1501,6 +1785,17 @@ class EditorWindow(tk.Toplevel):
         menu.add_command(
             label="最大化", command=self._toggle_maximize,
             state="disabled" if self._maximized else "normal")
+        menu.add_separator()
+        # 清單37B：快速引導/新建嚮導/布局/匯入多腳本
+        menu.add_command(label="快速引導", command=self.open_quick_guide)
+        menu.add_command(label="新建腳本嚮導...",
+                         command=self.open_new_script_wizard)
+        menu.add_command(
+            label="切換為精簡布局" if self._layout_mode == "standard"
+            else "切換為標準布局",
+            command=self.toggle_layout_mode)
+        menu.add_command(label="匯入多個腳本...",
+                         command=self.import_scripts_action)
         menu.add_separator()
         menu.add_command(label="關閉", command=self._close)
         menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
@@ -2011,6 +2306,10 @@ class EditorWindow(tk.Toplevel):
             else:
                 menu.add_cascade(label=category, menu=sub)
             submenus.append(sub)
+        # 清單37B：匯入多個腳本（拖放降級入口亦在此）
+        menu.add_separator()
+        menu.add_command(label="匯入多個腳本...",
+                         command=self.import_scripts_action)
         self._dropdown_menus = [menu] + submenus
         x = btn.winfo_rootx() if btn else self.winfo_rootx()
         y = (btn.winfo_rooty() + btn.winfo_height()) if btn else 0
@@ -2094,15 +2393,31 @@ class EditorWindow(tk.Toplevel):
             export_qmn(self.qscript, target,
                        attachments=self._attachments())
         except Exception as exc:
-            messagebox.showerror("製作簡單遊腳本",
-                                 "產生 qmn 失敗：%s" % exc, parent=self)
+            # STRING 62160 原文＋細節（清單33）
+            messagebox.showerror(
+                "製作簡單遊腳本",
+                "出現問題，加密不成功。\n產生 qmn 失敗：%s" % exc,
+                parent=self)
             return
         self.status.configure(text="已製作簡單遊腳本：%s" % target)
-        messagebox.showinfo(
-            "製作簡單遊腳本",
-            "成功生成簡單遊加密腳本(qmn格式)，是否打開腳本所在資料夾？\n"
-            "已輸出：%s\n（本復刻版自有封裝，未加密、與原版不互通）"
-            % target, parent=self)
+        # STRING 62129：原版成功後詢問開資料夾並 /select 選取
+        # （0x48aa70）；本版封裝未加密，降級說明一併顯示
+        if messagebox.askyesno(
+                "製作簡單遊腳本",
+                "成功生成簡單遊加密腳本(qmn格式)，是否打開腳本所在"
+                "資料夾？\n已輸出：%s\n（本復刻版自有封裝，未加密、"
+                "與原版不互通）" % target, parent=self):
+            folder = os.path.dirname(os.path.abspath(target))
+            try:
+                if sys.platform == "win32":
+                    subprocess.Popen(["explorer", "/select,",
+                                      os.path.abspath(target)])
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", folder])
+                else:
+                    subprocess.Popen(["xdg-open", folder])
+            except Exception:
+                pass
 
     def _encrypt_action(self):
         # MENU 348 製作加密腳本。Step14 接線：與主視窗同一 .Qe 簡單
@@ -2217,7 +2532,8 @@ class EditorWindow(tk.Toplevel):
         return ctl
 
     def _shield_action(self):
-        """神盾按鈕：下拉六型選單（MENU 264 原文，id 32870-32875）。"""
+        """神盾按鈕：離線降級六型選單（MENU 264 原文 id 32870-32875；
+        原版為 DIALOG 471 網頁選型，清單33）。"""
         ctl = self._shield_controller()
         if ctl is None:
             messagebox.showerror("神盾", "神盾模組 qm_shield.py 載入失敗。",
@@ -2263,6 +2579,14 @@ class EditorWindow(tk.Toplevel):
     def _build_body(self):
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True, padx=0, pady=0)  # video6 貼邊
+        # 清單33-E：body 尺寸由 pack expand 決定（視窗 geometry/
+        # minsize 已固定），不可讓 grid req 反向決定。界面/附件頁
+        # 清欄 minsize 並 grid_remove 左右/底部後，body req 塌成
+        # 77x1（中央 holder grid_propagate(False) req=1），Tk grid
+        # 在 master 實際尺寸未變時不重排 slave，設計器卡在舊中央
+        # 欄（x=438 寬550）直到手動 resize。propagate(False) 後
+        # grid 恆依 body 實際尺寸排版，切頁即撐滿。
+        body.grid_propagate(False)
         body.rowconfigure(0, weight=1)
         body.rowconfigure(1, weight=0)
         # chang 截圖量測(1918px)：左欄75/命令面板370/中央1175/右298
@@ -2335,8 +2659,9 @@ class EditorWindow(tk.Toplevel):
         body = getattr(self, "_body", None)
         if body is None:
             return
-        if getattr(self, "_left_mode", "script") in ("ui", "attach"):
-            mins = (0, 0, 0)
+        if getattr(self, "_left_mode", "script") in ("ui", "attach") \
+                or getattr(self, "_layout_mode", "standard") == "compact":
+            mins = (0, 0, 0)   # 清單37B 精簡布局：中央獨佔
         elif self.winfo_width() < 1150:
             mins = (300, 360, 240)  # Step15B 總和+rail92=992<1024minsize
         else:
@@ -2393,6 +2718,16 @@ class EditorWindow(tk.Toplevel):
             self._center_holder.grid(row=0, column=1, columnspan=3,
                                      rowspan=2, sticky="nsew")
             self.designer.tkraise()
+            return
+        # 清單37B 精簡布局：中央跨欄獨佔，命令/屬性/底部全隱藏
+        # （界面/附件全寬頁不受影響，上面已 return）
+        if getattr(self, "_layout_mode", "standard") == "compact":
+            self._left_holder.grid_remove()
+            self._right_holder.grid_remove()
+            self._bottom_holder.grid_remove()
+            self._center_holder.grid(row=0, column=1, columnspan=3,
+                                     rowspan=2, sticky="nsew")
+            self._center.tkraise()
             return
         self._center_holder.grid(row=0, column=2, columnspan=1,
                                  rowspan=1, sticky="nsew")
@@ -4748,26 +5083,51 @@ class EditorWindow(tk.Toplevel):
         self._attach_update_state()
         self._attach_update_preview()
 
+    def _attach_image(self, data):
+        """附件 bytes → PhotoImage（PNG/GIF/PPM 直解、BMP 走 _bmp_to_ppm）；
+        非圖片或解碼失敗回 None。清單37B 預覽與列表縮略圖共用。"""
+        if not data:
+            return None
+        try:
+            import base64 as _b64
+            return tk.PhotoImage(master=self, data=_b64.b64encode(data))
+        except Exception:
+            pass
+        if data[:2] == b"BM":
+            ppm = _bmp_to_ppm(data)
+            if ppm:
+                try:
+                    return tk.PhotoImage(master=self, data=ppm)
+                except Exception:
+                    return None
+        return None
+
+    def _attach_thumbnail(self, name, data, size=32):
+        """圖片附件縮略圖（清單37B）：等比縮到 size 內，非圖片回 None。
+
+        PhotoImage 只能整數 subsample/zoom，小圖放大到接近 size，
+        大圖縮小；參照由呼叫端保留防 GC。"""
+        img = self._attach_image(data)
+        if img is None:
+            return None
+        width, height = max(1, img.width()), max(1, img.height())
+        if width > size or height > size:
+            factor = max((width + size - 1) // size,
+                         (height + size - 1) // size)
+            img = img.subsample(factor, factor)
+        elif width < size and height < size:
+            zoom = min(size // width, size // height)
+            if zoom > 1:
+                img = img.zoom(zoom, zoom)
+        return img
+
     def _attach_update_preview(self):
         """右預覽框：選取圖片附件顯示縮圖，否則「無預覽」（照截圖）。"""
         if not hasattr(self, "_attach_preview_label"):
             return
         name = self._attach_selected()
         data = self._attachments().get(name) if name else None
-        img = None
-        if data:
-            try:
-                import base64 as _b64
-                img = tk.PhotoImage(master=self, data=_b64.b64encode(data))
-            except Exception:
-                img = None
-            if img is None and data[:2] == b"BM":
-                ppm = _bmp_to_ppm(data)
-                if ppm:
-                    try:
-                        img = tk.PhotoImage(master=self, data=ppm)
-                    except Exception:
-                        img = None
+        img = self._attach_image(data)
         if img is not None:
             box_w = max(80, self._attach_preview_box.winfo_width() - 12)
             box_h = max(80, self._attach_preview_box.winfo_height() - 12)
@@ -4803,10 +5163,18 @@ class EditorWindow(tk.Toplevel):
             "Attach.Treeview",
             rowheight={"大圖示": 36, "小圖示": 22, "列表": 20,
                        "詳細資訊": 22}.get(self._attach_display, 22))
+        # 清單37B：圖片附件在列表列顯示縮略圖（大圖示32px、其餘16px；
+        # 非圖片無圖）。參照存 _attach_thumb_refs 防 GC，刷新時重建。
+        thumb_size = 32 if self._attach_display == "大圖示" else 16
+        self._attach_thumb_refs = []
         for name, data in sorted(self._attachments().items()):
+            thumb = self._attach_thumbnail(name, data, thumb_size)
+            if thumb is not None:
+                self._attach_thumb_refs.append(thumb)
             self.attach_list.insert(
                 "", "end", iid=name or "（未命名附件）",
                 text=name or "（未命名附件）",
+                image=thumb if thumb is not None else "",
                 values=(len(data or b""),) if detail else ("",))
         self._attach_update_state()
         self._attach_update_preview()
@@ -5412,6 +5780,8 @@ class EditorWindow(tk.Toplevel):
         self.code.tag_configure("number", foreground="#000000")  # raw_compare number black
         self.code.tag_configure("current_line", background="#fff8d6")
         self.code.tag_configure("break_line", background="#ffd6d6")
+        # 清單37B 同字高亮：選取詞全文件同字底色（色值推定）
+        self.code.tag_configure("same_word", background="#ffe08a")
         self.gutter.tag_configure("bp", foreground="#d40000",
                                   font=(CODE_FONT[0], -17, "bold"))
         self.gutter.tag_configure("bm", foreground="#1450c8",
@@ -5422,6 +5792,9 @@ class EditorWindow(tk.Toplevel):
         self.code.bind("<<Modified>>", self._on_modified)
         self.code.bind("<KeyRelease>", self._on_code_key_release)
         self.code.bind("<ButtonRelease-1>", self._on_cursor_move)
+        # 清單37B：選取變化觸發同字高亮（去抖 120ms）
+        self.code.bind("<<Selection>>",
+                       lambda _e: self._schedule_same_word(), add="+")
         self.code.bind("<Tab>", self._on_tab)
         self.code.bind("<Control-space>", self._show_completion)
         self.code.bind("<Control-F2>", self._toggle_bookmark_event)
@@ -6660,6 +7033,45 @@ class EditorWindow(tk.Toplevel):
         self.code.tag_add("current_line", "%d.0" % line, "%d.end" % line)
         self.status.configure(text="第 %d 行" % line)
         self._show_help_for_line(line)
+        self._schedule_same_word()
+
+    # ------------------------------------------------ 清單37B 同字高亮
+    def _schedule_same_word(self):
+        if getattr(self, "_same_word_job", None):
+            try:
+                self.after_cancel(self._same_word_job)
+            except Exception:
+                pass
+        self._same_word_job = self.after(120, self._update_same_word)
+
+    def _update_same_word(self):
+        """選取詞（原始檔案視圖）全文件同字高亮；無選取/多行選取清除。
+
+        識別字全詞、大小寫不敏感；上限 500 處。回傳高亮處數。"""
+        self._same_word_job = None
+        code_widget = getattr(self, "code", None)
+        if code_widget is None:
+            return 0
+        try:
+            selected = code_widget.get("sel.first", "sel.last")
+        except tk.TclError:
+            selected = ""
+        word = selected.strip() if selected == selected.strip() else ""
+        self._same_word = word
+        code_widget.tag_remove("same_word", "1.0", "end")
+        if not word or "\n" in word:
+            return 0
+        spans = same_word_spans(self.get_code(), word)
+        for start, end in spans:
+            code_widget.tag_add("same_word", "1.0+%dc" % start,
+                                "1.0+%dc" % end)
+        if spans:
+            code_widget.tag_raise("same_word")
+            try:
+                code_widget.tag_raise("sel")
+            except tk.TclError:
+                pass
+        return len(spans)
 
     def _schedule_highlight(self):
         if self._highlight_job:
@@ -7065,6 +7477,9 @@ class EditorWindow(tk.Toplevel):
             setupui = self.qscript.setupui = {}
         setupui["Type"] = "2"
         setupui["QUI"] = ""
+        extra = getattr(self.qscript, "extra_sections", None)
+        if isinstance(extra, dict):
+            extra.pop("UIPackage", None)  # 清單33：避免舊設計殘留被讀回
         if self.designer is not None:
             self.designer.qscript = self.qscript
             self.designer.reload()
@@ -7226,6 +7641,11 @@ class EditorWindow(tk.Toplevel):
         self._btn_continue = self._icon_button(
             dbg, "run", "繼續", self.debug_continue, state="disabled")
         self._btn_continue.pack(side="left", padx=2)
+        # 清單35D：DIALOG 182 暫停[Pause] id1121（原調試列有此鈕，
+        # 現版原缺）；接引擎 pause/resume。
+        self._btn_pause = self._icon_button(
+            dbg, "pause", "暫停[Pause]", self.debug_pause_toggle)
+        self._btn_pause.pack(side="left", padx=2)
         _labels = getattr(self, "_debug_hotkey_labels", {})
         self._btn_step = self._icon_button(
             dbg, "down", "單步[%s]" % _labels.get("step_in", "ScrollLock"),
@@ -7726,6 +8146,108 @@ class EditorWindow(tk.Toplevel):
             return self.save()
         return True
 
+    # ------------------------------------------------ 清單37B 布局/引導
+    def set_layout_mode(self, mode, save=True):
+        """標準/精簡布局切換（新版編輯器兩種布局模式）。
+
+        精簡：只留 rail＋中央編輯區，命令欄/屬性欄/底部隱藏；
+        標準：還原三欄（圖釘收合狀態保留）。選擇存 qmacro.ini
+        [QM9Python] editor_layout，標準為預設不寫鍵。"""
+        mode = layout_from_config(mode)
+        self._layout_mode = mode
+        header = getattr(self, "_header_canvas", None)
+        if header is not None:
+            try:
+                header.itemconfigure(
+                    "hdr_layout", text=EDITOR_LAYOUT_LABELS[mode])
+            except tk.TclError:
+                pass
+        if save:
+            _config_set_or_clear("editor_layout", mode, "standard")
+        if getattr(self, "_left_mode", "script") == "script":
+            self._switch_left("script")
+        self._apply_body_mins()
+        self.status.configure(text="已切換為%s" % EDITOR_LAYOUT_LABELS[mode])
+        return mode
+
+    def toggle_layout_mode(self):
+        return self.set_layout_mode(
+            "compact" if self._layout_mode == "standard" else "standard")
+
+    def open_quick_guide(self):
+        """快速引導窗（STRING 32822）：步驟說明＋直達按鈕。
+
+        引導文字為本復刻版追加（原版引導內容無證據，推定明標）；
+        「開啟編輯器時顯示」勾選存 qmacro.ini，預設關。"""
+        win = getattr(self, "_guide_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.lift()
+                    win.focus_set()
+                    return win
+            except tk.TclError:
+                pass
+        win = tk.Toplevel(self)
+        self._guide_win = win
+        win.title("快速引導")
+        win.configure(bg=COLOR_BG)
+        win.transient(self)
+        set_window_icon(win)
+        tk.Label(win, text="快速引導", font=(FONT[0], 16, "bold"),
+                 bg=COLOR_BG).pack(anchor="w", padx=16, pady=(12, 2))
+        tk.Label(win, text="照下面步驟即可完成第一支腳本；"
+                           "每步右側按鈕可直接開啟對應功能。",
+                 font=FONT_SMALL, bg=COLOR_BG).pack(
+            anchor="w", padx=16, pady=(0, 8))
+        body = tk.Frame(win, bg=COLOR_BG)
+        body.pack(fill="both", expand=True, padx=16)
+        for row, (title, desc, method) in enumerate(QUICK_GUIDE_STEPS):
+            tk.Label(body, text=title, font=FONT_BOLD, bg=COLOR_BG,
+                     anchor="w").grid(row=row * 2, column=0, sticky="w",
+                                       pady=(6, 0))
+            tk.Label(body, text=desc, font=FONT, bg=COLOR_BG, anchor="w",
+                     justify="left", wraplength=420).grid(
+                row=row * 2 + 1, column=0, sticky="w")
+            if method:
+                ttk.Button(
+                    body, text="開啟",
+                    command=lambda m=method: getattr(self, m)()).grid(
+                    row=row * 2, column=1, rowspan=2, padx=(12, 0),
+                    sticky="e")
+        body.columnconfigure(0, weight=1)
+        foot = tk.Frame(win, bg=COLOR_BG)
+        foot.pack(fill="x", padx=16, pady=12)
+        show_var = tk.BooleanVar(
+            value=_config_bool("editor_quick_guide_show", False))
+
+        def _toggle_show():
+            _config_set_or_clear(
+                "editor_quick_guide_show",
+                "1" if show_var.get() else "0", "0")
+
+        ttk.Checkbutton(foot, text="開啟編輯器時顯示快速引導",
+                        variable=show_var,
+                        command=_toggle_show).pack(side="left")
+        ttk.Button(foot, text="關閉",
+                   command=win.destroy).pack(side="right")
+        win.bind("<Escape>", lambda _e: win.destroy())
+        center_window(win, self)
+        return win
+
+    def _new_script_menu(self, event=None):
+        menu = self._dropdown_menu()
+        menu.add_command(label="空白腳本", command=self.new_script_action)
+        menu.add_command(label="新建腳本嚮導...",
+                         command=self.open_new_script_wizard)
+        menu.add_separator()
+        menu.add_command(label="匯入多個腳本...",
+                         command=self.import_scripts_action)
+        x = event.x_root if event is not None else self.winfo_pointerx()
+        y = event.y_root if event is not None else self.winfo_pointery()
+        menu.tk_popup(x, y)
+        return menu
+
     def new_script_action(self):
         # video2：點新建在工具列下方新增分頁（不取代目前腳本、不問
         # 保存），自動命名我的腳本N遞增，內容空白、檔案名空白、
@@ -7739,6 +8261,211 @@ class EditorWindow(tk.Toplevel):
         if self.open_tab(qs) >= 0:
             self._switch_left("script")
             self.status.configure(text="已新建腳本：%s" % name)
+
+    def open_new_script_wizard(self):
+        """新建腳本嚮導：步驟選類型 → 名稱 → 啟動熱鍵，產範本新分頁。
+
+        範本內容為本復刻版追加（原版嚮導範本無證據，推定明標）；
+        熱鍵寫入 .Q [General] BeginHotkey/BeginHotkeyMod（既有格式）。"""
+        if new_script is None:
+            messagebox.showerror("新建腳本嚮導", "腳本模組未載入。",
+                                 parent=self)
+            return None
+        win = getattr(self, "_wizard_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.lift()
+                    win.focus_set()
+                    return win
+            except tk.TclError:
+                pass
+        win = tk.Toplevel(self)
+        self._wizard_win = win
+        win.title("新建腳本嚮導")
+        win.configure(bg=COLOR_BG)
+        win.transient(self)
+        win.resizable(False, False)
+        set_window_icon(win)
+        state = {"step": 0}
+        type_var = tk.StringVar(value=WIZARD_SCRIPT_TYPES[0][0])
+        name_var = tk.StringVar(value="")
+        title_label = tk.Label(win, font=FONT_BOLD, bg=COLOR_BG, anchor="w")
+        title_label.pack(fill="x", padx=16, pady=(12, 6))
+        pages = []
+        # 步驟1：類型
+        page1 = tk.Frame(win, bg=COLOR_BG)
+        for key, label, desc, _code in WIZARD_SCRIPT_TYPES:
+            row = tk.Frame(page1, bg=COLOR_BG)
+            row.pack(fill="x", pady=2)
+            ttk.Radiobutton(row, text=label, value=key,
+                            variable=type_var).pack(side="left")
+            tk.Label(row, text=desc, font=FONT_SMALL, fg="#555555",
+                     bg=COLOR_BG).pack(side="left", padx=(8, 0))
+        pages.append(page1)
+        # 步驟2：名稱
+        page2 = tk.Frame(win, bg=COLOR_BG)
+        tk.Label(page2, text="腳本名稱（留空自動命名「我的腳本N」）：",
+                 font=FONT, bg=COLOR_BG).pack(anchor="w")
+        name_entry = ttk.Entry(page2, textvariable=name_var, width=36)
+        name_entry.pack(anchor="w", pady=(6, 0))
+        pages.append(page2)
+        # 步驟3：熱鍵
+        page3 = tk.Frame(win, bg=COLOR_BG)
+        tk.Label(page3, text="啟動熱鍵（保存後回主視窗勾選「有效」生效）：",
+                 font=FONT, bg=COLOR_BG).pack(anchor="w")
+        hotkey_cap = HotkeyCapture(page3, 121, 0, width=16)  # 預設 F10
+        hotkey_cap.pack(anchor="w", pady=(6, 0))
+        summary = tk.Label(page3, font=FONT_SMALL, fg="#555555",
+                           bg=COLOR_BG, justify="left")
+        summary.pack(anchor="w", pady=(10, 0))
+        pages.append(page3)
+        titles = ("步驟 1/3：選擇腳本類型", "步驟 2/3：腳本名稱",
+                  "步驟 3/3：啟動熱鍵")
+        nav = tk.Frame(win, bg=COLOR_BG)
+        nav.pack(fill="x", padx=16, pady=12)
+        back_btn = ttk.Button(nav, text="上一步")
+        next_btn = ttk.Button(nav, text="下一步")
+        cancel_btn = ttk.Button(nav, text="取消", command=win.destroy)
+        cancel_btn.pack(side="right", padx=(6, 0))
+        next_btn.pack(side="right")
+        back_btn.pack(side="right", padx=(0, 6))
+
+        def _show(step):
+            state["step"] = step
+            title_label.configure(text=titles[step])
+            for index, page in enumerate(pages):
+                if index == step:
+                    page.pack(fill="both", expand=True, padx=16)
+                else:
+                    page.pack_forget()
+            back_btn.configure(state="normal" if step else "disabled")
+            next_btn.configure(text="完成" if step == 2 else "下一步")
+            if step == 1:
+                name_entry.focus_set()
+            if step == 2:
+                label = dict((k, l) for k, l, _d, _c
+                             in WIZARD_SCRIPT_TYPES)[type_var.get()]
+                summary.configure(
+                    text="類型：%s\n名稱：%s" % (
+                        label, name_var.get().strip() or "（自動命名）"))
+
+        def _finish():
+            name = re.sub(r"[\r\n]+", " ", name_var.get()).strip()
+            if not name:
+                name = self._next_new_script_name()
+            qs = new_script(name, wizard_template(type_var.get(), name))
+            qs.repeat = {"Type": "0", "Number": "1"}
+            vk, mod = hotkey_cap.get()
+            qs.general["BeginHotkey"] = str(int(vk))
+            qs.general["BeginHotkeyMod"] = str(int(mod) & 7)
+            win.destroy()
+            self._wizard_win = None
+            if self.open_tab(qs) >= 0:
+                self._switch_left("script")
+                self.status.configure(
+                    text="已用嚮導新建腳本：%s（啟動熱鍵 %s）"
+                         % (name, hotkey_display(vk, mod)))
+            return qs
+
+        def _next():
+            if state["step"] < 2:
+                _show(state["step"] + 1)
+            else:
+                _finish()
+
+        back_btn.configure(command=lambda: _show(state["step"] - 1))
+        next_btn.configure(command=_next)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        _show(0)
+        center_window(win, self)
+        win.grab_set()
+        # 供測試/外部檢視嚮導狀態（非原版介面）
+        win._wizard_state = state
+        win._wizard_type_var = type_var
+        win._wizard_name_var = name_var
+        win._wizard_hotkey = hotkey_cap
+        win._wizard_next = _next
+        win._wizard_finish = _finish
+        return win
+
+    # ------------------------------------------------ 清單37B 拖放匯入
+    def _setup_drag_drop(self):
+        """拖放多腳本匯入：優先 tkdnd Tcl 套件，其次 tkinterdnd2；
+        皆無（純標準庫打包常態）降級為「匯入多個腳本」多選對話框，
+        模式記在 _drag_drop_mode 並於匯入入口明標，不假裝可拖放。"""
+        targets = [self]
+        for widget in (getattr(self, "code", None),
+                       getattr(self, "_tab_bar", None),
+                       getattr(self, "_center", None)):
+            if widget is not None:
+                targets.append(widget)
+        # 1) tkdnd Tcl 套件
+        try:
+            self.tk.call("package", "require", "tkdnd")
+            for widget in targets:
+                self.tk.call("tkdnd::drop_target", "register",
+                             widget._w, "DND_Files")
+                widget.bind("<<Drop>>", self._on_drop_files, add="+")
+            self._drag_drop_mode = "tkdnd"
+            return self._drag_drop_mode
+        except Exception:
+            pass
+        # 2) tkinterdnd2（若使用者環境有裝）
+        try:
+            from tkinterdnd2 import DND_FILES
+            for widget in targets:
+                widget.drop_target_register(DND_FILES)
+                widget.dnd_bind("<<Drop>>", self._on_drop_files)
+            self._drag_drop_mode = "tkinterdnd2"
+            return self._drag_drop_mode
+        except Exception:
+            pass
+        self._drag_drop_mode = "fallback"
+        return self._drag_drop_mode
+
+    def _on_drop_files(self, event):
+        data = getattr(event, "data", "") or ""
+        paths = parse_drop_paths(data)
+        if paths:
+            self.import_script_paths(paths)
+        return "break"
+
+    def import_script_paths(self, paths):
+        """匯入多個腳本到分頁（拖放/多選共用）：只收 .Q/.Qe，
+        已開啟者切換不重讀；回傳 (開啟數, 略過路徑清單)。"""
+        scripts = filter_script_paths(paths)
+        skipped = [str(p) for p in (paths or [])
+                   if str(p) not in scripts]
+        opened = 0
+        for path in scripts:
+            before = self._find_tab_by_path(path)
+            self._open_script_path(path)
+            if before >= 0 or self._find_tab_by_path(path) >= 0:
+                opened += 1
+            else:
+                skipped.append(path)
+        if opened:
+            self._switch_left("script")
+        self.status.configure(
+            text="已匯入 %d 支腳本%s" % (
+                opened,
+                "，略過 %d 個（非腳本或讀取失敗）" % len(skipped)
+                if skipped else ""))
+        return opened, skipped
+
+    def import_scripts_action(self):
+        """匯入多個腳本（多選）。無拖放支援時的降級入口，明標。"""
+        paths = filedialog.askopenfilenames(
+            title="匯入多個腳本（可多選 .Q/.Qe）" if
+            self._drag_drop_mode != "fallback" else
+            "匯入多個腳本（本環境無拖放支援，降級多選匯入）",
+            filetypes=[("腳本檔案(*.Q;*.Qe)", "*.Q *.Qe"),
+                       ("所有檔案", "*.*")],
+            parent=self)
+        if not paths:
+            return None
+        return self.import_script_paths(list(paths))
 
     def open_script_action(self):
         if load_q is None:
@@ -7981,7 +8708,7 @@ class EditorWindow(tk.Toplevel):
         win.title("資源庫 — 命令庫")
         win.configure(bg=COLOR_BG)
         win.transient(self)
-        win.geometry("780x420")  # MENU355 八鈕列不截斷
+        win.geometry("920x420")  # MENU355 八鈕列+清單37 HTML幫助/加密鈕不截斷
         win.minsize(700, 360)  # Step15B 八鈕列小視窗不截斷
         ttk.Label(win, text="lib 命令庫（.qml）與其中函數，雙擊插入呼叫範例：",
                   font=FONT).pack(anchor="w", padx=10, pady=8)
@@ -8228,6 +8955,36 @@ class EditorWindow(tk.Toplevel):
                                 w.see(item)
             self.status.configure(text="資源庫已刷新")
 
+        def lib_html_help():
+            # 清單37：2014 命令庫 html 幫助（本機產生繁中頁，非原版 html）
+            try:
+                import qm_help
+                path = qm_help.open_lib_html_help()
+                self.status.configure(text="已開啟命令庫 HTML 幫助：%s" % path)
+            except Exception as exc:
+                messagebox.showerror("命令庫 HTML 幫助", str(exc), parent=win)
+
+        def encrypt_lib():
+            # 清單37：2014 我的命令庫加密（自有格式明標，非原版格式）
+            path = selected_lib_path()
+            if not path:
+                messagebox.showinfo("命令庫", "請先選取一個命令庫。", parent=win)
+                return
+            if not messagebox.askyesno(
+                    "加密命令庫",
+                    "以復刻自有格式加密「%s」？\n原版按鍵精靈無法讀取此格式，"
+                    "加密前請自行備份明文。" % os.path.basename(path),
+                    parent=win):
+                return
+            try:
+                import qm_script
+                qm_script.encrypt_qml_file(path)
+            except Exception as exc:
+                messagebox.showerror("加密命令庫", str(exc), parent=win)
+                return
+            self.status.configure(text="已加密命令庫：%s" % os.path.basename(path))
+            refresh_lib()
+
         def lib_menu(event):
             iid = tree.identify_row(event.y)
             if iid:
@@ -8236,7 +8993,9 @@ class EditorWindow(tk.Toplevel):
             for label, func in (("修改", edit_lib), ("新建", new_lib),
                                 ("導出", export_lib),
                                 ("刪除", delete_lib),
-                                ("刷新", refresh_lib)):
+                                ("刷新", refresh_lib),
+                                ("HTML幫助", lib_html_help),
+                                ("加密命令庫", encrypt_lib)):
                 menu.add_command(label=label, command=func)
             menu.tk_popup(event.x_root, event.y_root)
             return "break"
@@ -8249,6 +9008,8 @@ class EditorWindow(tk.Toplevel):
                             ("刷新", refresh_lib),
                             ("插入 Import", insert_import),
                             ("插入呼叫範例", insert_call),
+                            ("HTML幫助", lib_html_help),
+                            ("加密命令庫", encrypt_lib),
                             ("關閉", win.destroy)):
             btn = ttk.Button(bar, text=label, command=func)
             btn.pack(side="left", padx=3)
@@ -8573,6 +9334,29 @@ class EditorWindow(tk.Toplevel):
                 text="目前未在斷點暫停，%s無作用" % label)
             return True
         return False
+
+    def debug_pause_toggle(self):
+        """暫停/繼續（DIALOG 182 id1121「暫停[Pause]」，handler
+        0x423f00 依狀態切換引擎暫停）。斷點暫停中按 Pause 視為
+        繼續；未運行時無作用並明示，不做假暫停。"""
+        if getattr(self, "_break_line", None) is not None:
+            return self.debug_continue()
+        engine = getattr(self, "engine", None)
+        thread = getattr(self, "_run_thread", None)
+        if engine is None or thread is None or not thread.is_alive():
+            self.status.configure(text="目前未在調試運行，暫停無作用")
+            return
+        is_paused = getattr(engine, "is_paused", None)
+        if callable(is_paused) and is_paused():
+            resume = getattr(engine, "resume", None)
+            if callable(resume):
+                resume()
+            self.status.configure(text="調試運行中…")
+        else:
+            pause = getattr(engine, "pause", None)
+            if callable(pause):
+                pause()
+            self.status.configure(text="調試已暫停（再按 Pause 繼續）")
 
     def debug_continue(self):
         if self._debug_paused_guard("繼續"):

@@ -23,7 +23,20 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：鼠標鎖
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "鼠標鎖"
+// 鼠標鎖示範（安全版）
+// LockMouse 把滑鼠鎖定在目前位置，UnlockMouse 解除；
+// 常用於防止誤碰滑鼠干擾腳本。鎖定後一定要記得解鎖，
+// 並建議設定自動解鎖時間。
+// 本示範預設不鎖定滑鼠，把旗標改為 1 才會鎖定 3 秒後自動解鎖。
+GetCursorPos 滑鼠X, 滑鼠Y
+TracePrint "滑鼠目前位置：" & 滑鼠X & "," & 滑鼠Y
+允許鎖定 = 0
+If 允許鎖定 = 1 Then
+    LockMouse
+    TracePrint "滑鼠已鎖定，3 秒後自動解鎖"
+    Delay 3000
+    UnlockMouse
+    TracePrint "滑鼠已解鎖"
+Else
+    TracePrint "安全示範：未鎖定滑鼠（把允許鎖定改為 1 可體驗）"
+End If

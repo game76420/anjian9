@@ -23,7 +23,14 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：控制台Console插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "控制台Console插件"
+// 控制台 Console 插件說明（安全版）
+// Console 插件另外開啟一個控制台視窗：
+// Plugin.Console.Open 開啟、WriteLine 寫一行、
+// ReadLine 等待使用者輸入一行、Close 關閉。
+// ReadLine 會一直等到有人輸入為止，本示範不開啟控制台，
+// 只把寫法列出來，避免腳本卡住等待輸入。
+TracePrint "開啟控制台：Call Plugin.Console.Open()"
+TracePrint "寫一行文字：Call Plugin.Console.WriteLine(""你好"")"
+TracePrint "讀一行輸入：輸入內容 = Plugin.Console.ReadLine()"
+TracePrint "關閉控制台：Call Plugin.Console.Close()"
+TracePrint "安全示範：未開啟控制台。需要互動輸入時再取消註解使用"

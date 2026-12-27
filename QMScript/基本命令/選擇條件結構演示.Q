@@ -23,7 +23,32 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：選擇條件結構演示
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "選擇條件結構演示"
+// 選擇條件結構演示：If / ElseIf / Else 與 Select Case
+// 兩種寫法都能多路分支；Select Case 適合對同一個值做多種比對。
+分數 = 85
+If 分數 >= 90 Then
+    TracePrint "If 判斷：優秀"
+ElseIf 分數 >= 60 Then
+    TracePrint "If 判斷：及格"
+Else
+    TracePrint "If 判斷：不及格"
+End If
+Select Case 分數
+Case 90 To 100
+    TracePrint "Select 判斷：優秀"
+Case 80 To 89
+    TracePrint "Select 判斷：良好"
+Case 60 To 79
+    TracePrint "Select 判斷：及格"
+Case Else
+    TracePrint "Select 判斷：不及格"
+End Select
+星期 = Weekday(Date)
+Select Case 星期
+Case 1
+    TracePrint "今天是星期日"
+Case 7
+    TracePrint "今天是星期六"
+Case Else
+    TracePrint "今天是平日"
+End Select

@@ -9,13 +9,11 @@ Step6 照 DIALOG 266「自定義界面」核對：自定義界面區域
 （界面最佳尺寸支援605X246像素,VB裡控件尺寸為9075x3690）、
 保存/恢復默認/退出按鈕、底部提示原文；新設計預設尺寸 605x246。
 
-設計資料存入腳本 [SetupUI] 的 QUI 欄位，為 JSON（本復刻格式，
-與原版 OCX 界面不互通）：
-    {"title": "腳本設置", "width": 420, "height": 320,
-     "controls": [{"type": "label|input|button|radio|check|combo|group|picture",
-                   "name": "變數名", "text": "標題", "value": "預設值",
-                   "options": ["選項1", ...], "x": 10, "y": 10,
-                   "w": 120, "h": 24}, ...]}
+設計資料存原版格式（清單33 證據 evidence33_designer.md）：
+[SetupUI] Type=1、QUI=表單名稱（如 Form1），設計本體在
+[UIPackage] base64 zip 的 v3 OLE/CFB（UI0/CTL%u 具名串流）。
+舊版 JSON QUI 仍可讀（相容本復刻舊檔），寫回一律原版格式。
+Type=0 為 VB6 OCX 界面（不載入，已知降級）、Type=2 無設置界面。
 
 供主視窗整合的介面：
     has_design(qscript) -> bool
@@ -27,11 +25,13 @@ Step6 照 DIALOG 266「自定義界面」核對：自定義界面區域
         Event 按鈕名.Click，則改名為 Sub 並在尾端附加呼叫（引擎 Event
         僅註冊不自動觸發，故以此方式執行事件子程序）。
 """
+import base64
 import configparser
 import copy
 import json
 import os
 import re
+import threading
 
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -138,7 +138,208 @@ CONTROL_TYPES = {
 # DIALOG 266：界面最佳尺寸支援605X246像素
 DEFAULT_DESIGN = {"title": "腳本設置", "width": 605, "height": 246,
                   "form_name": "Form1", "visible": "是", "enabled": "是",
-                  "bg": "F0F0F0", "controls": []}
+                  "bg": "F0F0F0", "controls": [],
+                  # 清單37 多界面/美化（預設標準外觀、無配色）
+                  "appearance": 0, "color_scheme": "",
+                  "show_position": 0, "picture": ""}
+
+
+# ---------------------------------------------------------------- 多界面/美化
+# 清單37（新版 2014 簡體 whatsnew/STRING 靜態證據，簡轉繁揭露）：
+# 多界面（2014.00）、界面控件視覺美化兩種外觀+七種配色
+# （2014.02，STRING 220 簡「配色 - 红/橙/黄/绿/青/蓝/紫」
+# 轉繁「紅/橙/黃/綠/青/藍/紫」）、刪除界面確認 STRING 151
+# 簡「界面中含有控件，是否删除这个界面？」轉繁如下。
+# 外觀名稱、配色色值、ShowPosition 值域 whatsnew 未載，
+# 皆推定明標，不宣稱與原版相同。
+APPEARANCES = ("標準", "美化")          # 兩種外觀，名稱推定
+COLOR_SCHEME_NAMES = ("紅", "橙", "黃", "綠", "青", "藍", "紫")
+# 配色色值推定：accent 主色、bg 淺底、header 深色標題、border 邊框
+COLOR_SCHEMES = {
+    "紅": {"accent": "C0392B", "bg": "FDECEA", "header": "922B21",
+           "border": "E6B0AA", "fg": "641E16"},
+    "橙": {"accent": "E67E22", "bg": "FEF5E7", "header": "A04000",
+           "border": "F5CBA7", "fg": "6E2C00"},
+    "黃": {"accent": "B7950B", "bg": "FEF9E7", "header": "7D6608",
+           "border": "F9E79F", "fg": "5D4037"},
+    "綠": {"accent": "229954", "bg": "EAFAF1", "header": "145A32",
+           "border": "A9DFBF", "fg": "145A32"},
+    "青": {"accent": "148F77", "bg": "E8F8F5", "header": "0E6251",
+           "border": "A3E4D7", "fg": "0E6251"},
+    "藍": {"accent": "2471A3", "bg": "EBF5FB", "header": "1A5276",
+           "border": "AED6F1", "fg": "1A5276"},
+    "紫": {"accent": "7D3C98", "bg": "F4ECF7", "header": "4A235A",
+           "border": "D2B4DE", "fg": "4A235A"},
+}
+SHOW_POSITIONS = ("置中", "左上", "右上", "左下", "右下")  # 值域推定
+DELETE_FORM_CONFIRM = "界面中含有控件，是否刪除這個界面？"
+_FORM_DEFAULTS = {"title": "腳本設置", "width": 605, "height": 246,
+                  "form_name": "Form1", "visible": "是", "enabled": "是",
+                  "bg": "F0F0F0", "controls": [],
+                  "appearance": 0, "color_scheme": "",
+                  "show_position": 0, "picture": ""}
+
+
+def normalize_appearance(value):
+    if isinstance(value, str) and value in APPEARANCES:
+        return APPEARANCES.index(value)
+    try:
+        return 1 if int(float(value)) == 1 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def normalize_color_scheme(value):
+    text = str(value or "").strip()
+    if text in COLOR_SCHEMES:
+        return text
+    # 簡體字容錯（新版簡體檔）：红/黄/绿/蓝 -> 繁體
+    text = {"红": "紅", "黄": "黃", "绿": "綠", "蓝": "藍"}.get(text, text)
+    return text if text in COLOR_SCHEMES else ""
+
+
+def normalize_show_position(value):
+    """ShowPosition 正規化：int 0-4、中文名、或 "x,y" 字串（推定）。"""
+    if isinstance(value, str):
+        text = value.strip()
+        if text in SHOW_POSITIONS:
+            return SHOW_POSITIONS.index(text)
+        if re.fullmatch(r"-?\d+\s*,\s*-?\d+", text):
+            return text.replace(" ", "")
+    try:
+        return max(0, min(len(SHOW_POSITIONS) - 1, int(float(value))))
+    except (TypeError, ValueError):
+        return 0
+
+
+def scheme_colors(form):
+    """表單配色 dict 或 None（未選配色）。
+    標準外觀只套 accent/border；美化外觀另套 bg/header（推定）。"""
+    if not isinstance(form, dict):
+        return None
+    scheme = normalize_color_scheme(form.get("color_scheme"))
+    if not scheme:
+        return None
+    colors = dict(COLOR_SCHEMES[scheme])
+    if normalize_appearance(form.get("appearance")) == 0:
+        colors["bg"] = None
+        colors["header"] = None
+    return colors
+
+
+def _ensure_form(form, index=0):
+    if not isinstance(form, dict):
+        form = {}
+    for key, default in _FORM_DEFAULTS.items():
+        if key not in form or form[key] is None:
+            form[key] = list(default) if isinstance(default, list) \
+                else default
+    if not isinstance(form.get("controls"), (list, tuple)):
+        form["controls"] = []
+    form["controls"] = [c for c in form["controls"]
+                        if isinstance(c, dict)]
+    if not str(form.get("form_name") or "").strip():
+        form["form_name"] = "Form%d" % (index + 1)
+    form["appearance"] = normalize_appearance(form.get("appearance"))
+    form["color_scheme"] = normalize_color_scheme(
+        form.get("color_scheme"))
+    form["show_position"] = normalize_show_position(
+        form.get("show_position"))
+    form["picture"] = str(form.get("picture") or "")
+    return form
+
+
+def normalize_forms(design):
+    """design dict -> forms 清單（至少一個）。
+    design 有 forms 清單時逐一正規化（同名界面自動改名推定）；
+    無 forms 時 design 本身即第一個界面（舊單界面相容）。"""
+    if not isinstance(design, dict):
+        design = {}
+    raw = design.get("forms")
+    if isinstance(raw, (list, tuple)) and raw:
+        forms = [_ensure_form(dict(f) if isinstance(f, dict) else {},
+                              i) for i, f in enumerate(raw)]
+    else:
+        base = {k: v for k, v in design.items() if k != "forms"}
+        forms = [_ensure_form(base, 0)]
+    seen = set()
+    for form in forms:
+        name = str(form["form_name"])
+        if name.lower() in seen:
+            index = 1
+            while ("Form%d" % index).lower() in seen:
+                index += 1
+            form["form_name"] = "Form%d" % index
+            name = form["form_name"]
+        seen.add(name.lower())
+    return forms
+
+
+def merged_design(forms):
+    """forms -> design dict：頂層欄位鏡射第一個界面（舊呼叫端
+    parse_design/apply_design/畫布相容），另帶 forms 全清單。"""
+    forms = normalize_forms({"forms": forms}) if forms else \
+        normalize_forms({})
+    design = dict(forms[0])
+    design["forms"] = forms
+    return design
+
+
+def validate_form_name(forms, name, exclude_index=None):
+    """界面名檢查：回 (ok, 訊息)。非法字元/重名（不分大小寫，
+    whatsnew 2014.01 Form 名稱區分大小寫問題已修，推定不分）。"""
+    name = str(name or "").strip()
+    if not name or name[0].isdigit() or any(
+            ch in name for ch in ' \t=<>+-*/\\&(),."'):
+        return False, "界面名稱不合法，請重新命名。"
+    for i, form in enumerate(forms or []):
+        if i != exclude_index and str(
+                form.get("form_name") or "").lower() == name.lower():
+            return False, "界面名稱已存在，請重新命名。"
+    return True, ""
+
+
+def add_form(forms, name=None):
+    """新增界面頁（預設名 FormN 不重名）；回傳新 form dict。"""
+    if name:
+        ok, _msg = validate_form_name(forms, name)
+        if not ok:
+            name = None
+    if not name:
+        index = 1
+        while not validate_form_name(forms, "Form%d" % index)[0]:
+            index += 1
+        name = "Form%d" % index
+    form = _ensure_form({"form_name": name, "title": "腳本設置",
+                         "controls": []}, len(forms))
+    forms.append(form)
+    return form
+
+
+def delete_form(forms, index, confirm=None):
+    """刪除界面頁；含控件時先確認（STRING 151 繁中）。
+    confirm(text)->bool，未給時含控件視為未確認不刪。
+    至少保留一個界面（推定）。回 (ok, 訊息)。"""
+    if not forms or not 0 <= index < len(forms):
+        return False, "沒有可刪除的界面。"
+    if len(forms) <= 1:
+        return False, "至少須保留一個界面。"
+    if forms[index].get("controls"):
+        if confirm is None or not confirm(DELETE_FORM_CONFIRM):
+            return False, "已取消刪除界面。"
+    del forms[index]
+    return True, "界面已刪除。"
+
+
+def rename_form(forms, index, new_name):
+    """界面改名；回 (ok, 訊息)。"""
+    if not forms or not 0 <= index < len(forms):
+        return False, "沒有可改名的界面。"
+    ok, msg = validate_form_name(forms, new_name, exclude_index=index)
+    if not ok:
+        return False, msg
+    forms[index]["form_name"] = str(new_name).strip()
+    return True, "界面已改名。"
 
 # Step14 工人H：video5_designer.mp4 逐控件屬性欄（f002-f063，秒數見清單4_H）
 # 每型：基本區額外欄、其他區欄位 (key, 欄名, 種類, 預設)
@@ -149,13 +350,22 @@ _OTHER = {
               ("bg", "背景顏色", "color", "F0F0F0"),
               ("font", "字體", "font", _FONT),
               ("bgstyle", "背景樣式", "combo:0-透明|1-不透明", "1-不透明"),
-              ("autosize", "自動大小", "combo:是|否", "否")],
+              ("autosize", "自動大小", "combo:是|否", "否"),
+              # 清單37：標籤 .Alignment 更多對齊（2014.02 whatsnew）；
+              # 0-2 照輸入框 STRING 62360，3-8 九宮格推定明標
+              ("align", "文本對齊",
+               "combo:0-左對齊|1-居中對齊|2-右對齊|3-左上|4-中上|"
+               "5-右上|6-左下|7-中下|8-右下", "0-左對齊")],
     "input": [("fg", "文字顏色", "color", "000000"),
               ("bg", "背景顏色", "color", "FFFFFF"),
               ("font", "字體", "font", _FONT),
-              ("align", "文本對齊", "combo:0-左對齊|1-居中|2-右對齊", "0-左對齊"),
+              ("align", "文本對齊", "combo:0-左對齊|1-居中對齊|2-右對齊", "0-左對齊"),  # STRING 62360
               ("password", "密碼", "combo:是|否", "否"),
-              ("multiline", "多行輸入", "combo:是|否", "否")],
+              ("multiline", "多行輸入", "combo:是|否", "否"),
+              # 清單37：輸入框 .ScrollBars（2014.02）；值域照 VB
+              # 推定 0無/1水平/2垂直/3兩者，明標
+              ("scrollbars", "捲軸",
+               "combo:0-無|1-水平|2-垂直|3-兩者", "0-無")],
     "button": [("font", "字體", "font", _FONT)],
     "radio": [("bg", "背景顏色", "color", "F0F0F0"),
               ("font", "字體", "font", _FONT),
@@ -174,15 +384,16 @@ _OTHER = {
     "container": [("fg", "文字顏色", "color", "000000"),
                   ("bg", "背景顏色", "color", "F0F0F0"),
                   ("font", "字體", "font", _FONT),
-                  ("browse_style", "瀏覽樣式", "combo:0-文件|1-框架", "1-框架")],
+                  ("browse_style", "瀏覽樣式", "combo:0-標準|1-框架", "1-框架"),  # STRING 62365（清單35 證實，舊標籤誤）
+                  # 清單37：容器 .Picture 圖像路徑（2014.02 whatsnew）
+                  ("picture", "圖像路徑", "text", "")],
     "timer": [("interval", "時間間隔", "text", "0")],
     "slider": [("max", "最大值", "text", "10"), ("min", "最小值", "text", "0"),
                ("pos", "位置", "text", "0"), ("freq", "滑動頻率", "text", "1"),
                ("direction", "方向", "combo:水準|垂直", "水準")],
-    # 進度條：video5 未建立（f052 滑塊後 f053 直接選列表框），VB 預設推定
-    "progress": [("max", "最大值", "text", "100"),
-                 ("min", "最小值", "text", "0"),
-                 ("pos", "位置", "text", "0")],
+    # 進度條：原版屬性建構 VA0x4a2ad0 僅 Orientation（清單35 證實）；
+    # 舊 VB 推定 max/min/pos 非原版設計器欄，pos 僅運行期值保留於 props。
+    "progress": [("direction", "方向", "combo:水準|垂直", "水準")],
     "list": [("fg", "文字顏色", "color", "000000"),
              ("bg", "背景顏色", "color", "FFFFFF"),
              ("font", "字體", "font", _FONT)],
@@ -193,6 +404,8 @@ _OTHER = {
                ("bg", "背景顏色", "color", "FFFFFF"),
                ("font", "字體", "font", _FONT),
                ("browse_style", "瀏覽樣式", "combo:0-文件|1-資料夾", "0-文件"),  # STRING 62364
+               # 預設值語言鍵 CoreLib\\QUI\\Control\\BrowseBox\\Filter
+               # 證實「所有檔|*.*」（建構 VA0x6b2cc0，清單35）
                ("filter", "過濾條件", "text", "所有檔|*.*")],
 }
 # 基本區第三欄起（名稱/顯示/有效之後）：(key, 欄名)
@@ -220,7 +433,16 @@ def prop_layout(ctype):
                           ("enabled", "有效", "combo:是|否")]),
                 ("位置", [("x", "左邊", "text"), ("y", "上邊", "text"),
                           ("w", "寬度", "text"), ("h", "高度", "text")]),
-                ("其他", [("bg", "背景顏色", "color")])]
+                # 清單37：兩外觀/七配色/ShowPosition/.Picture
+                # （2014.00/2014.02；名稱與值域推定明標見常數區）
+                ("其他", [("bg", "背景顏色", "color"),
+                          ("appearance", "外觀",
+                           "combo:0-標準|1-美化"),
+                          ("color_scheme", "配色",
+                           "combo:無|紅|橙|黃|綠|青|藍|紫"),
+                          ("show_position", "顯示位置",
+                           "combo:0-置中|1-左上|2-右上|3-左下|4-右下"),
+                          ("picture", "圖像路徑", "text")])]
     basic = [("name", "名稱", "text"), ("visible", "顯示", "combo:是|否")]
     if ctype != "timer":      # Timer 基本只有名稱/有效（f048）
         basic.append(("enabled", "有效", "combo:是|否"))
@@ -301,17 +523,1686 @@ def _setupui(qscript):
     return setupui
 
 
-def parse_design(qscript):
-    """從 qscript.setupui['QUI'] 解析設計；無/損壞回傳預設空設計。"""
-    design = dict(DEFAULT_DESIGN)
-    design["controls"] = []
-    qui = str(_setupui(qscript).get("QUI", "") or "").strip()
-    if not qui:
+
+# 清單30：原版 UIPackage 解析（證據 evidence30_designer_qmn_ocr.md）
+# [UIPackage] base64 zip -> 條目 UIPackage -> INI 式 UI%u/CTL%u/TypeName。
+# CTL 值欄位編排無樣本未解：以已知屬性名（CoreLib\\QUI\\Property 字串群）
+# 通用 key=value 擷取，擷取不到的原文保留在 props['_raw']，不編造。
+_QUI_PROPS = ("Font","BackColor","TextColor","ZOrder","Height","Width",
+              "Top","Left","Enabled","Visible","Name","Caption","AutoSize",
+              "BackStyle","Text","MultiLine","PasswordChar","Alignment",
+              "Select","ListIndex","List","ListSetting","Tabs","Tab","TabName","Style",
+              "Interval","Orientation","TickFrequency","Position","Min",
+              "Max","Hotkey","Filter","Path","TypeName")
+# 清單34：工廠 VA0x4cc000 只接受 Form+16 型 TypeName（_mbsicmp 不分
+# 大小寫，evidence31 §4）；舊別名 static/textbox/trackbar 等無原版
+# 證據，移除（未知 TypeName 原版回 NULL 跳過該 CTL）。
+_QUI_TYPE_MAP = {"label":"label","inputbox":"input","button":"button",
+                 "optionbox":"radio","checkbox":"check",
+                 "combobox":"combo","listbox":"list","groupbox":"group",
+                 "picturebox":"picture","tabcontrol":"tab","timer":"timer",
+                 "slider":"slider","progressbar":"progress",
+                 "hotkey":"hotkey","browsebox":"browse","container":"container"}
+# 清單34：各型建構子預設（evidence34_designer.md §3，ctor 反組譯）：
+# 尺寸 (w,h) 為 inner +0x1c/+0x20；ColorBack 預設 GetSysColor(15)
+# COLOR_BTNFACE（典型 F0F0F0），Input/Combo/List/Hotkey/Browse 改
+# GetSysColor(5) COLOR_WINDOW（典型 FFFFFF）；ColorText
+# GetSysColor(8) COLOR_WINDOWTEXT（典型 000000）。系統色實際值隨
+# 主題而異，此處以典型值寫回（推定明標）。
+_QUI_CTOR_SIZE = {"label": (81, 21), "input": (81, 21), "button": (81, 27),
+                  "radio": (81, 21), "check": (81, 21), "group": (120, 100),
+                  "picture": (120, 100), "combo": (100, 21),
+                  "tab": (120, 100), "container": (120, 100),
+                  "timer": (24, 24), "slider": (120, 33),
+                  "progress": (120, 21), "hotkey": (100, 21),
+                  "list": (120, 100), "browse": (120, 21)}
+_QUI_WINDOW_BG = {"input", "combo", "list", "hotkey", "browse"}
+
+# 清單33：MFC CArchive 編排（證據 evidence33_designer.md）
+# Items=CStringArray::Serialize（MFC42 ordinal 541/5829 證實）：
+#   WriteCount（<0xFFFF:WORD；否則 WORD 0xFFFF+DWORD）+ 逐項 CString。
+# CString（operator<< ordinal 882）：len<255 一 byte；<0xFFFE:0xFF+WORD；
+#   否則 0xFF+0xFFFF+DWORD；後接 ANSI bytes（無 NUL）。讀取另支援
+#   Unicode 標記 0xFF,0xFFFE 後再讀長度+UTF-16LE（MFC 讀取行為）。
+# Pixels（原版自製 CMemFile 衍生類 Serialize VA0x4ce980）：
+#   DWORD 長度 + 圖像檔原始 bytes（路徑不存）。
+# ContainedItems（原版自製 CMap<CString,int> Serialize VA0x4d72f0）：
+#   DWORD 計數 + 逐項（CString 鍵 + DWORD 值）；鍵=內含控件名（推定）、
+#   Tab 值=選項頁號（推定）、Container 值語意未解（原樣保留）。
+def _mfc_cstring_bytes(value):
+    raw = value if isinstance(value, (bytes, bytearray)) else \
+        str(value or "").encode("big5", "replace")
+    raw = bytes(raw)
+    import struct as _st
+    if len(raw) < 255:
+        return bytes([len(raw)]) + raw
+    if len(raw) < 0xFFFE:
+        return b"\xff" + _st.pack("<H", len(raw)) + raw
+    return b"\xff\xff\xff" + _st.pack("<I", len(raw)) + raw
+
+def _mfc_read_cstring(data, off):
+    """回 (str, 新偏移)；格式錯誤 raise ValueError。"""
+    import struct as _st
+    if off >= len(data):
+        raise ValueError("cstring eof")
+    n = data[off]; off += 1
+    if n == 0xFF:
+        if off + 2 > len(data):
+            raise ValueError("cstring len eof")
+        w = _st.unpack_from("<H", data, off)[0]; off += 2
+        if w == 0xFFFE:  # Unicode 標記，由 _mfc_read_cstring_any 處理
+            raise ValueError("unicode cstring")
+        if w == 0xFFFF:
+            if off + 4 > len(data):
+                raise ValueError("cstring len32 eof")
+            n = _st.unpack_from("<I", data, off)[0]; off += 4
+        else:
+            n = w
+    if off + n > len(data):
+        raise ValueError("cstring body eof")
+    return data[off:off+n].decode("big5", "replace"), off + n
+
+def _mfc_read_cstring_any(data, off):
+    """含 Unicode 標記的完整 CString 讀取。"""
+    import struct as _st
+    if off + 3 <= len(data) and data[off] == 0xFF and \
+            _st.unpack_from("<H", data, off+1)[0] == 0xFFFE:
+        off += 3
+        # 長度欄同 ANSI 規則，單位為 UTF-16 code unit
+        if off >= len(data):
+            raise ValueError("unicode cstring eof")
+        n = data[off]; off += 1
+        if n == 0xFF:
+            w = _st.unpack_from("<H", data, off)[0]; off += 2
+            if w == 0xFFFF:
+                n = _st.unpack_from("<I", data, off)[0]; off += 4
+            else:
+                n = w
+        if off + 2*n > len(data):
+            raise ValueError("unicode cstring body eof")
+        return data[off:off+2*n].decode("utf-16-le", "replace"), off + 2*n
+    return _mfc_read_cstring(data, off)
+
+def _mfc_items_bytes(options):
+    import struct as _st
+    opts = [str(o) for o in (options or [])]
+    if len(opts) < 0xFFFF:
+        out = bytearray(_st.pack("<H", len(opts)))
+    else:
+        out = bytearray(b"\xff\xff" + _st.pack("<I", len(opts)))
+    for o in opts:
+        out += _mfc_cstring_bytes(o)
+    return bytes(out)
+
+def _mfc_parse_items(data, strict=True):
+    """CStringArray::Serialize 解析。strict 時尾隨多餘 byte 視為
+    格式錯誤（原版 Serialize 恰讀完串流；清單34），呼叫端據此
+    保留原文 _mfc_Items 不假裝解析成功。"""
+    import struct as _st
+    if len(data) < 2:
+        raise ValueError("items eof")
+    n = _st.unpack_from("<H", data, 0)[0]; off = 2
+    if n == 0xFFFF:
+        if off + 4 > len(data):
+            raise ValueError("items count eof")
+        n = _st.unpack_from("<I", data, off)[0]; off += 4
+    if n > 100000:
+        raise ValueError("items count")
+    out = []
+    for _ in range(n):
+        text, off = _mfc_read_cstring_any(data, off)
+        out.append(text)
+    if strict and off != len(data):
+        raise ValueError("items trailing")
+    return out
+
+def _mfc_pixels_bytes(raw):
+    import struct as _st
+    raw = bytes(raw or b"")
+    return _st.pack("<I", len(raw)) + raw
+
+def _mfc_parse_pixels(data, strict=True):
+    import struct as _st
+    if len(data) < 4:
+        raise ValueError("pixels eof")
+    n = _st.unpack_from("<I", data, 0)[0]
+    if 4 + n > len(data):
+        raise ValueError("pixels body eof")
+    if strict and 4 + n != len(data):
+        raise ValueError("pixels trailing")
+    return data[4:4+n]
+
+def _mfc_contained_bytes(mapping):
+    import struct as _st
+    items = [(str(k), int(v)) for k, v in (mapping or {}).items()]
+    out = bytearray(_st.pack("<i", len(items)))
+    for k, v in items:
+        out += _mfc_cstring_bytes(k)
+        out += _st.pack("<i", v)
+    return bytes(out)
+
+def _mfc_parse_contained(data, strict=True):
+    """回 dict；重複鍵後值覆蓋前值（原版 CMap 讀取 VA0x4d7408
+    找到既有節點只改值，清單34 證實）。"""
+    out, off = _mfc_parse_contained_len(data)
+    if strict and off != len(data):
+        raise ValueError("contained trailing")
+    return out
+
+def _mfc_parse_contained_len(data):
+    """回 (dict, 實際消耗 byte 數)。v2 串流中 ContainedItems 後
+    還有其他控件，消耗長度不可用重新編碼長度代替（重複鍵/
+    Unicode 鍵重編碼長度不同，清單34 修正）。"""
+    import struct as _st
+    if len(data) < 4:
+        raise ValueError("contained eof")
+    n = _st.unpack_from("<i", data, 0)[0]; off = 4
+    if n < 0 or n > 100000:
+        raise ValueError("contained count")
+    out = {}
+    for _ in range(n):
+        key, off = _mfc_read_cstring_any(data, off)
+        if off + 4 > len(data):
+            raise ValueError("contained value eof")
+        out[key] = _st.unpack_from("<i", data, off)[0]; off += 4
+    return out, off
+
+def _colorref_to_rrggbb(value):
+    v = int(value) & 0xFFFFFF
+    return "%02X%02X%02X" % (v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF)
+
+def _rrggbb_to_colorref(text, fallback=0):
+    t = str(text or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", t):
+        return fallback
+    r, g, b = int(t[0:2], 16), int(t[2:4], 16), int(t[4:6], 16)
+    return r | (g << 8) | (b << 16)  # COLORREF 0x00BBGGRR（推定換算）
+
+def _logfont_bytes(font_text):
+    """「MS Sans Serif(8)」-> 60B LOGFONTA（lfHeight=-10@8pt 原版預設
+    VA0x6ae4d7、lfCharSet=1、其餘 0；大小換算推定）。"""
+    import struct as _st
+    face, size = _parse_font(font_text)
+    height = -10 if size == 8 else -max(1, round(size * 96 / 72))
+    buf = bytearray(60)
+    _st.pack_into("<i", buf, 0, height)
+    buf[23] = 1  # lfCharSet DEFAULT_CHARSET（原版預設值）
+    raw = str(face).encode("big5", "replace")[:31]
+    buf[28:28+len(raw)] = raw
+    return bytes(buf)
+
+def _parse_logfont(data):
+    import struct as _st
+    if not data or len(data) < 60:
+        return None
+    face = data[28:60].split(b"\x00")[0].decode("big5", "replace")
+    if not face:
+        return None
+    height = _st.unpack_from("<i", data, 0)[0]
+    size = 8 if height == -10 else max(6, round(abs(height) * 72 / 96))
+    return "%s(%d)" % (face, size)
+
+# 清單35：Hotkey word 語意證實（builder VA0x4a2eb0、顯示 VA0x46e800、
+# 鍵名表 VA0x835918）。Hotkey=VK 虛擬鍵碼、HotkeyMod bit0=Shift、
+# bit1=Ctrl、bit2=Alt；顯示順序 Ctrl+Alt+Shift+鍵名；VK=0 顯示
+# NoHotkeyText「無」（語言鍵 CoreLib\\QUI\\Control\\Hotkey\\NoHotkeyText）。
+_HOTKEY_VK_NAMES = {
+    0x14: "CapsLock", 0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt",
+    0x5B: "Win", 0x5C: "Win", 0x26: "Up", 0x28: "Down",
+    0x25: "Left", 0x27: "Right", 0x2D: "Insert", 0x24: "Home",
+    0x21: "PageUp", 0x2E: "Delete", 0x23: "End", 0x22: "PageDown",
+    0x08: "BackSpace", 0x0D: "Enter", 0x5D: "Right Mouse",
+    0x20: "Space", 0x09: "Tab", 0x1B: "Esc", 0x91: "Scroll Lock",
+    0x13: "Pause/Break", 0x90: "Num Lock", 0x6F: "Num /",
+    0x6A: "Num *", 0x6D: "Num -", 0x6B: "Num +", 0xBD: "-",
+    0xBB: "=", 0xDC: "\\", 0xDB: "[", 0xDD: "]", 0xBA: ";",
+    0xDE: "'", 0xBC: ",", 0xBE: ".", 0xBF: "/", 0xC0: "`",
+    0x6E: "Num.", 0x2C: "Print Screen", 0xA0: "LeftShift",
+    0xA1: "RightShift", 0xA2: "LeftCtrl", 0xA3: "RightCtrl",
+    0xA4: "LeftAlt", 0xA5: "RightAlt",
+}
+_HOTKEY_VK_NAMES.update({0x70 + i: "F%d" % (i + 1) for i in range(12)})
+_HOTKEY_VK_NAMES.update({0x60 + i: "Num %d" % i for i in range(10)})
+
+
+def _hotkey_display(vk, mod):
+    """VK/mod word -> 原版顯示字串；VK=0 回「無」。
+    VK>0x8000 為 menu item 特殊路徑（VA0x46e800），本復刻未還原，
+    顯示空鍵名部分僅修飾鍵（明標降級）。"""
+    vk = int(vk or 0) & 0xFFFF
+    mod = int(mod or 0) & 0xFFFF
+    if not vk:
+        return "無"
+    parts = []
+    if mod & 2:
+        parts.append("Ctrl")
+    if mod & 4:
+        parts.append("Alt")
+    if mod & 1:
+        parts.append("Shift")
+    name = _HOTKEY_VK_NAMES.get(vk)
+    if name is None and vk <= 0x8000 and 0x20 < vk < 0x7F \
+            and not (0x61 <= vk <= 0x7A):
+        name = chr(vk)  # 原版 isprint 且非小寫字母才顯示 %c
+    if name:
+        parts.append(name)
+    return "+".join(parts)
+
+
+def _parse_hotkey_display(text):
+    """顯示字串 -> (vk, mod)；無法辨識回 None。
+    接受原版鍵名與本復刻舊顯示名（Backspace/NumLock/Num7 等）相容。"""
+    t = str(text or "").strip()
+    if not t or t == "無":
+        return (0, 0)
+    alias = {"backspace": 0x08, "numlock": 0x90, "scrolllock": 0x91,
+             "printscreen": 0x2C, "pause": 0x13, "return": 0x0D,
+             "escape": 0x1B, "capslock": 0x14}
+    rev = {v.lower(): k for k, v in _HOTKEY_VK_NAMES.items()}
+    # Win 兩碼取左 Win 0x5B（原版表 0x5b/0x5c 同名，寫回取首個）
+    rev["win"] = 0x5B
+    mod = 0
+    # 鍵名本身含 '+'（Num +）：先抽出尾段再切修飾鍵
+    tail = None
+    if t.lower().endswith("num +") or t.lower().endswith("num+"):
+        tail = "Num +"
+        t = t[:t.lower().rfind("num")].rstrip("+ ")
+    tokens = [x.strip() for x in t.split("+") if x.strip()]
+    if tail:
+        tokens.append(tail)
+    if not tokens:
+        return None
+    key = tokens[-1]
+    for tok in tokens[:-1]:
+        low = tok.lower()
+        if low == "ctrl":
+            mod |= 2
+        elif low == "alt":
+            mod |= 4
+        elif low == "shift":
+            mod |= 1
+        else:
+            return None
+    low = key.lower()
+    if low in rev:
+        return (rev[low], mod)
+    if low in alias:
+        return (alias[low], mod)
+    if low.startswith("num") and len(low) == 4 and low[3] in "0123456789*+-/.":
+        return ({"*": 0x6A, "+": 0x6B, "-": 0x6D, "/": 0x6F,
+                 ".": 0x6E}.get(low[3], 0x60 + int(low[3])
+                                if low[3].isdigit() else 0), mod)
+    if len(key) == 1:
+        return (ord(key.upper()), mod)
+    return None
+
+
+
+def _blob_entry(blob):
+    """[UIPackage] base64 zip -> 條目 bytes（失敗回 None）。"""
+    import base64, io, zipfile
+    try:
+        raw = base64.b64decode("".join(str(blob).split()))
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+        name = next((n for n in zf.namelist()
+                     if n.rsplit("/", 1)[-1].lower() == "uipackage"),
+                    None)
+        return zf.read(name) if name is not None else None
+    except Exception:
+        return None
+
+
+def _parse_uipackage_v2(data):
+    """清單33：v2 二進位串流完整版（證據 evidence33_designer.md §4）。
+    檔頭 DWORD 版本 + DWORD UI 數；每 UI: DWORD CTL 數 + 逐控件：
+    CString TypeName、CString Name、BYTE Enable、BYTE Visible、
+    BYTE ReadOnly、CString Text、DWORD ZOrder、Rect 16B
+    （基礎 VA0x4d6b60：首 byte inner+0x11、次 byte inner+0x10；
+    v3 存檔 VA0x4d5740 證實 +0x11=Enable、+0x10=Visible，
+    清單34 更正 evidence33 §4 的 Visible/Enable 誤序）。
+    各型額外：CheckBox/InputBox BYTE（Checked/Password，VA0x4d6d60）；
+    PictureBox Pixels（DWORD 長+bytes）；ComboBox Items
+    （DWORD 計數+CString 逐項）+DWORD Selected（VA0x4d6df0）；
+    TabControl 同 Combo + ContainedItems（VA0x4d6f00）；
+    Container ContainedItems（VA0x4d7010）；其餘無額外欄位。
+    4 支原版樣本皆僅 Form 47B，逐 byte 對照見證據檔。"""
+    import base64, struct
+    off = [0]
+    def dword():
+        v = struct.unpack_from("<i", data, off[0])[0]; off[0] += 4; return v
+    def cstr():
+        text, off[0] = _mfc_read_cstring_any(data, off[0]); return text
+    try:
+        ver = dword()
+        if ver > 2:
+            return None
+        nuis = dword()
+        if nuis < 0 or nuis > 64:
+            return None
+        # 清單37：v2 檔頭 UI 數即多界面數，逐 UI 建 form
+        _forms = []
+        for _ui in range(nuis):
+            design = _ensure_form({"controls": []}, _ui)
+            nctl = dword()
+            if nctl < 0 or nctl > 512:
+                return None
+            for _c in range(nctl):
+                tname = cstr(); name = cstr()
+                if off[0] + 3 > len(data):
+                    return None
+                enable, visible, readonly = data[off[0]:off[0]+3]
+                off[0] += 3
+                text = cstr(); zorder = dword()
+                left, top, right, bottom = (dword(), dword(), dword(), dword())
+                ctype = _QUI_TYPE_MAP.get(tname.lower().replace(" ", ""))
+                props = dict(default_props(ctype)) if ctype else {}
+                options = []
+                # 額外欄位須照原版順序消耗，未知型別無法續讀
+                if tname.lower() in ("checkbox", "inputbox"):
+                    extra_byte = data[off[0]]; off[0] += 1
+                    if ctype == "check":
+                        props["_checked"] = extra_byte
+                        props["checked"] = "是" if extra_byte == 1 else "否"
+                    else:
+                        props["_password"] = extra_byte
+                        props["password"] = "是" if extra_byte == 1 else "否"
+                elif tname.lower() == "picturebox":
+                    raw = _mfc_parse_pixels(data[off[0]:], strict=False)
+                    off[0] += 4 + len(raw)
+                    props["_pixels_b64"] = base64.b64encode(raw).decode()
+                elif tname.lower() in ("combobox", "tabcontrol"):
+                    count = dword()
+                    if count < 0 or count > 100000:
+                        return None
+                    for _i in range(count):
+                        options.append(cstr())
+                    selected = dword()
+                    props["_selected"] = selected
+                    if ctype == "tab":
+                        props["page_index"] = str(selected)
+                        contained, used = _mfc_parse_contained_len(
+                            data[off[0]:])
+                        off[0] += used
+                        props["_contained"] = contained
+                    else:
+                        props["initial"] = str(selected)
+                elif tname.lower() == "container":
+                    contained, used = _mfc_parse_contained_len(data[off[0]:])
+                    off[0] += used
+                    props["_contained"] = contained
+                if tname.lower() == "form":
+                    # 清單34：Form 欄位原樣保留（空 Text/尺寸/byte
+                    # 欄/ZOrder/Rect 左上），v2 樣本往返逐 byte。
+                    design["title"] = text
+                    design["form_name"] = name or "Form1"
+                    design["width"] = right - left
+                    design["height"] = bottom - top
+                    design["enabled"] = "是" if enable == 1 else "否"
+                    design["visible"] = "是" if visible == 1 else "否"
+                    design.update(_form_x=left, _form_y=top,
+                                  _form_enable=enable,
+                                  _form_visible=visible,
+                                  _form_readonly=readonly,
+                                  _form_zorder=zorder)
+                    continue
+                if ctype is None:
+                    return None  # 未知型別欄位長度未知，不假裝續讀
+                props.update(_zorder=zorder, _enable=enable,
+                             _visible=visible, _readonly=readonly,
+                             order=str(zorder))
+                design["controls"].append({
+                    "type": ctype, "name": name, "text": text,
+                    "value": text, "options": options, "x": left, "y": top,
+                    "w": right-left, "h": bottom-top,
+                    "enabled": "是" if enable == 1 else "否",
+                    "visible": "是" if visible == 1 else "否",
+                    "props": props})
+            _apply_contained_page_index(design)
+            _forms.append(design)
+        return merged_design(_forms) if _forms else None
+    except Exception:
+        return None
+
+def _apply_contained_page_index(design):
+    """Tab ContainedItems 值=選項頁號（推定）：回填控件 page_index。"""
+    by_name = {c.get("name"): c for c in design.get("controls", [])}
+    for c in design.get("controls", []):
+        if c.get("type") != "tab":
+            continue
+        for name, value in (c.get("props", {}).get("_contained") or {}).items():
+            target = by_name.get(name)
+            if target is not None:
+                target.setdefault("props", {})["page_index"] = str(value)
+
+def _uipackage_blob(entry):
+    """entry bytes -> base64(zip 單條目 UIPackage)。
+    條目 metadata 照原版樣本（清單35 實測 4 支 .Q）：deflate、
+    external_attr 0x80000000、create_system 11、create_version 23、
+    extract_version 20、日期為存檔時間（原版 flag_bits 2，
+    Python zipfile 寫回清零，非語意；原版 minizip
+    VA0x6c5790 寫入；日期非語意）。"""
+    import base64, io, time, zipfile
+    buf = io.BytesIO()
+    info = zipfile.ZipInfo("UIPackage",
+                           date_time=time.localtime()[:6])
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0x80000000
+    info.create_system = 11
+    info.create_version = 23
+    info.extract_version = 20
+    info.flag_bits = 0x02
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(info, entry)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def _build_uipackage_v2_single(design):
+    """清單33：寫回 v2（原版 ≤2 舊路徑可讀；原版現行寫 v3，
+    本函式供相容/測試）。欄位序照 _parse_uipackage_v2 證據。
+    注意原版 v2 Combo/Tab 存檔路徑漏寫 Items（只寫 Selected，
+    VA0x4d6e8c/0x4d6f9c），但讀取路徑要求 Items 在前；本寫回
+    照讀取格式寫，否則原版讀回會錯位。回傳 base64 blob。"""
+    import base64, io, struct, zipfile
+    controls = design.get("controls", []) or []
+    out = bytearray(struct.pack("<iii", 2, 1, len(controls) + 1))
+    def base(tname, name, text, x, y, w, h, props, item=None):
+        item = item or {}
+        # v2 byte 欄原版讀寫皆原樣 byte（VA0x4d6b60 不做 ==1
+        # 正規化，清單34）；UI 編輯路徑會同步 raw 為 0/1。
+        visible = int(props.get("_visible",
+                        1 if item.get("visible", "是") == "是" else 0))
+        enable = int(props.get("_enable",
+                       1 if item.get("enabled", "是") == "是" else 0))
+        buf = bytearray(_mfc_cstring_bytes(tname))
+        buf += _mfc_cstring_bytes(name)
+        buf += bytes([enable & 0xFF, visible & 0xFF,
+                      int(props.get("_readonly", 0)) & 0xFF])
+        buf += _mfc_cstring_bytes(text)
+        buf += struct.pack("<i", int(props.get("_zorder",
+                                               props.get("order", 0) or 0)))
+        buf += struct.pack("<4i", x, y, x + w, y + h)
+        return buf
+    form_props = {"_enable": design.get(
+                      "_form_enable",
+                      1 if design.get("enabled", "是") == "是" else 0),
+                  "_visible": design.get(
+                      "_form_visible",
+                      1 if design.get("visible", "是") == "是" else 0),
+                  "_readonly": design.get("_form_readonly", 0),
+                  "_zorder": design.get("_form_zorder", 0)}
+    out += base("Form", design.get("form_name", "Form1"),
+                design.get("title", ""),
+                int(design.get("_form_x", 0)),
+                int(design.get("_form_y", 0)),
+                int(design.get("width", 607)),
+                int(design.get("height", 248)), form_props)
+    rev = {v: k for k, v in _QUI_TYPE_MAP.items()
+           if k in ("label", "inputbox", "button", "optionbox", "checkbox",
+                    "groupbox", "picturebox", "combobox", "tabcontrol",
+                    "container", "timer", "slider", "progressbar",
+                    "hotkey", "listbox", "browsebox")}
+    for c in controls:
+        props = c.get("props", {}) or {}
+        tname = _QUI_TYPE_REV.get(c.get("type"), "Label")
+        out += base(tname, c.get("name", ""), c.get("text", ""),
+                    int(c.get("x", 0)), int(c.get("y", 0)),
+                    int(c.get("w", _QUI_CTOR_SIZE.get(
+                        c.get("type"), (120, 26))[0])),
+                    int(c.get("h", _QUI_CTOR_SIZE.get(
+                        c.get("type"), (120, 26))[1])), props, c)
+        if c.get("type") == "check":
+            out += bytes([1 if props.get("checked") == "是"
+                          else int(props.get("_checked", 0)) & 0xFF])
+        elif c.get("type") == "input":
+            out += bytes([1 if props.get("password") == "是"
+                          else int(props.get("_password", 0)) & 0xFF])
+        elif c.get("type") == "picture":
+            out += _mfc_pixels_bytes(_picture_raw_bytes(c))
+        elif c.get("type") in ("combo", "tab"):
+            opts = [str(o) for o in (c.get("options") or [])]
+            out += struct.pack("<i", len(opts))
+            for o in opts:
+                out += _mfc_cstring_bytes(o)
+            selected = props.get("_selected", props.get(
+                "initial", props.get("page_index", 0)))
+            out += struct.pack("<i", int(selected or 0))
+            if c.get("type") == "tab":
+                out += _mfc_contained_bytes(props.get("_contained") or {})
+        elif c.get("type") == "container":
+            out += _mfc_contained_bytes(props.get("_contained") or {})
+    return _uipackage_blob(bytes(out))
+
+
+def build_uipackage_v2(design):
+    """清單37：多界面 v2 寫回（檔頭 UI 數=N，逐 UI 串接單 UI
+    條目的 CTL 段）；單界面照舊。"""
+    forms = normalize_forms(design)
+    if len(forms) <= 1:
+        return _build_uipackage_v2_single(design)
+    import struct
+    out = bytearray(struct.pack("<ii", 2, len(forms)))
+    for form in forms:
+        entry = _blob_entry(_build_uipackage_v2_single(
+            {k: v for k, v in form.items() if k != "forms"}))
+        if entry is None or len(entry) < 8:
+            return _build_uipackage_v2_single(design)
+        out += entry[8:]      # 去 ver+nuis，留 nctl+控件段
+    return _uipackage_blob(bytes(out))
+
+
+def _picture_raw_bytes(control):
+    """PictureBox 圖像 bytes：優先 _pixels_b64（原版 Pixels 還原），
+    次之 value 路徑檔內容（原版選圖時載入 memfile，VA0x6afb40）。"""
+    import base64
+    props = control.get("props", {}) or {}
+    if props.get("_pixels_b64"):
+        try:
+            return base64.b64decode(props["_pixels_b64"])
+        except Exception:
+            pass
+    if props.get("_mfc_Pixels"):
+        try:
+            return _mfc_parse_pixels(props["_mfc_Pixels"], strict=False)
+        except Exception:
+            pass
+    path = str(control.get("value") or "")
+    if path and os.path.isfile(path):
+        try:
+            with open(path, "rb") as fh:
+                return fh.read()
+        except OSError:
+            pass
+    return b""
+
+
+# 清單32：v3 UIPackage OLE/CFB 解析＋寫回（證據 evidence31_designer.md §1/§5.2/§8）
+# 清單33：Items/Pixels/ContainedItems MFC 編排已逆向實作
+# （evidence33_designer.md）；解析失敗才保留原文 props['_mfc_<名>']。
+def _cfb_parse(data):
+    """CFB -> {path_tuple: bytes} 串流表；失敗回 None。
+
+    清單39-B 依 [MS-CFB] 規格修正（證據：規格公開文本 +
+    test_list39b.py 獨立解析器逐項驗證）：
+    - 標頭（2.2）：major version 僅 3/4，sector shift 與版本
+      對應（v3=9、v4=12），mini sector shift=6、mini cutoff=
+      4096 皆規格固定值；sector i 位於 (i+1)*sector_size
+      （標頭佔第一個 sector，舊版寫死 512 偏移使 v4 讀錯）。
+    - DIFAT/FAT/miniFAT/目錄/串流鏈（2.3-2.6）：鏈結指向
+      檔外、循環、或鏈長不足以涵蓋串流大小（截斷檔）一律
+      回 None，不拋例外、不回傳截短串流假裝成功。
+    真機 COM 相容未驗證（無 v3 原版樣本，明標）。"""
+    import struct
+    try:
+        if len(data) < 512 or data[:8] != bytes.fromhex(
+                "d0cf11e0a1b11ae1"):
+            return None
+        u16 = lambda o: struct.unpack_from("<H", data, o)[0]
+        u32 = lambda o: struct.unpack_from("<I", data, o)[0]
+        major = u16(26)
+        if u16(28) != 0xFFFE or (major, u16(30)) not in ((3, 9), (4, 12)) \
+                or u16(32) != 6 or u32(56) != 4096:
+            return None
+        sec_size = 1 << u16(30); mini_size = 1 << u16(32)
+        if len(data) < sec_size or (len(data) - sec_size) % sec_size:
+            return None  # 截斷：非整 sector
+        n_sec = (len(data) - sec_size) // sec_size
+        n_fat, first_dir, mini_cut = u32(44), u32(48), u32(56)
+        first_mini_fat, n_mini_fat = u32(60), u32(64)
+        first_difat, n_difat = u32(68), u32(72)
+        END = 0xFFFFFFFE
+        def sec(i):
+            return data[(i + 1) * sec_size:(i + 2) * sec_size]
+        def valid_id(i):
+            return i < n_sec
+        # DIFAT（2.4）：標頭 109 項 + DIFAT sector 鏈；鏈本身
+        # 即使 num FAT <= 109 也須合法（規格 num DIFAT 與鏈一致）
+        difat = [u32(76 + 4 * i) for i in range(109)]
+        nxt, seen_difat = first_difat, set()
+        for _ in range(n_difat):
+            if not valid_id(nxt) or nxt in seen_difat:
+                return None
+            seen_difat.add(nxt)
+            blk = sec(nxt)
+            difat += [struct.unpack_from("<I", blk, 4 * i)[0]
+                      for i in range(sec_size // 4 - 1)]
+            nxt = struct.unpack_from("<I", blk, sec_size - 4)[0]
+        if n_difat and nxt != END:
+            return None
+        if not n_difat and first_difat != END:
+            return None
+        fat_ids = difat[:n_fat]
+        if n_fat == 0 or len(fat_ids) < n_fat \
+                or any(not valid_id(i) for i in fat_ids) \
+                or len(set(fat_ids)) != n_fat:
+            return None
+        fat = []
+        for fs in fat_ids:
+            blk = sec(fs)
+            fat += [struct.unpack_from("<I", blk, 4 * i)[0]
+                    for i in range(sec_size // 4)]
+        def chain(start, table):
+            """鏈結表；END 結束回 id 表，壞鏈（檔外/循環/特殊值）回 None。"""
+            out, seen, i = [], set(), start
+            while i != END:
+                if i >= 0xFFFFFFFA or i >= len(table) or i in seen:
+                    return None
+                seen.add(i); out.append(i); i = table[i]
+            return out
+        def read_chain(start, size):
+            ids = chain(start, fat)
+            if ids is None or any(not valid_id(i) for i in ids):
+                return None
+            raw = b"".join(sec(i) for i in ids)
+            return raw[:size] if len(raw) >= size else None
+        dir_ids = chain(first_dir, fat)
+        if not dir_ids or any(not valid_id(i) for i in dir_ids):
+            return None
+        dir_bytes = b"".join(sec(i) for i in dir_ids)
+        entries = []
+        for o in range(0, len(dir_bytes) - 127, 128):
+            e = dir_bytes[o:o + 128]
+            nlen = struct.unpack_from("<H", e, 64)[0]
+            name = e[:nlen - 2].decode("utf-16-le", "replace") \
+                if 2 <= nlen <= 64 and nlen % 2 == 0 else ""
+            entries.append(dict(name=name, nlen=nlen, typ=e[66],
+                                left=struct.unpack_from("<I", e, 68)[0],
+                                right=struct.unpack_from("<I", e, 72)[0],
+                                child=struct.unpack_from("<I", e, 76)[0],
+                                start=struct.unpack_from("<I", e, 116)[0],
+                                size=struct.unpack_from("<Q", e, 120)[0]))
+        if not entries or entries[0]["typ"] != 5:
+            return None
+        root = entries[0]
+        if root["size"]:
+            mini_stream = read_chain(root["start"], root["size"])
+            if mini_stream is None:
+                return None
+        else:
+            mini_stream = b""
+        if n_mini_fat == 0:
+            if first_mini_fat != END:
+                return None
+            mf_ids = []
+        else:
+            mf_ids = chain(first_mini_fat, fat)
+            if mf_ids is None or len(mf_ids) < n_mini_fat \
+                    or any(not valid_id(i) for i in mf_ids[:n_mini_fat]):
+                return None
+            mf_ids = mf_ids[:n_mini_fat]
+        mini_fat = []
+        for i in mf_ids:
+            blk = sec(i)
+            mini_fat += [struct.unpack_from("<I", blk, 4 * j)[0]
+                         for j in range(sec_size // 4)]
+        def read_stream(e):
+            size = e["size"]
+            if size == 0:
+                return b""
+            if size < mini_cut:  # mini stream（2.5：<4096）
+                ids = chain(e["start"], mini_fat)
+                if ids is None:
+                    return None
+                out = b"".join(
+                    mini_stream[i * mini_size:(i + 1) * mini_size]
+                    for i in ids)
+                return out[:size] if len(out) >= size else None
+            return read_chain(e["start"], size)
+        streams = {}
+        seen = set()
+        def walk(idx, path):
+            if idx == 0xFFFFFFFF:
+                return True
+            if idx >= len(entries) or idx in seen:
+                return idx in seen  # 樹循環：止步不掛死（寬容讀）
+            seen.add(idx)
+            e = entries[idx]
+            if e["typ"] in (1, 2) and not e["name"]:
+                return False  # 使用中目錄項名稱長度不合法（2.6.1）
+            if not walk(e["left"], path):
+                return False
+            if e["typ"] == 2:
+                raw = read_stream(e)
+                if raw is None:
+                    return False
+                streams[path + (e["name"],)] = raw
+            if e["typ"] in (1, 5) and e["child"] != 0xFFFFFFFF:
+                if not walk(e["child"],
+                            path + ((e["name"],) if e["typ"] == 1 else ())):
+                    return False
+            return walk(e["right"], path)
+        if not walk(root["child"], ()):
+            return None
+        return streams
+    except Exception:
+        return None
+
+def _parse_uipackage_v3_single(entry):
+    """v3：8B 標頭 + CFB；UI%u/CTL%u 具名串流（evidence31 §5.2、
+    evidence33 §2/§3）。多 UI 時本復刻只顯示第一個 UI（原版支援
+    多界面，本復刻單設計降級明標），其餘 UI 不解析。"""
+    import base64, struct
+    streams = _cfb_parse(entry[8:])
+    if streams is None:
+        return None
+    # COM 元素名不分大小寫：串流名正規化為原版拼法（清單34）
+    _canon = {n.lower(): n for n in (
+        "TypeName", "Name", "Enable", "Visible", "ReadOnly", "Text",
+        "ColorText", "ColorBack", "Rect", "ZOrder", "Lock", "Font",
+        "Transparent", "AutoSize", "Alignment", "Password", "MultiLine",
+        "Checked", "Pixels", "Items", "Selected", "ContainedItems",
+        "Style", "Interval", "Max", "Min", "Value", "TickFrequency",
+        "Orientation", "Progress", "Hotkey", "HotkeyMod", "Path",
+        "Filter")}
+    uis = {}
+    for path, data in streams.items():
+        if len(path) == 3 and path[0].upper().startswith("UI") \
+                and path[0][2:].isdigit() \
+                and path[1].upper().startswith("CTL") \
+                and path[1][3:].isdigit():
+            uis.setdefault(path[0].upper(), {}).setdefault(
+                path[1].upper(), {})[_canon.get(path[2].lower(),
+                                                 path[2])] = data
+    if not uis:
+        return None
+    design = dict(DEFAULT_DESIGN); design["controls"] = []
+    def i32(st, name, default=0):
+        # 原版讀 int32 VA0x4ea3c0：串流存在即 Read 4B 到預設值
+        # 所在 slot，短串流只覆寫低位 byte、高位保留預設（清單35）
+        d = st.get(name)
+        if d is None:
+            return default
+        buf = bytearray(struct.pack("<i", default))
+        buf[:min(4, len(d))] = d[:4]
+        return struct.unpack("<i", bytes(buf))[0]
+    def ansi(st, name):
+        # 原版讀 ANSI VA0x4ea3f0 以 CString 賦值，首個 NUL 截斷
+        return st.get(name, b"").split(b"\x00")[0].decode(
+            "big5", "replace")
+    ui = sorted(uis, key=lambda x: int(x[2:] or 0))[0]
+    # 清單35：原版支援多 UI（外層載入 VA0x4afe30 逐 UI 列舉）；
+    # 本復刻只編輯第一個，其餘 UI 串流原文保留、寫回原樣重出，
+    # 不再遺失。格式 [[CTL名, 串流名, base64], ...] 逐 UI 一組。
+    _extra = []
+    for _ui in sorted(uis, key=lambda x: int(x[2:] or 0))[1:]:
+        _extra.append([[ctl, nm, base64.b64encode(data).decode()]
+                       for ctl in sorted(uis[_ui],
+                                         key=lambda x: int(x[3:] or 0))
+                       for nm, data in sorted(uis[_ui][ctl].items())])
+    if _extra:
+        design["_extra_uis_b64"] = _extra
+    # 清單37：未知串流原文保留（多界面重建時不遺失原版新欄位）
+    _unknown = [[ctl, nm, base64.b64encode(data).decode()]
+                for ctl in sorted(uis[ui], key=lambda x: int(x[3:] or 0))
+                for nm, data in sorted(uis[ui][ctl].items())
+                if nm not in _canon.values()]
+    if _unknown:
+        design["_unknown_streams_b64"] = _unknown
+    for ctl in sorted(uis[ui], key=lambda x: int(x[3:] or 0)):
+        st = uis[ui][ctl]
+        tname = ansi(st, "TypeName"); name = ansi(st, "Name")
+        if not tname or not name:
+            continue  # 原版：空名整控件載入中止（VA0x4d5900）
+        rect = st.get("Rect", b"")
+        left, top, right, bottom = (struct.unpack_from("<4i", rect, 0)
+                                    if len(rect) >= 16 else (0, 0, 0, 0))
+        text = ansi(st, "Text")
+        if tname.lower() == "form":
+            # 清單34：Form 基礎欄全保留（空 Text/尺寸/Rect 左上/
+            # ColorText/ReadOnly/Lock/ZOrder/Font），缺串流時照
+            # 原版讀取預設（Enable/Visible=目前值1、ColorBack=
+            # GetSysColor(15) 典型 F0F0F0、其餘 0）。
+            design["title"] = text
+            design["form_name"] = name
+            design["width"] = right - left
+            design["height"] = bottom - top
+            design["_form_colorback"] = i32(
+                st, "ColorBack", _rrggbb_to_colorref("F0F0F0"))
+            design["_form_colortext"] = i32(st, "ColorText", 0)
+            design["bg"] = _colorref_to_rrggbb(design["_form_colorback"])
+            design["fg"] = _colorref_to_rrggbb(design["_form_colortext"])
+            design["_form_enable"] = i32(st, "Enable", 1)
+            design["_form_visible"] = i32(st, "Visible", 1)
+            design["_form_readonly"] = i32(st, "ReadOnly", 0)
+            design["_form_lock"] = i32(st, "Lock", 0)
+            design["_form_zorder"] = i32(st, "ZOrder", 0)
+            design["_form_x"], design["_form_y"] = left, top
+            design["enabled"] = "是" if design["_form_enable"] == 1 else "否"
+            design["visible"] = "是" if design["_form_visible"] == 1 else "否"
+            if "Font" in st:
+                _fb = bytearray(_logfont_bytes(_FONT))
+                _fb[:min(60, len(st["Font"]))] = st["Font"][:60]
+                design["_form_font_raw_b64"] = base64.b64encode(
+                    bytes(_fb)).decode()
+                font = _parse_logfont(bytes(_fb))
+                if font:
+                    design["font"] = font
+            continue
+        ctype = _QUI_TYPE_MAP.get(tname.lower().replace(" ", ""))
+        if ctype is None:
+            continue
+        props = dict(default_props(ctype))
+        # 缺串流預設照原版讀取：Enable/Visible=建構值1、
+        # ColorText=GetSysColor(8)、ColorBack=GetSysColor(15) 或
+        # 窗口型 GetSysColor(5)（典型值，_QUI_WINDOW_BG）、
+        # ZOrder 讀取預設 0（非目前值，VA0x4d59de）、Lock=目前值0。
+        props.update(_zorder=i32(st, "ZOrder"), _enable=i32(st, "Enable", 1),
+                     _visible=i32(st, "Visible", 1),
+                     _readonly=i32(st, "ReadOnly"), _lock=i32(st, "Lock"),
+                     _colortext=i32(st, "ColorText", 0),
+                     _colorback=i32(st, "ColorBack", _rrggbb_to_colorref(
+                         "FFFFFF" if ctype in _QUI_WINDOW_BG else "F0F0F0")),
+                     order=str(i32(st, "ZOrder")))
+        if "fg" in props:
+            props["fg"] = _colorref_to_rrggbb(props["_colortext"])
+        if "bg" in props:
+            props["bg"] = _colorref_to_rrggbb(props["_colorback"])
+        # 各型額外 int32 讀取預設皆 0（push 0 後呼叫 VA0x4ea3c0，
+        # 清單34 逐型核對），與建構預設不同（如 Selected 建構
+        # -1、缺串流讀回 0；Slider Max 建構 10、缺串流 0）。
+        _extra_by_type = {
+            "label": ("Transparent", "AutoSize"),
+            "input": ("Alignment", "Password", "MultiLine"),
+            "radio": ("Checked",), "check": ("Checked",),
+            "combo": ("Selected",), "list": ("Selected",),
+            "tab": ("Selected",), "container": ("Style",),
+            "timer": ("Interval",),
+            "slider": ("Max", "Min", "Value", "TickFrequency",
+                       "Orientation"),
+            "progress": ("Progress", "Orientation"),
+            "hotkey": ("Hotkey", "HotkeyMod"), "browse": ("Style",)}
+        for extra in _extra_by_type.get(ctype, ()):
+            props["_" + extra.lower()] = i32(st, extra, 0)
+        if ctype == "hotkey":
+            # 原版 word 欄位（VA0x4d6720 零擴展存、VA0x4d6760
+            # 只取低 word 讀，清單34）
+            props["_hotkey"] &= 0xFFFF
+            props["_hotkeymod"] &= 0xFFFF
+        # 原版串流 -> 本復刻屬性欄語意
+        if "_checked" in props:
+            props["checked"] = "是" if props["_checked"] == 1 else "否"
+        if "_selected" in props:
+            if ctype == "tab":
+                props["page_index"] = str(props["_selected"])
+            else:
+                props["initial"] = str(props["_selected"])
+        if "_interval" in props:
+            props["interval"] = str(props["_interval"])
+        if ctype == "slider":
+            for src, dst in (("_max", "max"), ("_min", "min"),
+                             ("_value", "pos"), ("_tickfrequency", "freq")):
+                if src in props:
+                    props[dst] = str(props[src])
+            if "_orientation" in props:
+                # Orientation 1=水準、0=垂直（清單34 證實：
+                # Slider 建立 style VA0x6b19e0，byte=1 時
+                # TBS_HORZ(0)、byte=0 時 TBS_VERT(2)；Progress
+                # VA0x6b295c 同理 PBS_HORZ/PBS_VERT(4)。舊映射反了）
+                props["direction"] = "水準" if props["_orientation"] == 1 \
+                    else "垂直"
+        if ctype == "progress":
+            props["pos"] = str(props.get("_progress", 0))
+            props["direction"] = "水準" if props.get(
+                "_orientation") == 1 else "垂直"
+        if "_style" in props and "browse_style" in props:
+            labels = ("0-標準", "1-框架") if ctype == "container" \
+                else ("0-文件", "1-資料夾")
+            props["browse_style"] = labels[1] if props["_style"] else labels[0]
+        if "_alignment" in props:
+            props["align"] = ("0-左對齊", "1-居中對齊", "2-右對齊")[
+                min(2, max(0, props["_alignment"]))]
+        for src, dst in (("_password", "password"),
+                         ("_multiline", "multiline"),
+                         ("_autosize", "autosize")):
+            if src in props and dst in props:
+                props[dst] = "是" if props[src] == 1 else "否"
+        if "_transparent" in props and "bgstyle" in props:
+            # BackStyle 極性證實（清單35）：builder VA0x49ef62 getter
+            # 0x6ae940 byte=1 取 STRING62329 首項「0-透明」、0 取「1-不透明」
+            props["bgstyle"] = "0-透明" if props["_transparent"] == 1 \
+                else "1-不透明"
+        value = text
+        if ctype == "hotkey":
+            value = _hotkey_display(props.get("_hotkey", 0),
+                                    props.get("_hotkeymod", 0))
+        if ctype == "browse":
+            value = ansi(st, "Path")
+            if "Filter" in st:
+                props["filter"] = ansi(st, "Filter")
+        options = []
+        if "Items" in st:
+            try:
+                options = _mfc_parse_items(st["Items"])
+            except Exception:
+                props["_mfc_Items"] = st["Items"]  # 解析失敗原文保留
+        if "Pixels" in st:
+            try:
+                raw = _mfc_parse_pixels(st["Pixels"])
+                props["_pixels_b64"] = base64.b64encode(raw).decode()
+            except Exception:
+                props["_mfc_Pixels"] = st["Pixels"]
+        if "ContainedItems" in st:
+            try:
+                props["_contained"] = _mfc_parse_contained(
+                    st["ContainedItems"])
+            except Exception:
+                props["_mfc_ContainedItems"] = st["ContainedItems"]
+        if ctype == "tab":
+            props["page_count"] = str(len(options))
+            _sel = props.get("_selected", 0)
+            props["page_name"] = options[_sel] if 0 <= _sel < len(
+                options) else ""
+            props.setdefault("custom", "更多設置")
+        if "Font" in st:
+            _fb = bytearray(_logfont_bytes(_FONT))
+            _fb[:min(60, len(st["Font"]))] = st["Font"][:60]
+            font = _parse_logfont(bytes(_fb))
+            if font and "font" in props:
+                props["font"] = font
+            props["_font_raw_b64"] = base64.b64encode(
+                bytes(_fb)).decode()
+        item = {"type": ctype, "name": name, "text": text,
+                "value": value, "options": options, "x": left, "y": top,
+                "w": right-left, "h": bottom-top,
+                "enabled": "是" if props["_enable"] == 1 else "否",
+                "visible": "是" if props["_visible"] == 1 else "否",
+                "props": props}
+        if props["_lock"] == 1:
+            item["locked"] = 1
+        design["controls"].append(item)
+    _apply_contained_page_index(design)
+    return design
+
+def _cfb_build(streams):
+    """streams {path_tuple: bytes} -> CFB bytes（512B sector、mini<4096）。
+
+    清單34 依 [MS-CFB] 規格修正（原版以 COM StgCreateDocfileOnILockBytes
+    寫、StgOpenStorageOnILockBytes 讀，evidence31 §1）：
+    - 目錄 sibling 樹為紅黑樹，鍵序 = 名稱長度、再名稱大寫
+      （[MS-CFB] 2.6.4）；COM OpenStorage/OpenStream 以此鍵序
+      在樹上查找，舊版右鏈串接違反 BST 不變量，名稱長度不同
+      的串流（如 Name 與 ColorBack、CTL2 與 CTL10）查找會落空。
+      中序遍歷 = 鍵序，CTL0..CTL9、CTL10.. 恰為編號序，與原版
+      反序列化依 EnumElements 順序處理、首個 CTL 為 Form 的
+      行為相容（VA0x4b0197 起不另排序）。
+    - 空串流起始 sector = ENDOFCHAIN；storage 起始/大小 = 0；
+      root 起始/大小 = mini stream。
+    - FAT 超過 109 個 sector 時寫 DIFAT 鏈（舊版截斷損壞）。
+    清單39-B 依 [MS-CFB] 規格再修正（test_list39b.py 獨立
+    解析器逐項驗證抓到）：
+    - 名稱（2.6.1）：1..31 個 UTF-16 code unit（舊版以 Python
+      字元數計，星平面字元會溢出 64B 名稱欄寫壞目錄項）、
+      不得含 / \\ : ! 或 NUL；sibling 名稱不分大小寫唯一
+      （2.6.4 鍵序），重名/storage 與 stream 同名一律拒絕，
+      不寫出 COM 查找會落空或歧義的樹。
+    - 鍵序以 UTF-16 code unit 計長與逐 unit 大寫（2.6.4），
+      不用 Python str.upper() 的展開映射（如 ß->SS）。
+    - miniFAT 未用項 = FREESECT（2.5）、目錄 sector 尾端
+      未用目錄項 = 名稱長度 0/型別 0/黑色/L,R,C=NOSTREAM
+      （2.6.1），舊版皆填 0（miniFAT 0 指向 mini sector 0、
+      目錄 L/R/C 0 指向 Root Entry，違反規格）。
+    自製 writer 與原版 COM 讀取相容性未真機驗證（明標）。"""
+    import struct
+    SEC, MINI, CUT = 512, 64, 4096
+    FREE, END, FATSEC, DIFSEC = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD, 0xFFFFFFFC
+    def name_key(name):
+        units = []
+        for ch in name:
+            up = ch.upper()
+            raw = (up if len(up) == 1 else ch).encode("utf-16-le")
+            units += [struct.unpack_from("<H", raw, i)[0]
+                      for i in range(0, len(raw), 2)]
+        return (len(units), tuple(units))
+    def check_name(part):
+        if not isinstance(part, str) or not part:
+            raise ValueError("cfb name empty")
+        try:
+            units = len(part.encode("utf-16-le")) // 2
+        except UnicodeEncodeError:
+            raise ValueError("cfb name not encodable: %r" % part)
+        if units > 31:
+            raise ValueError("cfb name too long")
+        if any(c in part for c in "/\\:!\x00"):
+            raise ValueError("cfb name forbidden char: %r" % part)
+    nodes = [dict(name="Root Entry", typ=5, children=[], data=b"")]
+    def ensure(path):
+        cur = 0
+        for part in path:
+            found = None
+            for ci in nodes[cur]["children"]:
+                if name_key(nodes[ci]["name"]) == name_key(part):
+                    if nodes[ci]["name"] != part or nodes[ci]["typ"] != 1:
+                        raise ValueError(
+                            "cfb sibling name clash: %r" % part)
+                    found = ci; break
+            if found is None:
+                nodes.append(dict(name=part, typ=1, children=[], data=b""))
+                found = len(nodes) - 1
+                nodes[cur]["children"].append(found)
+            cur = found
+        return cur
+    for path in sorted(streams):
+        if not path:
+            raise ValueError("cfb stream path empty")
+        for part in path:
+            check_name(part)
+        data = streams[path]
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise ValueError("cfb stream data not bytes: %r" % (path,))
+        parent = ensure(path[:-1])
+        for ci in nodes[parent]["children"]:
+            if name_key(nodes[ci]["name"]) == name_key(path[-1]):
+                raise ValueError(
+                    "cfb sibling name clash: %r" % (path[-1],))
+        nodes.append(dict(name=path[-1], typ=2, children=[],
+                          data=bytes(data)))
+        nodes[parent]["children"].append(len(nodes) - 1)
+    # 紅黑樹（CLRS 插入）：每組 sibling 以 [MS-CFB] 2.6.4 鍵序為鍵
+    def key(idx):
+        return name_key(nodes[idx]["name"])
+    def build_tree(children):
+        """回傳樹根 node index（或 None）；設定 left/right/color。"""
+        for ci in children:
+            nodes[ci].update(left=None, right=None, parent=None, red=True)
+        root = [None]
+        def rotate(x, leftward):
+            y = nodes[x]["right" if leftward else "left"]
+            nodes[x]["right" if leftward else "left"] = \
+                nodes[y]["left" if leftward else "right"]
+            if nodes[x]["right" if leftward else "left"] is not None:
+                nodes[nodes[x]["right" if leftward else "left"]]["parent"] = x
+            nodes[y]["parent"] = nodes[x]["parent"]
+            if nodes[x]["parent"] is None:
+                root[0] = y
+            elif x == nodes[nodes[x]["parent"]]["left"]:
+                nodes[nodes[x]["parent"]]["left"] = y
+            else:
+                nodes[nodes[x]["parent"]]["right"] = y
+            nodes[y]["left" if leftward else "right"] = x
+            nodes[x]["parent"] = y
+        for z in children:
+            y, x = None, root[0]
+            while x is not None:
+                y = x
+                x = nodes[x]["left" if key(z) < key(x) else "right"]
+            nodes[z]["parent"] = y
+            if y is None:
+                root[0] = z
+            elif key(z) < key(y):
+                nodes[y]["left"] = z
+            else:
+                nodes[y]["right"] = z
+            # fixup
+            while (nodes[z]["parent"] is not None
+                   and nodes[nodes[z]["parent"]]["red"]):
+                par = nodes[z]["parent"]; grand = nodes[par]["parent"]
+                if par == nodes[grand]["left"]:
+                    uncle = nodes[grand]["right"]
+                    if uncle is not None and nodes[uncle]["red"]:
+                        nodes[par]["red"] = nodes[uncle]["red"] = False
+                        nodes[grand]["red"] = True; z = grand
+                    else:
+                        if z == nodes[par]["right"]:
+                            z = par; rotate(z, True)
+                            par = nodes[z]["parent"]; grand = nodes[par]["parent"]
+                        nodes[par]["red"] = False; nodes[grand]["red"] = True
+                        rotate(grand, False)
+                else:
+                    uncle = nodes[grand]["left"]
+                    if uncle is not None and nodes[uncle]["red"]:
+                        nodes[par]["red"] = nodes[uncle]["red"] = False
+                        nodes[grand]["red"] = True; z = grand
+                    else:
+                        if z == nodes[par]["left"]:
+                            z = par; rotate(z, False)
+                            par = nodes[z]["parent"]; grand = nodes[par]["parent"]
+                        nodes[par]["red"] = False; nodes[grand]["red"] = True
+                        rotate(grand, True)
+            nodes[root[0]]["red"] = False
+        return root[0]
+    for n in nodes:
+        n["child_root"] = build_tree(n["children"]) if n["children"] else None
+    # mini stream 組裝
+    mini_fat, mini_data = [], bytearray()
+    for n in nodes:
+        if n["typ"] == 2 and 0 < len(n["data"]) < CUT:
+            start = len(mini_fat)
+            chunks = [n["data"][i:i+MINI] for i in range(0, len(n["data"]), MINI)]
+            for j, c in enumerate(chunks):
+                mini_data += c.ljust(MINI, b"\x00")
+                mini_fat.append(start + j + 1 if j < len(chunks)-1 else END)
+            n["start"], n["size"] = start, len(n["data"])
+        elif n["typ"] == 2:
+            n["size"] = len(n["data"])
+            if not n["data"]:
+                n["start"] = END
+    sectors = []
+    def alloc(data):
+        if not data:
+            return END, []
+        ids = []
+        for i in range(0, len(data), SEC):
+            ids.append(len(sectors))
+            sectors.append(data[i:i+SEC].ljust(SEC, b"\x00"))
+        return ids[0], ids
+    chains = {}
+    for n in nodes:
+        if n["typ"] == 2 and len(n["data"]) >= CUT:
+            n["start"], ids = alloc(n["data"]); chains[id(n)] = ids
+    root_start, root_ids = alloc(bytes(mini_data))
+    nodes[0]["start"], nodes[0]["size"] = root_start, len(mini_data)
+    # miniFAT 未用項填 FREESECT 至 sector 邊界（[MS-CFB] 2.5）
+    mf_pad = (-len(mini_fat)) % (SEC // 4) if mini_fat else 0
+    mf_bytes = b"".join(struct.pack("<I", v) for v in mini_fat) + \
+        struct.pack("<I", FREE) * mf_pad
+    mf_start, mf_ids = alloc(mf_bytes)
+    def dir_entry(n):
+        e = bytearray(128)
+        nb = n["name"].encode("utf-16-le") + b"\x00\x00"
+        e[:len(nb)] = nb
+        struct.pack_into("<H", e, 64, len(nb)); e[66] = n["typ"]
+        e[67] = 0 if n.get("red") else 1  # 0=紅 1=黑（[MS-CFB] 2.6.1）
+        def ref(idx):
+            return FREE if idx is None else idx
+        struct.pack_into("<III", e, 68, ref(n.get("left")),
+                         ref(n.get("right")), ref(n.get("child_root")))
+        # CLSID(80..95)/state bits(96..99)/times(100..115) 皆 0
+        if n["typ"] == 1:
+            struct.pack_into("<I", e, 116, 0)
+            struct.pack_into("<Q", e, 120, 0)
+        else:
+            struct.pack_into("<I", e, 116, n.get("start", END))
+            struct.pack_into("<Q", e, 120, n.get("size", 0))
+        return bytes(e)
+    dir_bytes = b"".join(dir_entry(n) for n in nodes)
+    # 目錄 sector 尾端未用目錄項（[MS-CFB] 2.6.1）：名稱長度 0、
+    # 型別 0、黑色、left/right/child=NOSTREAM、其餘 0
+    unused = bytearray(128)
+    unused[67] = 1
+    struct.pack_into("<III", unused, 68, FREE, FREE, FREE)
+    dir_bytes += bytes(unused) * ((-len(nodes)) % (SEC // 128))
+    dir_start, dir_ids = alloc(dir_bytes)
+    # FAT / DIFAT sector 數迭代求解
+    base_total = len(sectors)
+    n_fat, n_difat = 1, 0
+    while True:
+        need_fat = (base_total + n_fat + n_difat + 127) // 128
+        need_difat = max(0, (need_fat - 109 + 126) // 127)
+        if need_fat == n_fat and need_difat == n_difat:
+            break
+        n_fat, n_difat = need_fat, need_difat
+    fat_ids = []
+    for _ in range(n_fat):
+        fat_ids.append(len(sectors)); sectors.append(b"\x00" * SEC)
+    difat_ids = []
+    for _ in range(n_difat):
+        difat_ids.append(len(sectors)); sectors.append(b"\x00" * SEC)
+    fat = [FREE] * (n_fat * 128)
+    for ids in list(chains.values()) + [root_ids, mf_ids, dir_ids]:
+        for a, b in zip(ids, ids[1:]):
+            fat[a] = b
+        if ids:
+            fat[ids[-1]] = END
+    for i in fat_ids:
+        fat[i] = FATSEC
+    for i in difat_ids:
+        fat[i] = DIFSEC
+    for j, fid in enumerate(fat_ids):
+        sectors[fid] = b"".join(struct.pack("<I", v)
+                                for v in fat[j*128:(j+1)*128])
+    for j, did in enumerate(difat_ids):
+        chunk = fat_ids[109 + j*127: 109 + (j+1)*127]
+        vals = chunk + [FREE] * (127 - len(chunk)) + \
+            [difat_ids[j+1] if j + 1 < len(difat_ids) else END]
+        sectors[did] = b"".join(struct.pack("<I", v) for v in vals)
+    hdr = bytearray(512)
+    hdr[:8] = bytes.fromhex("d0cf11e0a1b11ae1")
+    struct.pack_into("<HHHHH", hdr, 24, 0x003E, 0x0003, 0xFFFE, 9, 6)
+    struct.pack_into("<III", hdr, 40, 0, n_fat, dir_start)
+    struct.pack_into("<I", hdr, 56, CUT)
+    struct.pack_into("<II", hdr, 60, mf_start, len(mf_ids))
+    struct.pack_into("<II", hdr, 68,
+                     difat_ids[0] if difat_ids else END, n_difat)
+    for i in range(109):
+        struct.pack_into("<I", hdr, 76 + 4*i,
+                         fat_ids[i] if i < len(fat_ids) else FREE)
+    return bytes(hdr) + b"".join(sectors)
+
+_QUI_TYPE_REV = {"label": "Label", "input": "InputBox", "button": "Button",
+                 "radio": "OptionBox", "check": "CheckBox", "group": "GroupBox",
+                 "picture": "PictureBox", "combo": "ComboBox", "tab": "TabControl",
+                 "container": "Container", "timer": "Timer", "slider": "Slider",
+                 "progress": "ProgressBar", "hotkey": "Hotkey", "list": "ListBox",
+                 "browse": "BrowseBox"}
+
+def _build_uipackage_v3_single(design):
+    """清單33：寫回 v3（8B標頭+CFB，基礎12串流+各型額外串流照
+    evidence31 §5.2；Items/Pixels/ContainedItems 照 evidence33
+    MFC 編排產生，不再只是帶回原文）。回傳 base64 blob。
+    自製 CFB writer 與原版 COM 讀取相容性未真機驗證（明標）。"""
+    import base64, io, struct, zipfile
+    streams = {}
+    def put(ctl, name, data):
+        streams[("UI0", ctl, name)] = data
+    def _int(props, key, default=0):
+        try:
+            return int(float(props.get(key, default)))
+        except (TypeError, ValueError):
+            return default
+    def base(ctl, tname, name, text, x, y, w, h, props, item=None,
+             ctype=None):
+        item = item or {}
+        put(ctl, "TypeName", tname.encode("big5", "replace"))
+        put(ctl, "Name", str(name or "").encode("big5", "replace"))
+        # v3 bool 欄原版讀取 ==1 才真、存檔寫 byte 0/1（清單34）：
+        # raw 非 0/1 時照原版往返正規化，不原樣寫回。
+        def _bool(raw_key, ui_key):
+            if raw_key in props:
+                return 1 if _int(props, raw_key, 0) == 1 else 0
+            return 1 if item.get(ui_key, "是") == "是" else 0
+        for nm, val in (("Enable", _bool("_enable", "enabled")),
+                        ("Visible", _bool("_visible", "visible")),
+                        ("ReadOnly", 1 if _int(
+                            props, "_readonly", 0) == 1 else 0)):
+            put(ctl, nm, struct.pack("<i", val))
+        put(ctl, "Text", str(text or "").encode("big5", "replace"))
+        colortext = props.get("_colortext")
+        if colortext is None:
+            colortext = _rrggbb_to_colorref(props["fg"]) \
+                if props.get("fg") else 0
+        colorback = props.get("_colorback")
+        if colorback is None:
+            if props.get("bg") or item.get("bg"):
+                colorback = _rrggbb_to_colorref(
+                    props.get("bg") or item["bg"])
+            else:
+                # 建構預設系統色典型值（清單34，_QUI_WINDOW_BG）
+                colorback = _rrggbb_to_colorref(
+                    "FFFFFF" if ctype in _QUI_WINDOW_BG else "F0F0F0")
+        put(ctl, "ColorText", struct.pack("<i", int(colortext or 0)))
+        put(ctl, "ColorBack", struct.pack("<i", int(colorback or 0)))
+        put(ctl, "Rect", struct.pack("<4i", x, y, x + w, y + h))
+        put(ctl, "ZOrder", struct.pack(
+            "<i", _int(props, "_zorder", _int(props, "order", 0))))
+        if "_lock" in props:
+            lock = 1 if _int(props, "_lock", 0) == 1 else 0
+        else:
+            lock = 1 if item.get("locked") else 0
+        put(ctl, "Lock", struct.pack("<i", lock))
+        # Font：原版僅 lfFaceName 非空才寫（VA0x4d586a）；建構
+        # 預設 MS Sans Serif(8) 非空，故各型（含 Form/Picture/
+        # Timer/Slider/Progress）預設皆寫。props 明確給空字串
+        # 才不寫（清單34）。
+        if props.get("_font_raw_b64"):
+            try:
+                put(ctl, "Font", base64.b64decode(props["_font_raw_b64"]))
+            except Exception:
+                pass
+        elif props.get("font"):
+            put(ctl, "Font", _logfont_bytes(props["font"]))
+        elif "font" not in props:
+            put(ctl, "Font", _logfont_bytes(_FONT))
+    form_props = {
+        "_colorback": design.get("_form_colorback",
+                                 _rrggbb_to_colorref(
+                                     design.get("bg", "F0F0F0"), 0xF0F0F0)),
+        "_colortext": design.get("_form_colortext",
+                                 _rrggbb_to_colorref(
+                                     design.get("fg", "000000"))),
+        "_enable": design.get(
+            "_form_enable",
+            1 if design.get("enabled", "是") == "是" else 0),
+        "_visible": design.get(
+            "_form_visible",
+            1 if design.get("visible", "是") == "是" else 0),
+        "_readonly": design.get("_form_readonly", 0),
+        "_lock": design.get("_form_lock", 0),
+        "_zorder": design.get("_form_zorder", 0)}
+    if design.get("_form_font_raw_b64"):
+        form_props["_font_raw_b64"] = design["_form_font_raw_b64"]
+    elif design.get("font"):
+        form_props["font"] = design["font"]
+    base("CTL0", "Form", design.get("form_name", "Form1"),
+         design.get("title", ""),
+         int(design.get("_form_x", 0)), int(design.get("_form_y", 0)),
+         int(design.get("width", 607)), int(design.get("height", 248)),
+         form_props, ctype="form")
+    def extra_values(c, props):
+        """各型額外 int32 串流值：優先 _原版欄，次之本復刻屬性欄。"""
+        t = c.get("type")
+        # raw 欄（原版串流值）優先；UI 編輯路徑會同步 raw（_props_changed）
+        def yes(key, raw_key):
+            if raw_key in props:
+                return 1 if _int(props, raw_key, 0) == 1 else 0
+            return 1 if props.get(key) == "是" else 0
+        def digit(key, raw_key):
+            if raw_key in props:
+                return _int(props, raw_key, 0)
+            if key in props and str(props[key])[:1].isdigit():
+                return int(str(props[key])[:1])
+            return 0
+        def num(key, raw_key, default=0):
+            if raw_key in props:
+                return _int(props, raw_key, default)
+            return _int(props, key, default)
+        if t == "label":
+            transparent = props.get("_transparent")
+            if transparent is None and "bgstyle" in props:
+                transparent = 1 if str(props["bgstyle"]).startswith("0") else 0
+            return {"Transparent": 1 if int(transparent or 0) == 1 else 0,
+                    "AutoSize": yes("autosize", "_autosize")}
+        if t == "input":
+            return {"Alignment": digit("align", "_alignment"),
+                    "Password": yes("password", "_password"),
+                    "MultiLine": yes("multiline", "_multiline")}
+        if t in ("radio", "check"):
+            return {"Checked": yes("checked", "_checked")}
+        if t in ("combo", "list"):
+            return {"Selected": num("initial", "_selected", -1)}
+        if t == "tab":
+            return {"Selected": num("page_index", "_selected", 0)}
+        if t == "container":
+            # 建構預設 Style=1（框架，VA0x6b2432）；缺欄位才用 1
+            if "_style" not in props and "browse_style" not in props:
+                return {"Style": 1}
+            return {"Style": digit("browse_style", "_style")}
+        if t == "timer":
+            return {"Interval": num("interval", "_interval", 0)}
+        if t == "slider":
+            # Orientation 1=水準、0=垂直（清單34 證實，見解析處）；
+            # 建構預設 1（水準，VA0x6b18fd）、TickFrequency 1。
+            if "_orientation" in props:
+                orient = 1 if _int(props, "_orientation", 0) == 1 else 0
+            elif "direction" in props:
+                orient = 0 if props["direction"] == "垂直" else 1
+            else:
+                orient = 1
+            return {"Max": num("max", "_max", 10),
+                    "Min": num("min", "_min", 0),
+                    "Value": num("pos", "_value", 0),
+                    "TickFrequency": num("freq", "_tickfrequency", 1),
+                    "Orientation": orient}
+        if t == "progress":
+            # 原版存檔僅 Orientation，不寫 Progress（證實）；
+            # 建構預設 Orientation=1（水準，VA0x6b28cc）
+            if "_orientation" in props:
+                orient = 1 if _int(props, "_orientation", 0) == 1 else 0
+            elif "direction" in props:
+                orient = 0 if props["direction"] == "垂直" else 1
+            else:
+                orient = 1
+            return {"Orientation": orient}
+        if t == "hotkey":
+            # word 欄位零擴展（VA0x4d6720，清單34）；value 顯示
+            # 字串與 raw 不一致（使用者編輯）或 raw 缺失時反解
+            # （清單35，鍵名表 VA0x835918）
+            vk = _int(props, "_hotkey", 0) & 0xFFFF
+            mod = _int(props, "_hotkeymod", 0) & 0xFFFF
+            shown = str(c.get("value") or "")
+            if shown and shown != _hotkey_display(vk, mod):
+                parsed = _parse_hotkey_display(shown)
+                if parsed is not None:
+                    vk, mod = parsed
+            return {"Hotkey": vk, "HotkeyMod": mod}
+        if t == "browse":
+            return {"Style": digit("browse_style", "_style")}
+        return {}
+    controls = design.get("controls", []) or []
+    by_name = {c.get("name"): c for c in controls}
+    for i, c in enumerate(controls, 1):
+        ctl = "CTL%d" % i
+        props = c.get("props", {}) or {}
+        base(ctl, _QUI_TYPE_REV.get(c.get("type"), "Label"),
+             c.get("name", ""), c.get("text", ""),
+             int(c.get("x", 0)), int(c.get("y", 0)),
+             int(c.get("w", _QUI_CTOR_SIZE.get(c.get("type"),
+                                               (120, 26))[0])),
+             int(c.get("h", _QUI_CTOR_SIZE.get(c.get("type"),
+                                               (120, 26))[1])),
+             props, c, ctype=c.get("type"))
+        for nm, val in extra_values(c, props).items():
+            put(ctl, nm, struct.pack("<i", int(val)))
+        if c.get("type") == "browse":
+            put(ctl, "Path", str(c.get("value") or "").encode(
+                "big5", "replace"))
+            put(ctl, "Filter", str(props.get("filter", "所有檔|*.*")).encode(
+                "big5", "replace"))
+        # MFC 物件串流（清單33 編排實作）
+        if c.get("type") in ("combo", "list", "tab"):
+            if props.get("_mfc_Items") and not c.get("options"):
+                put(ctl, "Items", props["_mfc_Items"])
+            else:
+                put(ctl, "Items", _mfc_items_bytes(c.get("options") or []))
+        if c.get("type") == "picture":
+            if props.get("_mfc_Pixels") and not props.get("_pixels_b64"):
+                put(ctl, "Pixels", props["_mfc_Pixels"])
+            else:
+                put(ctl, "Pixels", _mfc_pixels_bytes(_picture_raw_bytes(c)))
+        if c.get("type") in ("tab", "container"):
+            if props.get("_mfc_ContainedItems") and not props.get("_contained"):
+                put(ctl, "ContainedItems", props["_mfc_ContainedItems"])
+            else:
+                contained = dict(props.get("_contained") or {})
+                if c.get("type") == "tab":
+                    # page_index 已編輯時同步值（推定語意）
+                    for name in list(contained):
+                        target = by_name.get(name)
+                        if target is not None and \
+                                "page_index" in (target.get("props") or {}):
+                            contained[name] = _int(
+                                target["props"], "page_index",
+                                contained[name])
+                put(ctl, "ContainedItems", _mfc_contained_bytes(contained))
+    # 清單37：未知串流原文重出（UI0）
+    for _ctl, _nm, _b64 in design.get("_unknown_streams_b64") or []:
+        try:
+            streams[("UI0", str(_ctl), str(_nm))] = \
+                base64.b64decode(_b64)
+        except Exception:
+            pass
+    # 清單35：其餘 UI 原文重出（UI1..，串流逐 byte 不變）
+    for _i, _group in enumerate(design.get("_extra_uis_b64") or [], 1):
+        for _ctl, _nm, _b64 in _group:
+            try:
+                streams[("UI%d" % _i, str(_ctl), str(_nm))] = \
+                    base64.b64decode(_b64)
+            except Exception:
+                pass
+    entry = struct.pack("<ii", 3, 0) + _cfb_build(streams)
+    return _uipackage_blob(entry)
+
+
+def _parse_uipackage_v3(entry):
+    """清單37：v3 多界面解析。CFB 內 UI0/UI1/... 逐 UI 拆串流
+    重組單 UI 條目交單 UI 解析；單 UI 照舊。回傳 merged design
+    （頂層=第一界面，forms=全部）。"""
+    import struct
+    streams = _cfb_parse(entry[8:]) if len(entry) >= 8 else None
+    if streams is None:
+        return None
+    ui_names = sorted({path[0].upper() for path in streams
+                       if len(path) == 3
+                       and path[0].upper().startswith("UI")
+                       and path[0][2:].isdigit()},
+                      key=lambda x: int(x[2:] or 0))
+    if len(ui_names) <= 1:
+        design = _parse_uipackage_v3_single(entry)
+        return merged_design([design]) if design else None
+    forms = []
+    for ui_name in ui_names:
+        sub = {("UI0",) + tuple(path[1:]): data
+               for path, data in streams.items()
+               if len(path) == 3 and path[0].upper() == ui_name}
+        form = _parse_uipackage_v3_single(
+            struct.pack("<ii", 3, 0) + _cfb_build(sub))
+        if form is None:
+            return None
+        form.pop("_extra_uis_b64", None)
+        forms.append(form)
+    return merged_design(forms)
+
+
+def build_uipackage_v3(design):
+    """清單37：v3 多界面寫回。逐界面單 UI 建置後把串流改鍵
+    UI0->UIi 合併重組 CFB；單界面（含舊 _extra_uis_b64 原文
+    保留路徑）照舊。"""
+    forms = normalize_forms(design)
+    if len(forms) <= 1:
+        return _build_uipackage_v3_single(design)
+    import struct
+    merged = {}
+    for index, form in enumerate(forms):
+        single = {k: v for k, v in form.items()
+                  if k not in ("forms", "_extra_uis_b64")}
+        entry = _blob_entry(_build_uipackage_v3_single(single))
+        streams = _cfb_parse(entry[8:]) if entry and len(entry) >= 8 \
+            else None
+        if streams is None:
+            return _build_uipackage_v3_single(design)
+        for path, data in streams.items():
+            if len(path) == 3:
+                merged[("UI%d" % index,) + tuple(path[1:])] = data
+    return _uipackage_blob(
+        struct.pack("<ii", 3, 0) + _cfb_build(merged))
+
+
+def parse_uipackage(blob):
+    """解析原版 [UIPackage] blob，回傳 design dict 或 None。
+    清單31 更正：條目為版本 dword＋v2 二進位/v3 OLE，非 INI
+    （evidence31_designer.md）；v3 清單32 已實作 CFB 解析。"""
+    import base64, io, zipfile
+    try:
+        raw = base64.b64decode("".join(str(blob).split()))
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+        name = next((n for n in zf.namelist()
+                     if n.rsplit("/",1)[-1].lower()=="uipackage"), None)
+        if name is None:
+            return None
+        entry = zf.read(name)
+        if len(entry) >= 4:
+            import struct as _st
+            _ver = _st.unpack_from("<i", entry, 0)[0]
+            if _ver <= 2:
+                return _parse_uipackage_v2(entry)
+            return _parse_uipackage_v3(entry)  # 清單32：v3 CFB 解析
+        text = entry.decode("big5", "replace")
+    except Exception:
+        return None
+    design = dict(DEFAULT_DESIGN); design["controls"] = []
+    for line in text.replace("\r","").split("\n"):
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip().upper()
+        if not (key.startswith("CTL") or key.startswith("UI")):
+            continue
+        props = {}
+        for prop in _QUI_PROPS:
+            m = re.search(r"(?<![A-Za-z])" + re.escape(prop) + r"\s*[=:]\s*([^,;|\]]+)", val, re.I)
+            if m:
+                props[prop] = m.group(1).strip().strip('"')
+        if key.startswith("UI") and not key.startswith("CTL"):
+            if props.get("Caption"): design["title"] = props["Caption"]
+            for src,dst in (("Width","width"),("Height","height")):
+                try: design[dst] = max(16,int(float(props[src])))
+                except Exception: pass
+            continue
+        tname = (props.get("TypeName") or "").strip().lower()
+        ctype = _QUI_TYPE_MAP.get(tname.replace(" ",""))
+        if ctype is None:
+            continue
+        def _n(k,d):
+            try: return int(float(props.get(k,d)))
+            except Exception: return d
+        item = {"type": ctype, "name": props.get("Name",""),
+                "text": props.get("Caption") or props.get("Text",""),
+                "value": props.get("Text",""), "options": [],
+                "x": _n("Left",10), "y": _n("Top",10),
+                "w": _n("Width",120), "h": _n("Height",26),
+                "props": dict(default_props(ctype), _raw=val[:500])}
+        design["controls"].append(item)
+    return design if design["controls"] else None
+
+# 清單37：外觀/配色/ShowPosition/.Picture/ScrollBars 等新版欄位
+# 在原版 UIPackage 的儲存位置未解（新版串流未逆向）；本復刻以
+# 自有區段 [QM9PythonUI] JSON 保存（明標自有格式，原版讀取
+# 未知區段行為未驗證），全預設時不寫入、不污染舊腳本。
+_QM9UI_SECTION = "QM9PythonUI"
+
+
+def _qm9ui_payload(forms):
+    payload = []
+    for form in forms:
+        entry = {"form_name": form.get("form_name", "")}
+        if normalize_appearance(form.get("appearance")):
+            entry["appearance"] = 1
+        if normalize_color_scheme(form.get("color_scheme")):
+            entry["color_scheme"] = form["color_scheme"]
+        if normalize_show_position(form.get("show_position")):
+            entry["show_position"] = form["show_position"]
+        if form.get("picture"):
+            entry["picture"] = form["picture"]
+        controls = {}
+        for ctrl in form.get("controls") or []:
+            props = ctrl.get("props") or {}
+            extra = {}
+            if str(props.get("scrollbars", "0"))[:1] not in ("", "0"):
+                extra["scrollbars"] = str(props["scrollbars"])
+            if ctrl.get("type") == "label" and \
+                    str(props.get("align", "0"))[:1] not in ("", "0"):
+                extra["align"] = str(props["align"])
+            if props.get("picture"):
+                extra["picture"] = str(props["picture"])
+            if extra:
+                controls[str(ctrl.get("name") or "")] = extra
+        if controls:
+            entry["controls"] = controls
+        if len(entry) > 1:
+            payload.append(entry)
+    return payload
+
+
+def _merge_qm9ui(qscript, design):
+    """把 [QM9PythonUI] 自有設定併回 forms（依界面名，次序備援）。"""
+    raw = getattr(qscript, "extra_sections", {}).get(
+        _QM9UI_SECTION, "")
+    if not raw:
         return design
     try:
-        data = json.loads(qui)
+        payload = json.loads(raw)
     except (ValueError, TypeError):
         return design
+    if not isinstance(payload, list):
+        return design
+    forms = normalize_forms(design)
+    by_name = {str(f.get("form_name") or "").lower(): f for f in forms}
+    for index, entry in enumerate(payload):
+        if not isinstance(entry, dict):
+            continue
+        form = by_name.get(str(entry.get("form_name") or "").lower())
+        if form is None and index < len(forms):
+            form = forms[index]
+        if form is None:
+            continue
+        for key in ("appearance", "color_scheme", "show_position",
+                    "picture"):
+            if key in entry:
+                form[key] = entry[key]
+        _ensure_form(form, index)
+        controls = {str(c.get("name") or "").lower(): c
+                    for c in form.get("controls") or []}
+        for cname, extra in (entry.get("controls") or {}).items():
+            ctrl = controls.get(str(cname).lower())
+            if ctrl is not None and isinstance(extra, dict):
+                ctrl.setdefault("props", {}).update(
+                    {str(k): str(v) for k, v in extra.items()})
+    return merged_design(forms)
+
+
+def _design_from_json(data):
+    """舊版 JSON QUI 單界面 dict -> form dict（清單37 拆出，
+    供 JSON forms 清單逐界面解析）。"""
+    design = dict(DEFAULT_DESIGN)
+    design["controls"] = []
     if not isinstance(data, dict):
         return design
     design["title"] = str(data.get("title") or design["title"])
@@ -355,6 +2246,9 @@ def parse_design(qscript):
         item["y"] = max(0, min(item["y"], design["height"] - item["h"]))
         if ctrl.get("locked"):       # MENU 473 鎖定狀態須往返保留
             item["locked"] = 1
+        for key in ("enabled", "visible"):
+            if ctrl.get(key) in ("是", "否"):
+                item[key] = ctrl[key]
         for key in ("visible", "enabled", "bg"):
             if ctrl.get(key):
                 item[key] = str(ctrl[key])
@@ -364,6 +2258,11 @@ def parse_design(qscript):
             props.update({str(k): str(v)
                           for k, v in ctrl["props"].items()
                           if not isinstance(v, (dict, list, tuple))})
+            contained = ctrl["props"].get("_contained")
+            if isinstance(contained, dict):
+                props["_contained"] = {
+                    str(k): int(v) for k, v in contained.items()
+                    if isinstance(v, (int, float))}
         if item.get("bg") and "bg" in props:
             props["bg"] = item["bg"]
         item["props"] = props
@@ -382,11 +2281,45 @@ def parse_design(qscript):
                 index += 1
             item["name"] = "%s%d" % (prefix, index)
         design["controls"].append(item)
-    return design
+    for key in ("appearance", "color_scheme", "show_position",
+                "picture"):
+        if key in data:
+            design[key] = data[key]
+    return _ensure_form(design, 0)
+
+
+def parse_design(qscript):
+    """從 qscript 解析設計（多界面 forms，頂層鏡射第一界面）；
+    無/損壞回傳預設空設計。"""
+    qui = str(_setupui(qscript).get("QUI", "") or "").strip()
+    design = None
+    if qui:
+        try:
+            data = json.loads(qui)
+        except (ValueError, TypeError):
+            data = None
+        if isinstance(data, dict):
+            raw_forms = data.get("forms")
+            if isinstance(raw_forms, (list, tuple)) and raw_forms:
+                design = merged_design(
+                    [_design_from_json(f) for f in raw_forms])
+            else:
+                design = merged_design([_design_from_json(data)])
+    if design is None:
+        # 清單30：原版 Type=1 設計在 [UIPackage]
+        blob = getattr(qscript, "extra_sections", {}).get(
+            "UIPackage", "")
+        design = parse_uipackage(blob) if blob else None
+    if design is None:
+        design = merged_design([])
+    elif "forms" not in design:
+        design = merged_design([design])
+    return _merge_qm9ui(qscript, design)
 
 
 def has_design(qscript):
-    return bool(parse_design(qscript)["controls"])
+    return any(form.get("controls")
+               for form in normalize_forms(parse_design(qscript)))
 
 
 def _safe_dim(value, fallback):
@@ -397,7 +2330,12 @@ def _safe_dim(value, fallback):
 
 
 def apply_design(qscript, design):
-    """把設計寫回 qscript.setupui（QUI JSON）；無控件則清空。"""
+    """把設計寫回原版格式（清單33，evidence33_designer.md §5）：
+    [SetupUI] Type=1、QUI=表單名稱（原版 VA0x44338f/0x443491
+    設定 Type=1 並把第一個 Form 的 Name 寫入 +0xa0，存檔寫
+    SetupUI\\QUI）；設計本體寫 [UIPackage] v3 blob。
+    無控件：Type=2、QUI="" 並移除舊 UIPackage（避免舊設計殘留
+    被原版讀回）。舊版 JSON QUI 只讀不寫。"""
     setupui = _setupui(qscript)
     if not isinstance(design, dict):
         return False  # 清單15C：非法 design 原靜默清空既有界面設計
@@ -407,23 +2345,44 @@ def apply_design(qscript, design):
     if not isinstance(controls, (list, tuple)) or any(
             not isinstance(c, dict) for c in controls):
         return False  # 同上：controls 損壞不覆寫原設計
-    if not controls:
-        # MENU 447 三種界面模式：0=OCX界面（範例自定義設置界面.Q）、
-        # 1=使用按鍵精靈製作界面、2=沒有設置界面（66範例中65支）
+    extra = getattr(qscript, "extra_sections", None)
+    if not isinstance(extra, dict):
+        try:
+            qscript.extra_sections = {}
+            extra = qscript.extra_sections
+        except Exception:
+            extra = {}
+    # 清單37：多界面 forms（頂層 controls 為第一界面鏡射）
+    forms = normalize_forms(design)
+    for form in forms:
+        if not isinstance(form.get("controls"), (list, tuple)) or any(
+                not isinstance(c, dict) for c in form["controls"]):
+            return False
+        # 空 title 為原版合法值（樣本 Form Text=""），不補預設（清單34）
+        if form.get("title") is None:
+            form["title"] = "腳本設置"
+        form["width"] = _safe_dim(form.get("width"),
+                                  DEFAULT_DESIGN["width"])
+        form["height"] = _safe_dim(form.get("height"),
+                                   DEFAULT_DESIGN["height"])
+        form["controls"] = list(form["controls"])
+    if not any(form["controls"] for form in forms) and len(forms) <= 1:
+        # MENU 447 三種界面模式：0=OCX界面、1=使用按鍵精靈製作界面、
+        # 2=沒有設置界面
         setupui["Type"] = "2"
         setupui["QUI"] = ""
+        extra.pop("UIPackage", None)
+        extra.pop(_QM9UI_SECTION, None)
         return True
-    data = {"title": design.get("title") or "腳本設置",
-            "form_name": design.get("form_name", "Form1"),
-            "visible": design.get("visible", "是"),
-            "enabled": design.get("enabled", "是"),
-            "bg": design.get("bg", "F0F0F0"),
-            "width": _safe_dim(design.get("width"), DEFAULT_DESIGN["width"]),
-            "height": _safe_dim(design.get("height"),
-                                DEFAULT_DESIGN["height"]),
-            "controls": controls}
+    data = merged_design(forms)
     setupui["Type"] = "1"
-    setupui["QUI"] = json.dumps(data, ensure_ascii=False)
+    setupui["QUI"] = str(forms[0].get("form_name") or "Form1")
+    extra["UIPackage"] = build_uipackage_v3(data)
+    payload = _qm9ui_payload(forms)
+    if payload:
+        extra[_QM9UI_SECTION] = json.dumps(payload, ensure_ascii=False)
+    else:
+        extra.pop(_QM9UI_SECTION, None)
     return True
 
 
@@ -514,6 +2473,37 @@ def prepare_run_code(qscript, values):
             code = code[:match.start()] + tail
             suffix += "\nCall %s_%s()" % (btn, evt)
     parts = [p for p in (prefix, code) if p]
+    # 清單37：首行指令列攜帶多界面設計＋表單值＋MacroID，
+    # 引擎 run() 解析註冊 Form 物件（本復刻自有傳遞格式明標；
+    # 主視窗/編輯器/runner 皆經此函式，不需改呼叫端）
+    try:
+        forms = normalize_forms(parse_design(qscript))
+        payload = {
+            "macro_id": str(getattr(qscript, "macro_id", "") or
+                            (getattr(qscript, "general", {}) or {})
+                            .get("MacroID", "")),
+            "values": {k: v for k, v in values.items()
+                       if not str(k).startswith("_")},
+            "forms": [{
+                key: form.get(key) for key in (
+                    "form_name", "title", "width", "height", "visible",
+                    "enabled", "bg", "appearance", "color_scheme",
+                    "show_position", "picture")} | {
+                "controls": [{
+                    key: ctrl.get(key) for key in (
+                        "type", "name", "text", "value", "options",
+                        "x", "y", "w", "h", "visible", "enabled")} | {
+                    "props": {k: v for k, v in
+                              (ctrl.get("props") or {}).items()
+                              if not str(k).startswith("_")}}
+                    for ctrl in form.get("controls") or []]}
+                for form in forms]}
+        directive = "//QM9PythonForms:" + base64.b64encode(
+            json.dumps(payload, ensure_ascii=False).encode(
+                "utf-8")).decode("ascii")
+        parts.insert(0, directive)
+    except Exception:
+        pass
     return "\n".join(parts) + suffix
 
 
@@ -523,15 +2513,15 @@ def prepare_run_code(qscript, values):
 _HOTKEY_KEYSYM_NAMES = {
     "Return": "Enter", "KP_Enter": "Enter", "Escape": "Esc",
     "Prior": "PageUp", "Next": "PageDown", "space": "Space",
-    "BackSpace": "Backspace", "Delete": "Delete", "Insert": "Insert",
-    "Caps_Lock": "CapsLock", "Num_Lock": "NumLock",
-    "Scroll_Lock": "ScrollLock", "Pause": "Pause",
-    "Print": "PrintScreen", "Sys_Req": "PrintScreen",
+    "BackSpace": "BackSpace", "Delete": "Delete", "Insert": "Insert",
+    "Caps_Lock": "CapsLock", "Num_Lock": "Num Lock",
+    "Scroll_Lock": "Scroll Lock", "Pause": "Pause/Break",
+    "Print": "Print Screen", "Sys_Req": "Print Screen",
     "semicolon": ";", "equal": "=", "comma": ",", "minus": "-",
     "period": ".", "slash": "/", "grave": "`", "bracketleft": "[",
     "backslash": "\\", "bracketright": "]", "apostrophe": "'",
-    "KP_Multiply": "Num*", "KP_Add": "Num+", "KP_Subtract": "Num-",
-    "KP_Decimal": "Num.", "KP_Divide": "Num/",
+    "KP_Multiply": "Num *", "KP_Add": "Num +", "KP_Subtract": "Num -",
+    "KP_Decimal": "Num.", "KP_Divide": "Num /",
 }
 _HOTKEY_MODIFIER_KEYSYMS = {"Shift_L", "Shift_R", "Control_L",
                             "Control_R", "Alt_L", "Alt_R",
@@ -558,7 +2548,7 @@ def format_captured_hotkey(keysym, state=0):
     if keysym in ("BackSpace", "Delete") and not mods:
         return "無"
     if keysym.startswith("KP_") and keysym[3:].isdigit():
-        name = "Num" + keysym[3:]
+        name = "Num " + keysym[3:]  # 原版鍵名表「Num 7」格式
     elif len(keysym) == 1:
         name = keysym.upper()
     else:
@@ -567,9 +2557,24 @@ def format_captured_hotkey(keysym, state=0):
 
 
 class _SetupForm(tk.Toplevel):
-    def __init__(self, parent, qscript, values=None):
+    def __init__(self, parent, qscript=None, values=None, design=None,
+                 form_index=0, on_close=None, modal=True):
         super().__init__(parent)
-        self.design = parse_design(qscript)
+        # 清單37：design 可為 merged design（取 form_index 頁）或
+        # 單一 form dict（Live Form 管理器）；否則由 qscript 解析
+        if isinstance(design, dict) and design.get("forms"):
+            _forms = normalize_forms(design)
+            self.design = _forms[max(0, min(form_index,
+                                            len(_forms) - 1))]
+        elif isinstance(design, dict) and "controls" in design:
+            self.design = _ensure_form(dict(design), form_index)
+        else:
+            _forms = normalize_forms(parse_design(qscript))
+            self.design = _forms[max(0, min(form_index,
+                                            len(_forms) - 1))]
+        self._on_close = on_close
+        self._modal = modal
+        self._widgets = {}
         self.result = None
         self._vars = {}
         # command.xml Form.Load：窗體加載事件，確定時一併帶出執行
@@ -579,8 +2584,11 @@ class _SetupForm(tk.Toplevel):
         self._pending_events = [self._pending_event]
         self._text_widgets = {}    # 多行輸入框（確定時同步，未失焦不遺失）
         self._initializing = True  # 建構期選取不觸發 SelectChange
-        self.title(self.design["title"])
-        _bg = "#" + _safe_color(self.design.get("bg"))
+        self.title(self.design.get("title") or "腳本設置")
+        # 清單37 配色套用運行界面：美化外觀套淺底，標準僅主色
+        self._scheme = scheme_colors(self.design)
+        _bg = "#" + _safe_color(
+            (self._scheme or {}).get("bg") or self.design.get("bg"))
         try:
             self.configure(bg=_bg)  # 屬性面板背景顏色（舊版忽略）
         except tk.TclError:
@@ -595,16 +2603,34 @@ class _SetupForm(tk.Toplevel):
                         height=self.design["height"])
         body.pack(padx=8, pady=8)
         body.pack_propagate(False)
+        self._body = body
+        # 清單37 窗體 .Picture：圖像路徑存在時作背景（推定鋪底）
+        _pic = str(self.design.get("picture") or "")
+        if _pic and os.path.isfile(_pic):
+            try:
+                _img = tk.PhotoImage(master=self, file=_pic)
+                self._icon_refs.append(_img)
+                tk.Label(body, image=_img, bg=self._form_bg).place(
+                    x=0, y=0)
+            except Exception:
+                pass
         values = values if isinstance(values, dict) else {}
         radio_groups = {}
         for ctrl in self.design["controls"]:
             self._place(body, ctrl, values, radio_groups)
-        bar = ttk.Frame(self)
+        bar = tk.Frame(self, bg=self._form_bg)
         bar.pack(pady=(0, 10))
         for text, icon_name, func in (("確定", "run", self._ok),
                                       ("取消", "stop", self._cancel)):
             img = get_icon(icon_name, master=self)
-            if img is not None:
+            if self._scheme:
+                # 配色主色按鈕（推定樣式）
+                tk.Button(bar, text=text, width=12, command=func,
+                          bg="#" + self._scheme["accent"], fg="white",
+                          activebackground="#" + self._scheme["accent"],
+                          relief="flat", font=FONT_SMALL).pack(
+                              side="left", padx=6)
+            elif img is not None:
                 self._icon_refs.append(img)
                 ttk.Button(bar, text=text, width=12, image=img,
                            compound="left", command=func).pack(
@@ -618,16 +2644,37 @@ class _SetupForm(tk.Toplevel):
         # grab 後鍵盤完全無法離開；補 Esc 取消（同其他對話框慣例）。
         self.bind("<Escape>", lambda _e: self._cancel())
         center_window(self, parent)
+        self._apply_show_position()
         try:
             self.deiconify()
             self.lift()
             self.focus_set()
         except tk.TclError:
             pass
+        if modal:
+            try:
+                self.grab_set()
+            except tk.TclError:
+                pass  # 視窗尚不可見時 grab 失敗不應使表單建立崩潰
+
+    def _apply_show_position(self):
+        """ShowPosition 顯示位置（值域推定：0置中/1左上/2右上/
+        3左下/4右下/"x,y"）；置中沿用 center_window 結果。"""
+        pos = normalize_show_position(self.design.get("show_position"))
+        if pos == 0:
+            return
         try:
-            self.grab_set()
-        except tk.TclError:
-            pass  # 視窗尚不可見時 grab 失敗不應使表單建立崩潰
+            self.update_idletasks()
+            w, h = self.winfo_width(), self.winfo_height()
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            if isinstance(pos, str):
+                x, y = (int(v) for v in pos.split(","))
+            else:
+                x = 0 if pos in (1, 3) else max(0, sw - w)
+                y = 0 if pos in (1, 2) else max(0, sh - h)
+            self.geometry("+%d+%d" % (x, y))
+        except Exception:
+            pass
 
     def _place(self, body, ctrl, values, radio_groups):
         ctype, name = ctrl["type"], ctrl["name"]
@@ -687,10 +2734,19 @@ class _SetupForm(tk.Toplevel):
         _font = _parse_font(props.get("font"))  # 字體屬性（STRING 62316）
         widget = None
         if ctype == "label":
+            # 清單37 標籤 .Alignment：0左/1中/2右、3-8 九宮格推定
+            _align = str(props.get("align", "0"))[:1]
+            _anchor = {"0": "w", "1": "center", "2": "e", "3": "nw",
+                       "4": "n", "5": "ne", "6": "sw", "7": "s",
+                       "8": "se"}.get(_align, "w")
             widget = tk.Label(body, text=ctrl["text"], font=_font, fg=_fg,
                               bg=self._form_bg if str(props.get(
                                   "bgstyle", "")).startswith("0") else _cbg,
-                              anchor="w")
+                              anchor=_anchor,
+                              justify={"1": "center", "2": "right",
+                                       "4": "center", "5": "right",
+                                       "7": "center", "8": "right"}.get(
+                                           _align, "left"))
             widget.bind("<Button-1>",
                         lambda _e, n=name: self._note_event(n, "Click"))
         elif ctype == "input":
@@ -701,11 +2757,35 @@ class _SetupForm(tk.Toplevel):
             _justify = {"1": "center", "2": "right"}.get(  # STRING 62360
                 str(props.get("align", "0"))[:1], "left")
             if str(props.get("multiline")) == "是":
-                widget = tk.Text(body, font=_font, fg=_fg, bg=_cbg)
-                widget.insert("1.0", str(default))
-                self._text_widgets[name] = widget
-                widget.bind("<FocusOut>", lambda _e, t=widget, v=var:
-                            v.set(t.get("1.0", "end-1c")))
+                # 清單37 輸入框 .ScrollBars（推定 0無/1水平/2垂直/3兩者）
+                _bars = str(props.get("scrollbars", "0"))[:1]
+                if _bars in ("1", "2", "3"):
+                    widget = tk.Frame(body, bg=_cbg)
+                    _text = tk.Text(widget, font=_font, fg=_fg, bg=_cbg,
+                                    wrap="none" if _bars in ("1", "3")
+                                    else "word")
+                    _text.insert("1.0", str(default))
+                    self._text_widgets[name] = _text
+                    if _bars in ("2", "3"):
+                        _vs = ttk.Scrollbar(widget, orient="vertical",
+                                            command=_text.yview)
+                        _text.configure(yscrollcommand=_vs.set)
+                        _vs.pack(side="right", fill="y")
+                    if _bars in ("1", "3"):
+                        _hs = ttk.Scrollbar(widget, orient="horizontal",
+                                            command=_text.xview)
+                        _text.configure(xscrollcommand=_hs.set)
+                        _hs.pack(side="bottom", fill="x")
+                    _text.pack(side="left", fill="both", expand=True)
+                    _text.bind("<FocusOut>",
+                               lambda _e, t=_text, v=var:
+                               v.set(t.get("1.0", "end-1c")))
+                else:
+                    widget = tk.Text(body, font=_font, fg=_fg, bg=_cbg)
+                    widget.insert("1.0", str(default))
+                    self._text_widgets[name] = widget
+                    widget.bind("<FocusOut>", lambda _e, t=widget, v=var:
+                                v.set(t.get("1.0", "end-1c")))
             else:
                 widget = tk.Entry(body, textvariable=var, font=_font, fg=_fg,
                                   bg=_cbg, justify=_justify,
@@ -832,6 +2912,15 @@ class _SetupForm(tk.Toplevel):
                          seen.__setitem__(0, True))
         elif ctype == "container":
             widget = ttk.Frame(body, relief="groove", borderwidth=1)
+            # 清單37 容器 .Picture 圖像路徑（推定鋪底顯示）
+            _cpic = str(props.get("picture") or "")
+            if _cpic and os.path.isfile(_cpic):
+                try:
+                    _cimg = tk.PhotoImage(master=self, file=_cpic)
+                    self._icon_refs.append(_cimg)
+                    tk.Label(widget, image=_cimg).place(x=0, y=0)
+                except Exception:
+                    pass
         elif ctype == "timer":
             # 定時器在設置表單僅顯示週期（事件於腳本運行時觸發，推定）
             widget = ttk.Label(body, text="定時器 %sms" % (
@@ -908,6 +2997,7 @@ class _SetupForm(tk.Toplevel):
                 side="left", fill="x", expand=True)
         if widget is not None:
             widget.place(x=x, y=y, width=w, height=h)
+            self._widgets[name] = widget
             if str(ctrl.get("enabled", "是")) in ("否", "0", "False", "false"):
                 # 有效=否（STRING 62316 Enabled）：容器型控件（瀏覽框
                 # Frame）本身無 state，須遞迴停用子控件，否則瀏覽鈕
@@ -967,6 +3057,8 @@ class _SetupForm(tk.Toplevel):
             self.result["_event"] = self._pending_event
         if getattr(self, "_pending_events", None):
             self.result["_events"] = list(self._pending_events)
+        if self._on_close is not None:
+            self._on_close(self.result)
         self.destroy()
 
     def _button(self, name):
@@ -975,12 +3067,15 @@ class _SetupForm(tk.Toplevel):
 
     def _cancel(self):
         self.result = None
+        if self._on_close is not None:
+            self._on_close(None)
         self.destroy()
 
 
-def show_setup_form(parent, qscript, values=None):
-    """彈出界面設計表單（模態）。回傳值 dict 或 None（取消/無設計）。"""
-    if not has_design(qscript):
+def show_setup_form(parent, qscript, values=None, form_index=0):
+    """彈出界面設計表單（模態，預設第一界面）。回傳值 dict 或
+    None（取消/無設計）。"""
+    if not has_design(qscript) and not form_index:
         return None
     # 清單15C：parent 為 None/已銷毀原 AttributeError/TclError；
     # parent 不可見（withdrawn）時 transient 表單跟著不可見，
@@ -990,9 +3085,171 @@ def show_setup_form(parent, qscript, values=None):
             and parent.winfo_viewable()
     except Exception:
         _ok_parent = False
-    form = _SetupForm(parent if _ok_parent else None, qscript, values)
+    form = _SetupForm(parent if _ok_parent else None, qscript, values,
+                      form_index=form_index)
     form.wait_window(form)
     return form.result
+
+
+# ---------------------------------------------------------------- Live 界面
+class FormWindowManager:
+    """清單37：引擎 Form.Show/ShowModal/Hide/Close 的 UI 管理器。
+    引擎在工作執行緒呼叫 handle()，本管理器 marshal 到 tk 主
+    執行緒（parent.after）；ShowModal 阻塞引擎執行緒等視窗關閉
+    （確定回 True、取消/關閉回 False，推定）。視窗值同步回
+    引擎控件物件。"""
+
+    def __init__(self, parent):
+        self.parent = parent
+        self.windows = {}          # 界面名小寫 -> _SetupForm
+
+    def handle(self, form, action, control=None, prop=None):
+        if threading.current_thread() is threading.main_thread():
+            return self._handle_main(form, action, control, prop)
+        done = threading.Event()
+        box = {}
+
+        def run():
+            try:
+                box["result"] = self._handle_main(
+                    form, action, control, prop)
+            except Exception as exc:      # UI 錯誤不掛引擎執行緒
+                box["result"] = False
+                box["error"] = exc
+            finally:
+                done.set()
+
+        try:
+            self.parent.after(0, run)
+        except Exception:
+            return False
+        # ShowModal 須等使用者操作；其餘等建立完成（hwnd 可用）
+        done.wait(timeout=None if action == "show_modal" else 10)
+        return box.get("result", False)
+
+    def _sync_back(self, form, values):
+        if isinstance(values, dict):
+            for ctrl in form.controls.values():
+                if ctrl.name in values:
+                    ctrl._set_value(values[ctrl.name])
+        form.visible = False
+        self.windows.pop(form.name.lower(), None)
+        form.widget = None
+        for ctrl in form.controls.values():
+            ctrl.widget = None
+
+    def _handle_main(self, form, action, control, prop):
+        key = form.name.lower()
+        window = self.windows.get(key)
+        if action in ("show", "show_modal"):
+            if window is not None and window.winfo_exists():
+                window.deiconify()
+                window.lift()
+                if action == "show_modal":
+                    window.grab_set()
+                    window.wait_window(window)
+                    return bool(form.result)
+                return True
+            values = {ctrl.name: ctrl._value()
+                      for ctrl in form.controls.values()}
+            result_box = {}
+
+            def on_close(result, form=form, box=result_box):
+                box["result"] = result is not None
+                form.result = box["result"]
+                self._sync_back(form, result)
+
+            window = _SetupForm(self.parent, values=values,
+                                design=form.data, on_close=on_close,
+                                modal=(action == "show_modal"))
+            self.windows[key] = window
+            form.widget = window
+            for ctrl in form.controls.values():
+                ctrl.widget = window._widgets.get(ctrl.name)
+            if action == "show_modal":
+                window.wait_window(window)
+                return bool(result_box.get("result"))
+            return True
+        if window is None or not window.winfo_exists():
+            self.windows.pop(key, None)
+            return True
+        if action == "hide":
+            window.withdraw()
+            form.visible = False
+            return True
+        if action == "close":
+            try:
+                values = window._collect()
+            except Exception:
+                values = None
+            self._sync_back(form, values)
+            window.destroy()
+            return True
+        if action == "set_prop":
+            self._apply_prop(form, window, control, prop)
+            return True
+        return True
+
+    def _apply_prop(self, form, window, control, prop):
+        """運行期屬性賦值反映到已開視窗（基本欄位，推定）。"""
+        try:
+            if control is None:
+                if prop in ("text", "caption", "title"):
+                    window.title(form.data.get("title") or "")
+                elif prop == "picture":
+                    pass    # 背景圖重載未實作（明標未解）
+                return
+            widget = window._widgets.get(control.name)
+            if widget is None:
+                return
+            if prop in ("text", "caption", "value", "checked",
+                        "listindex"):
+                var = window._vars.get(control.name)
+                if var is not None:
+                    var.set(control._value())
+                if control.ctype == "label":
+                    widget.configure(text=control.data.get("text") or "")
+                elif control.ctype == "button":
+                    widget.configure(
+                        text=control.data.get("text") or control.name)
+            elif prop in ("left", "top", "width", "height", "x", "y"):
+                widget.place(x=control.data.get("x", 0),
+                             y=control.data.get("y", 0),
+                             width=control.data.get("w", 100),
+                             height=control.data.get("h", 26))
+            elif prop == "visible":
+                if control.data.get("visible") == "否":
+                    widget.place_forget()
+                else:
+                    widget.place(x=control.data.get("x", 0),
+                                 y=control.data.get("y", 0),
+                                 width=control.data.get("w", 100),
+                                 height=control.data.get("h", 26))
+            elif prop == "enabled":
+                state = "disabled" if control.data.get(
+                    "enabled") == "否" else "normal"
+                try:
+                    widget.configure(state=state)
+                except tk.TclError:
+                    pass
+        except Exception:
+            pass
+
+
+def attach_engine_forms(engine, parent, qscript=None):
+    """把 Live 界面管理器＋MacroID 接到引擎（runner 用）。
+    Form 物件本身由 prepare_run_code 指令列在 run() 註冊，
+    管理器以界面名對應，不依賴物件同一性。回傳管理器。"""
+    manager = FormWindowManager(parent)
+    engine.form_ui = manager.handle
+    engine._form_manager = manager
+    if qscript is not None:
+        macro_id = str(getattr(qscript, "macro_id", "") or
+                       (getattr(qscript, "general", {}) or {})
+                       .get("MacroID", ""))
+        if macro_id:
+            engine.macro_id = macro_id
+    return manager
 
 
 # ---------------------------------------------------------------- 設計器面板
@@ -1008,7 +3265,10 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.qscript = qscript
         self.on_change = on_change
         self.on_exit = on_exit
-        self.design = parse_design(qscript)
+        # 清單37 多界面：forms 全清單＋目前頁，design 為目前頁
+        self.forms = normalize_forms(parse_design(qscript))
+        self._form_index = 0
+        self.design = self.forms[0]
         self._pending_type = None
         self._previewing = False     # 清單15C：預覽 modal 重入守衛
         self._selected = None        # controls 索引（主選取）
@@ -1098,12 +3358,12 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.columnconfigure(0, weight=0, minsize=self._TOOLBOX_W)
         self.columnconfigure(1, weight=1, minsize=320)
         self.columnconfigure(2, weight=0, minsize=self._PROPS_W)
-        self.rowconfigure(1, weight=1)
+        self.rowconfigure(2, weight=1)
         # ---- 左：工具箱（標題列與頂部工具列同高）
         self._header(self, "工具箱").grid(row=0, column=0, sticky="ew")
         toolbox = tk.Frame(self, bg="white", width=self._TOOLBOX_W,
                            highlightthickness=1, highlightbackground="#c6c6c6")
-        toolbox.grid(row=1, column=0, sticky="nsew")
+        toolbox.grid(row=2, column=0, sticky="nsew")
         toolbox.pack_propagate(False)
         # Step16：工具箱改 Canvas 捲動（小視窗高不足時 18 項不裁切），
         # 捲軸先 pack 保留寬度，否則 expand canvas 佔滿擠掉捲軸。
@@ -1253,10 +3513,68 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             self._align_btn(top, kind,
                             DESIGNER_ALIGN_TIPS.get(kind, kind),
                             lambda k=kind: self._align(k))
+        # ---- 清單37 多界面頁列：切換/新增/刪除/改名＋外觀/配色
+        form_bar = tk.Frame(self, bg="#f5f5f5", height=30,
+                            highlightthickness=1,
+                            highlightbackground="#c6c6c6")
+        form_bar.pack_propagate(False)
+        form_bar.grid(row=1, column=0, columnspan=3, sticky="ew")
+        tk.Label(form_bar, text="界面頁：", bg="#f5f5f5",
+                 font=FONT_SMALL).pack(side="left", padx=(6, 2))
+        self._form_var = tk.StringVar(value=self.design["form_name"])
+        self._form_combo = ttk.Combobox(
+            form_bar, textvariable=self._form_var, state="readonly",
+            width=16, font=FONT_SMALL,
+            values=[f["form_name"] for f in self.forms])
+        self._form_combo.pack(side="left", padx=2)
+        self._form_combo.bind("<<ComboboxSelected>>",
+                              lambda _e: self._switch_form(
+                                  self._form_combo.current()))
+        for _text, _func in (("新增界面", self._add_form_page),
+                             ("刪除界面", self._delete_form_page),
+                             ("改名", self._rename_form_page)):
+            ttk.Button(form_bar, text=_text, width=9,
+                       command=_func).pack(side="left", padx=2)
+        tk.Label(form_bar, text="外觀：", bg="#f5f5f5",
+                 font=FONT_SMALL).pack(side="left", padx=(10, 2))
+        self._appearance_var = tk.StringVar(
+            value=APPEARANCES[normalize_appearance(
+                self.design.get("appearance"))])
+        _app_combo = ttk.Combobox(
+            form_bar, textvariable=self._appearance_var,
+            state="readonly", width=8, font=FONT_SMALL,
+            values=list(APPEARANCES))
+        _app_combo.pack(side="left", padx=2)
+        _app_combo.bind("<<ComboboxSelected>>",
+                        lambda _e: self._appearance_changed())
+        tk.Label(form_bar, text="配色：", bg="#f5f5f5",
+                 font=FONT_SMALL).pack(side="left", padx=(8, 2))
+        self._scheme_var = tk.StringVar(
+            value=normalize_color_scheme(
+                self.design.get("color_scheme")) or "無")
+        _scheme_combo = ttk.Combobox(
+            form_bar, textvariable=self._scheme_var, state="readonly",
+            width=8, font=FONT_SMALL,
+            values=["無"] + list(COLOR_SCHEME_NAMES))
+        _scheme_combo.pack(side="left", padx=2)
+        _scheme_combo.bind("<<ComboboxSelected>>",
+                           lambda _e: self._appearance_changed())
+        tk.Label(form_bar, text="顯示位置：", bg="#f5f5f5",
+                 font=FONT_SMALL).pack(side="left", padx=(8, 2))
+        self._showpos_var = tk.StringVar(value=SHOW_POSITIONS[
+            normalize_show_position(self.design.get("show_position"))
+            if isinstance(normalize_show_position(
+                self.design.get("show_position")), int) else 0])
+        _pos_combo = ttk.Combobox(
+            form_bar, textvariable=self._showpos_var, state="readonly",
+            width=8, font=FONT_SMALL, values=list(SHOW_POSITIONS))
+        _pos_combo.pack(side="left", padx=2)
+        _pos_combo.bind("<<ComboboxSelected>>",
+                        lambda _e: self._appearance_changed())
         # ---- 中：畫布（白底＋605x246 窗體＋標尺箭頭）
         center = tk.Frame(self, bg="white", highlightthickness=1,
                           highlightbackground="#c6c6c6")
-        center.grid(row=1, column=1, sticky="nsew")
+        center.grid(row=2, column=1, sticky="nsew")
         self.canvas = tk.Canvas(center, bg="white", width=650, height=460,
                                 highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
@@ -1282,7 +3600,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         # 預覽工具列跨畫布+屬性欄；舊版標題與預覽列同列重疊）
         props = tk.Frame(self, bg="white", width=self._PROPS_W,
                          highlightthickness=1, highlightbackground="#c6c6c6")
-        props.grid(row=1, column=2, sticky="nsew")
+        props.grid(row=2, column=2, sticky="nsew")
         props.pack_propagate(False)
         self._header(props, "屬性", height=26).pack(fill="x")
         self._obj_var = tk.StringVar(value="Form1 窗體")
@@ -1335,13 +3653,13 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         # 對齊畫布左緣，工具箱下方為白底）
         help_head = self._header(self, "幫助", height=25,
                                  padx=self._TOOLBOX_W + 6)
-        help_head.grid(row=2, column=0, columnspan=3, sticky="ew")
+        help_head.grid(row=3, column=0, columnspan=3, sticky="ew")
         tk.Button(help_head, text="✕", relief="flat", bg="#c0392b",
                   fg="white", font=("微軟正黑體", 8, "bold"), padx=4, pady=0,
                   command=self._toggle_help).pack(side="right", padx=2, pady=2)
         self._help_body = tk.Frame(self, bg="white", highlightthickness=1,
                                    highlightbackground="#c6c6c6")
-        self._help_body.grid(row=3, column=0, columnspan=3, sticky="ew")
+        self._help_body.grid(row=4, column=0, columnspan=3, sticky="ew")
         tk.Frame(self._help_body, bg="white",
                  width=self._TOOLBOX_W).pack(side="left", fill="y")
         tk.Label(self._help_body, text="控件名稱", font=FONT_SMALL,
@@ -1366,7 +3684,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             widget.bind("<Button-5>", self._help_wheel)
         # ---- 最底狀態列：DIALOG 266 保存/恢復默認/退出＋提示＋表單標題
         bottom = tk.Frame(self, bg="#f0f0f0")
-        bottom.grid(row=4, column=0, columnspan=3, sticky="ew")
+        bottom.grid(row=5, column=0, columnspan=3, sticky="ew")
         self.status = tk.Label(
             bottom, text="如果腳本裡更新了設置界面但這裡沒有刷新，"
                          "請重啟按鍵精靈就可以刷新。",
@@ -1736,7 +4054,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
 
     # ---------- 撤銷/重做（頂部工具列）
     def _snapshot(self):
-        return json.dumps(self.design, ensure_ascii=False)
+        return json.dumps(self.get_design(), ensure_ascii=False,
+                          default=str)
 
     def _push_history(self, snap=None):
         self._history.append(snap if snap is not None else self._snapshot())
@@ -1850,21 +4169,17 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
     # ---------- 設計存取
     def get_design(self):
         self.design["title"] = self.title_var.get().strip() or "腳本設置"
-        return self.design
+        return merged_design(self.forms)
 
     def set_design(self, design):
-        if not isinstance(design, dict):
-            design = {}
+        # 清單37：多界面正規化，保留目前頁索引（夾限範圍）
+        self.forms = normalize_forms(design)
+        self._form_index = max(0, min(getattr(self, "_form_index", 0),
+                                      len(self.forms) - 1))
+        design = self.forms[self._form_index]
         # 清單15C：缺鍵 design 原 KeyError（_redraw 取 width/controls）
-        _merged = dict(DEFAULT_DESIGN)
-        _merged.update(design)
-        if not isinstance(_merged.get("controls"), (list, tuple)):
-            _merged["controls"] = []
-        _merged["controls"] = [c for c in _merged["controls"]
-                               if isinstance(c, dict)]
         for _k in ("width", "height"):
-            _merged[_k] = _safe_dim(_merged.get(_k), DEFAULT_DESIGN[_k])
-        design = _merged
+            design[_k] = _safe_dim(design.get(_k), DEFAULT_DESIGN[_k])
         self.design = design
         self.title_var.set(design.get("title") or "腳本設置")
         if self._selected is not None and \
@@ -1874,11 +4189,114 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                               if i < len(design.get("controls") or [])}
         self._pending_type = None
         self._refresh_tools()
+        self._refresh_form_bar()
         try:
             self.canvas.configure(cursor="")
         except Exception:
             pass
         self._redraw()
+
+    # ---------- 清單37 多界面頁操作
+    def _refresh_form_bar(self):
+        if not hasattr(self, "_form_combo"):
+            return
+        self._form_combo.configure(
+            values=[f["form_name"] for f in self.forms])
+        self._form_var.set(self.design["form_name"])
+        self._appearance_var.set(APPEARANCES[normalize_appearance(
+            self.design.get("appearance"))])
+        self._scheme_var.set(normalize_color_scheme(
+            self.design.get("color_scheme")) or "無")
+        _pos = normalize_show_position(self.design.get("show_position"))
+        self._showpos_var.set(SHOW_POSITIONS[_pos]
+                              if isinstance(_pos, int) else "置中")
+
+    def _switch_form(self, index):
+        if not 0 <= index < len(self.forms) or \
+                index == self._form_index:
+            self._refresh_form_bar()
+            return
+        self._flush_props()
+        self.design["title"] = self.title_var.get().strip() or "腳本設置"
+        self._form_index = index
+        self.design = self.forms[index]
+        self._selected = None
+        self._selected_set = set()
+        self._props_sig = None
+        self.title_var.set(self.design.get("title") or "腳本設置")
+        self._refresh_form_bar()
+        self._redraw()
+        self.status.configure(
+            text="已切換到界面「%s」。" % self.design["form_name"])
+
+    def _add_form_page(self):
+        self._flush_props()
+        self._push_history()
+        form = add_form(self.forms)
+        self._form_index = len(self.forms) - 1
+        self.design = form
+        self._selected = None
+        self._selected_set = set()
+        self._props_sig = None
+        self.title_var.set(form.get("title") or "腳本設置")
+        self._refresh_form_bar()
+        self._redraw()
+        self._changed()
+        self.status.configure(text="已新增界面「%s」。" % form["form_name"])
+
+    def _delete_form_page(self):
+        # 含控件確認提示照 STRING 151 繁中（簡轉繁揭露）
+        def confirm(text):
+            return messagebox.askyesno("刪除界面", text, parent=self)
+        self._push_history()
+        ok, msg = delete_form(self.forms, self._form_index,
+                              confirm=confirm)
+        if not ok:
+            self._history.pop()      # 未刪不留撤銷點
+            self.status.configure(text=msg)
+            return
+        self._form_index = max(0, min(self._form_index,
+                                      len(self.forms) - 1))
+        self.design = self.forms[self._form_index]
+        self._selected = None
+        self._selected_set = set()
+        self._props_sig = None
+        self.title_var.set(self.design.get("title") or "腳本設置")
+        self._refresh_form_bar()
+        self._redraw()
+        self._changed()
+        self.status.configure(text=msg)
+
+    def _rename_form_page(self):
+        from tkinter import simpledialog
+        new_name = simpledialog.askstring(
+            "界面改名", "請輸入新的界面名稱：",
+            initialvalue=self.design["form_name"], parent=self)
+        if not new_name:
+            return
+        self._push_history()
+        ok, msg = rename_form(self.forms, self._form_index, new_name)
+        if not ok:
+            self._history.pop()
+            self.status.configure(text=msg)
+            return
+        self._refresh_form_bar()
+        self._props_sig = None
+        self._redraw()
+        self._changed()
+        self.status.configure(text=msg)
+
+    def _appearance_changed(self):
+        self._push_history()
+        self.design["appearance"] = normalize_appearance(
+            self._appearance_var.get())
+        self.design["color_scheme"] = normalize_color_scheme(
+            self._scheme_var.get())
+        self.design["show_position"] = normalize_show_position(
+            self._showpos_var.get())
+        self._props_sig = None
+        self._redraw()
+        self._changed()
 
     def reload(self):
         self.set_design(parse_design(self.qscript))
@@ -1894,7 +4312,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             return
         self._flush_props()
         apply_design(self.qscript, self.get_design())
-        if not has_design(self.qscript):
+        if not self.design.get("controls"):
             self.status.configure(text="尚未放置任何控件。")
             try:
                 _top = self.winfo_toplevel()
@@ -1906,7 +4324,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             return
         self._previewing = True
         try:
-            values = show_setup_form(self.winfo_toplevel(), self.qscript)
+            values = show_setup_form(self.winfo_toplevel(), self.qscript,
+                                     form_index=self._form_index)
         finally:
             self._previewing = False
         self.status.configure(text="預覽結果：%s" % (values,))
@@ -1939,7 +4358,10 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         self.canvas.focus_set()
 
     def _unique_name(self, prefix):
-        names = {c["name"] for c in self.design["controls"]}
+        # 清單37：控件名跨界面唯一（表單值 dict 平坦，推定）
+        names = {c["name"] for form in getattr(self, "forms",
+                                               [self.design])
+                 for c in form.get("controls") or []}
         index = 1
         while "%s%d" % (prefix, index) in names:
             index += 1
@@ -1963,7 +4385,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 "w": min(w, self.design["width"]),
                 "h": min(h, self.design["height"]),
                 "props": default_props(ctype)}
-        if ctype == "tab":            # 選項頁1/選項頁2、頁數2（f040）
+        if ctype == "tab":            # 選項頁1/選項頁2：語言鍵 TabName
+            # 「選項頁」+%d、建構迴圈 1..2 證實（VA0x6b1f60，清單35）
             ctrl["options"] = ["選項頁1", "選項頁2"]
             ctrl["props"].update({"page_name": "選項頁1", "page_index": "0",
                                   "page_count": "2", "custom": "更多設置"})
@@ -2271,7 +4694,21 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             vals = {"name": form_name, "visible": d.get("visible", "是"),
                     "enabled": d.get("enabled", "是"), "x": "0", "y": "0",
                     "w": str(d["width"]), "h": str(d["height"]),
-                    "bg": str(d.get("bg", "F0F0F0")).lstrip("#").upper()}
+                    "bg": str(d.get("bg", "F0F0F0")).lstrip("#").upper(),
+                    "appearance": "%d-%s" % (
+                        normalize_appearance(d.get("appearance")),
+                        APPEARANCES[normalize_appearance(
+                            d.get("appearance"))]),
+                    "color_scheme": normalize_color_scheme(
+                        d.get("color_scheme")) or "無",
+                    "show_position": "%s-%s" % (
+                        d.get("show_position", 0),
+                        SHOW_POSITIONS[normalize_show_position(
+                            d.get("show_position"))]
+                        if isinstance(normalize_show_position(
+                            d.get("show_position")), int)
+                        else d.get("show_position", 0)),
+                    "picture": str(d.get("picture") or "")}
         else:
             c = self.design["controls"][self._selected]
             ctype = c["type"]
@@ -2293,7 +4730,8 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             if "fg" in vals:
                 vals["fg"] = vals["fg"].lstrip("#").upper()
         # 同型同選取只更新值（拖曳中不重建整棵屬性樹）
-        sig = (ctype, self._selected, tuple(sorted(self._collapsed)))
+        sig = (ctype, self._selected, tuple(sorted(self._collapsed)),
+               getattr(self, "_form_index", 0))
         if sig != self._props_sig:
             self._props_sig = sig
             for child in self._prop_grid.winfo_children():
@@ -2338,16 +4776,38 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         if self._selected is None:
             d = self.design
             name = var("name").strip() if "name" in self._prop_vars else ""
-            if name and not any(ch in name for ch in ' \t=<>+-*/\\&(),."'):
-                d["form_name"] = name
+            if name and name != d.get("form_name"):
+                # 清單37：多界面改名檢查（與其他界面重名/非法拒絕）
+                _ok, _msg = validate_form_name(
+                    getattr(self, "forms", [d]), name,
+                    exclude_index=getattr(self, "_form_index", 0))
+                if _ok:
+                    d["form_name"] = name
+                    self._refresh_form_bar()
+                else:
+                    self.status.configure(text=_msg)
+            if "appearance" in self._prop_vars:
+                d["appearance"] = normalize_appearance(
+                    var("appearance")[:1])
+            if "color_scheme" in self._prop_vars:
+                d["color_scheme"] = normalize_color_scheme(
+                    var("color_scheme"))
+            if "show_position" in self._prop_vars:
+                d["show_position"] = normalize_show_position(
+                    var("show_position")[:1])
+            if "picture" in self._prop_vars:
+                d["picture"] = var("picture").strip()
             # 分組收合時欄位不存在：不可用預設值覆寫（舊版 visible=否
             # 收合基本區後改其他欄即被重置為是，Linux 實測異常）
             if "visible" in self._prop_vars:
                 d["visible"] = var("visible") or "是"
+                d["_form_visible"] = 1 if d["visible"] == "是" else 0
             if "enabled" in self._prop_vars:
                 d["enabled"] = var("enabled") or "是"
+                d["_form_enable"] = 1 if d["enabled"] == "是" else 0
             if "bg" in self._prop_vars:
                 d["bg"] = _safe_color(var("bg"))
+                d.pop("_form_colorback", None)  # 編輯後以 bg 為準
             for key, cap in (("w", DEFAULT_DESIGN["width"]),
                              ("h", DEFAULT_DESIGN["height"])):
                 try:
@@ -2375,8 +4835,11 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                          "function", "event", "call", "dim", "goto", "rem",
                          "select", "case", "exit", "true", "false"}
             if name != c["name"]:
-                if not name or any(ch in name
-                                   for ch in ' \t=<>+-*/\\&(),."'):
+                if not name or name.startswith("_") or len(name) >= 0xFF \
+                        or any(ch in name
+                               for ch in ' \t=<>+-*/\\&(),."'):
+                    # 首字 '_' 與長度 >=255 原版 setter 拒絕
+                    # （VA0x49e4c4/0x49e4cd，清單35）
                     # STRING 62314 原文（舊版自創訊息）
                     self.status.configure(
                         text="控件命名不合法或者存在重名，請重新命名。")
@@ -2384,7 +4847,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                     self.status.configure(
                         text="控件命名不合法或者存在重名，請重新命名。")
                 elif any(o is not c and o["name"] == name
-                         for o in self.design["controls"]):
+                         for form in getattr(self, "forms",
+                                             [self.design])
+                         for o in form.get("controls") or []):
                     self.status.configure(
                         text="控件命名不合法或者存在重名，請重新命名。")
                 else:
@@ -2415,6 +4880,48 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                                                           value):
                             value = props[key]
                     props[key] = value
+            # 清單33：UI 欄編輯後同步原版 raw 欄，避免寫回被舊值蓋掉
+            for _ui, _raw in (("checked", "_checked"),
+                              ("password", "_password"),
+                              ("multiline", "_multiline"),
+                              ("autosize", "_autosize")):
+                if _ui in self._prop_vars:
+                    props[_raw] = 1 if props.get(_ui) == "是" else 0
+            for _ui, _raw in (("align", "_alignment"),
+                              ("browse_style", "_style"),
+                              ("interval", "_interval"),
+                              ("max", "_max"), ("min", "_min"),
+                              ("pos", "_value"), ("freq", "_tickfrequency"),
+                              ("initial", "_selected"),
+                              ("page_index", "_selected")):
+                if _ui in self._prop_vars:
+                    try:
+                        props[_raw] = int(str(props.get(_ui, "0"))[:1]
+                                          if _ui in ("align", "browse_style")
+                                          else props.get(_ui, 0))
+                    except (TypeError, ValueError):
+                        pass
+            if c["type"] == "hotkey" and "value" in self._prop_vars:
+                _hk = _parse_hotkey_display(c.get("value"))
+                if _hk is not None:
+                    props["_hotkey"], props["_hotkeymod"] = _hk
+            if "direction" in self._prop_vars:
+                # Orientation 1=水準、0=垂直（清單34 證實）
+                props["_orientation"] = 0 if props.get(
+                    "direction") == "垂直" else 1
+            if "bgstyle" in self._prop_vars:
+                props["_transparent"] = 1 if str(
+                    props.get("bgstyle", "")).startswith("0") else 0
+            if "font" in self._prop_vars:
+                props.pop("_font_raw_b64", None)
+            if "fg" in self._prop_vars:
+                props.pop("_colortext", None)
+            if "bg" in self._prop_vars:
+                props.pop("_colorback", None)
+            if "visible" in self._prop_vars:
+                props["_visible"] = 1 if c.get("visible") == "是" else 0
+            if "enabled" in self._prop_vars:
+                props["_enable"] = 1 if c.get("enabled") == "是" else 0
             c["props"] = props
             if props.get("bg"):
                 c["bg"] = props["bg"]
@@ -2447,6 +4954,9 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                 self._selected = order - 1
                 self._selected_set = {self._selected}
                 self._props_sig = None
+            if isinstance(c.get("props"), dict):
+                c["props"]["_zorder"] = self._selected
+                c["props"]["order"] = str(self._selected)
         if self._snapshot() != before:
             self._push_history(before)
         self._redraw()
@@ -2472,6 +4982,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         except (TypeError, ValueError):
             index = 0
         props["page_index"] = str(index)
+        props["_selected"] = index
         if props.get("page_name"):
             options[index] = props["page_name"]
         else:
@@ -2628,13 +5139,26 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             props.update(c["props"])
         fg = "#" + _safe_color(props.get("fg"), "000000")
         cbg = "#" + _safe_color(props.get("bg"))
+        _scheme = scheme_colors(self.design)
+        _accent = "#" + _scheme["accent"] if _scheme else "#2e7fd9"
         font = FONT_SMALL
         text = c.get("text") or ""
         if ctype == "label":
             if not str(props.get("bgstyle", "")).startswith("0"):
                 cv.create_rectangle(x, y, x + w, y + h, fill=cbg, outline="")
-            cv.create_text(x + 2, y + 2, text=text, anchor="nw",
-                           font=font, fill=fg, width=max(10, w - 4))
+            _lalign = str(props.get("align", "0"))[:1]
+            _lpos = {"0": (x + 2, y + h // 2, "w"),
+                     "1": (x + w // 2, y + h // 2, "center"),
+                     "2": (x + w - 2, y + h // 2, "e"),
+                     "3": (x + 2, y + 2, "nw"), "4": (x + w // 2, y + 2, "n"),
+                     "5": (x + w - 2, y + 2, "ne"),
+                     "6": (x + 2, y + h - 2, "sw"),
+                     "7": (x + w // 2, y + h - 2, "s"),
+                     "8": (x + w - 2, y + h - 2, "se")}.get(
+                         _lalign, (x + 2, y + 2, "nw"))
+            cv.create_text(_lpos[0], _lpos[1], text=text,
+                           anchor=_lpos[2], font=font, fill=fg,
+                           width=max(10, w - 4))
         elif ctype == "input":
             cv.create_rectangle(x, y, x + w, y + h, fill=cbg,
                                 outline="#a0a0a0")
@@ -2646,10 +5170,11 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                            anchor=anchor_x[1], font=font, fill=fg,
                            width=max(10, w - 8))
         elif ctype == "button":
-            cv.create_rectangle(x, y, x + w, y + h, fill="#f5f5f5",
-                                outline="#a0a0a0")
+            cv.create_rectangle(x, y, x + w, y + h,
+                                fill=_accent if _scheme else "#f5f5f5",
+                                outline=_accent if _scheme else "#a0a0a0")
             cv.create_text(x + w // 2, y + h // 2, text=text, font=font,
-                           fill="#222222")
+                           fill="white" if _scheme else "#222222")
         elif ctype in ("radio", "check"):
             cy = y + min(h, 18) // 2
             if ctype == "radio":
@@ -2705,10 +5230,13 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             for i, page in enumerate(c.get("options") or ["選項頁1"]):
                 pw = 14 + 12 * len(page)
                 cv.create_rectangle(tx, y, tx + pw, y + 18,
-                                    fill="white" if i == 0 else "#ececec",
-                                    outline="#a0a0a0")
+                                    fill=_accent if (_scheme and i == 0)
+                                    else "white" if i == 0 else "#ececec",
+                                    outline=_accent if _scheme
+                                    else "#a0a0a0")
                 cv.create_text(tx + pw // 2, y + 9, text=page, font=font,
-                               fill="#222222")
+                               fill="white" if (_scheme and i == 0)
+                               else "#222222")
                 tx += pw + 2
                 if tx > x + w:
                     break
@@ -2733,7 +5261,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                                width=3)
                 ty = y + 4 + (h - 8) * (1 - ratio)
                 cv.create_polygon(cx - 6, ty - 5, cx + 6, ty - 5, cx, ty + 7,
-                                  fill="#2e7fd9", outline="#1c5fa8")
+                                  fill=_accent, outline=_accent)
             else:
                 cy = y + h // 2
                 cv.create_line(x + 4, cy, x + w - 4, cy, fill="#c0c0c0",
@@ -2743,7 +5271,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                     cv.create_line(tx, cy + 5, tx, cy + 9, fill="#b0b0b0")
                 tx = x + 4 + (w - 8) * ratio
                 cv.create_polygon(tx - 6, cy - 8, tx + 6, cy - 8, tx, cy + 6,
-                                  fill="#2e7fd9", outline="#1c5fa8")
+                                  fill=_accent, outline=_accent)
         elif ctype == "progress":
             cv.create_rectangle(x, y, x + w, y + h, fill="white",
                                 outline="#a0a0a0")
@@ -2753,7 +5281,7 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
             ratio = 0 if hi <= lo else max(0.0, min(1.0, (pos - lo) / (hi - lo)))
             if ratio > 0:
                 cv.create_rectangle(x + 1, y + 1, x + 1 + (w - 2) * ratio,
-                                    y + h - 1, fill="#2e7fd9", outline="")
+                                    y + h - 1, fill=_accent, outline="")
         elif ctype == "list":
             cv.create_rectangle(x, y, x + w, y + h, fill=cbg,
                                 outline="#a0a0a0")
@@ -2804,7 +5332,10 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         cv.delete("all")
         W, H = self.design["width"], self.design["height"]
         ox, oy = self._OX, self._OY
-        bg = "#" + _safe_color(self.design.get("bg"))
+        # 清單37 配色套設計器預覽：美化外觀窗體淺底
+        _scheme = scheme_colors(self.design)
+        bg = "#" + _safe_color((_scheme or {}).get("bg")
+                               or self.design.get("bg"))
         # 上標尺：←── 605 像素 ──→
         cv.create_line(ox, 14, ox + W, 14, fill="#333333",
                        arrow="both", arrowshape=(8, 10, 4))
@@ -2826,7 +5357,15 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
                        font=FONT_SMALL, fill="#222222", justify="center")
         # 窗體本體
         cv.create_rectangle(ox, oy, ox + W, oy + H, fill=bg,
-                            outline="#8a8a8a", width=1)
+                            outline="#" + _scheme["border"]
+                            if _scheme else "#8a8a8a",
+                            width=2 if _scheme else 1)
+        if _scheme and _scheme.get("header"):
+            cv.create_rectangle(ox, oy, ox + W, oy + 18,
+                                fill="#" + _scheme["header"], outline="")
+            cv.create_text(ox + 6, oy + 9,
+                           text=self.design.get("title") or "",
+                           anchor="w", font=FONT_SMALL, fill="white")
         for index, c in enumerate(self.design["controls"]):
             self._draw_control(cv, c, ox + c["x"], oy + c["y"],
                                index == self._selected

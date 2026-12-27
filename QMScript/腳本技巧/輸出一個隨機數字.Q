@@ -23,7 +23,13 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：輸出一個隨機數字
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "輸出一個隨機數字"
+// 輸出一個隨機數字
+// Randomize 用目前時間做種子，Rnd() 回傳 0 到 1 之間的小數；
+// Int(Rnd() * 範圍) + 起始值 就能得到指定範圍的整數。
+Randomize
+隨機數 = Int(Rnd() * 100) + 1
+TracePrint "1 到 100 的隨機數字：" & 隨機數
+TracePrint "再產生 5 個 1 到 6 的骰子點數："
+For i = 1 To 5
+    TracePrint "第 " & i & " 顆骰子：" & (Int(Rnd() * 6) + 1)
+Next

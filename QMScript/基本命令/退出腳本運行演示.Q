@@ -23,7 +23,14 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：退出腳本運行演示
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "退出腳本運行演示"
+// 退出腳本運行演示
+// ExitScript：立刻結束整個腳本，後面的程式碼不會再執行。
+// EndScript 用途相近；若只想跳出子程序，用 Exit Sub；
+// 只想跳出迴圈，用 Exit For / Exit Do。
+For i = 3 To 1 Step -1
+    TracePrint "倒數 " & i & " 秒後退出……"
+    Delay 300
+Next
+TracePrint "現在執行 ExitScript，腳本結束"
+ExitScript
+TracePrint "這一行永遠不會被執行到"

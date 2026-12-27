@@ -23,7 +23,19 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：調用API演示（測試）
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "調用API演示（測試）"
+// 調用 API 演示（測試，安全版）
+// Declare 用來宣告 Windows 系統 DLL 裡的函數，宣告後就能
+// 像一般函數一樣呼叫。格式：
+// Declare Function 名稱 Lib "DLL檔名" Alias "實際函數名" (參數) As 回傳型別
+// 本示範只宣告、不呼叫，避免在不熟悉參數時誤觸系統功能；
+// 確認參數無誤後，把旗標改為 1 即可實際呼叫。
+Declare Function GetTickCount Lib "kernel32" Alias "GetTickCount" () As Long
+允許呼叫 = 0
+TracePrint "已宣告 kernel32 的 GetTickCount（回傳系統開機至今的毫秒數）"
+If 允許呼叫 = 1 Then
+    毫秒 = GetTickCount()
+    TracePrint "GetTickCount = " & 毫秒
+Else
+    TracePrint "安全示範：只宣告未呼叫。呼叫寫法：毫秒 = GetTickCount()"
+End If
+TracePrint "提醒：API 參數型別寫錯可能讓腳本出錯，先查文件再呼叫"

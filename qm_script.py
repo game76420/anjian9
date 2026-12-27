@@ -16,6 +16,8 @@
 以利與原版按鍵精靈互通。
 """
 import base64
+import hashlib
+import hmac
 import io
 import os
 import re
@@ -44,6 +46,10 @@ __all__ = [
     "SYNTAX_OUTLINE_IGNORE", "COMMAND_ONLY_KEYWORDS",
     "highlight_spans", "outline_blocks",
     "parse_command_ini", "WHATSNEW_LATEST", "parse_whatsnew",
+    # 清單37C 命令庫加密（自有格式）/新版設定鍵
+    "QML_ENC_MAGIC", "is_encrypted_qml", "encrypt_qml_text",
+    "decrypt_qml_text", "encrypt_qml_file", "decrypt_qml_file",
+    "pack_sys_hotkey", "unpack_sys_hotkey",
 ]
 
 # ---------------------------------------------------------------- 鍵名表
@@ -302,7 +308,149 @@ def _cjk_score(text):
     return score
 
 
-def decode_text(data):
+# ---------------------------------------------------------------- 命令庫加密
+# 清單37C：新版（2014）「我的命令庫加密」功能對應。原版加密格式
+# 無證據，本復刻版採自有格式並明標：檔首 QM9PY-QML-ENC1，內容為
+# PBKDF2-HMAC-SHA256 衍生金鑰 + HMAC-SHA256 串流 XOR + MAC 驗證，
+# base64 文字存放。未設密碼時用內建金鑰（僅防直接檢視/誤改，
+# 不是安全加密，Import 可直接讀）；設密碼時須以 decrypt_qml_text
+# 帶密碼解密，或設環境變數 QM9_QML_PASSWORD 後 Import 才讀得到。
+# 與原版 2014 加密檔不互通（未解，見回報）。
+QML_ENC_MAGIC = "QM9PY-QML-ENC1"
+_QML_ENC_DEFAULT_KEY = "按鍵精靈9 Python復刻版命令庫自有格式金鑰 v1"
+
+
+def is_encrypted_qml(data):
+    """data（bytes/str）是否為本復刻版加密命令庫格式。"""
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data).lstrip(b"\xef\xbb\xbf \t\r\n") \
+            .startswith(QML_ENC_MAGIC.encode("ascii"))
+    return str(data or "").lstrip("\ufeff \t\r\n") \
+        .startswith(QML_ENC_MAGIC)
+
+
+def _qml_keystream(key, salt, length):
+    out, counter = bytearray(), 0
+    while len(out) < length:
+        out += hmac.new(key, salt + counter.to_bytes(4, "big"),
+                        hashlib.sha256).digest()
+        counter += 1
+    return bytes(out[:length])
+
+
+def encrypt_qml_text(text, password=""):
+    """命令庫文字 → 自有加密格式文字（明標非原版格式）。
+
+    password 空＝內建金鑰模式（Import 直接可讀、僅防直視）；
+    非空＝密碼模式（Import 需環境變數 QM9_QML_PASSWORD）。
+    """
+    plain = str(text or "").encode("utf-8")
+    salt = os.urandom(16)
+    secret = str(password or _QML_ENC_DEFAULT_KEY).encode("utf-8")
+    master = hashlib.pbkdf2_hmac("sha256", secret, salt, 60000)
+    enc_key = hmac.new(master, b"enc", hashlib.sha256).digest()
+    mac_key = hmac.new(master, b"mac", hashlib.sha256).digest()
+    stream = _qml_keystream(enc_key, salt, len(plain))
+    cipher = bytes(a ^ b for a, b in zip(plain, stream))
+    mode = "password" if password else "default"
+    mac = hmac.new(mac_key, mode.encode() + salt + cipher,
+                   hashlib.sha256).digest()
+    body = base64.b64encode(cipher).decode("ascii")
+    lines = [QML_ENC_MAGIC,
+             "// 本復刻版自有命令庫加密格式（非原版2014格式，"
+             "原版無法讀取）",
+             "Mode: " + mode,
+             "Salt: " + base64.b64encode(salt).decode("ascii"),
+             "MAC: " + base64.b64encode(mac).decode("ascii"),
+             "Data:"]
+    lines += [body[i:i + 76] for i in range(0, len(body), 76)] or [""]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def decrypt_qml_text(data, password=""):
+    """自有加密格式（bytes/str）→ 命令庫原文；密碼錯/格式壞
+    raise ValueError（繁體訊息）。非加密格式原樣回傳解碼文字。"""
+    if not is_encrypted_qml(data):
+        return data if isinstance(data, str) else _decode_plain(data)
+    text = data.decode("utf-8", "replace") \
+        if isinstance(data, (bytes, bytearray)) else str(data)
+    fields, body, in_data = {}, [], False
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        line = raw.strip()
+        if in_data:
+            if line:
+                body.append(line)
+        elif line == "Data:":
+            in_data = True
+        elif ":" in line and not line.startswith("//"):
+            key, value = line.split(":", 1)
+            fields[key.strip().lower()] = value.strip()
+    try:
+        salt = base64.b64decode(fields["salt"])
+        mac = base64.b64decode(fields["mac"])
+        cipher = base64.b64decode("".join(body))
+    except Exception:
+        raise ValueError("命令庫加密檔格式損壞，無法解密")
+    mode = fields.get("mode", "default")
+    secret_text = password or os.environ.get("QM9_QML_PASSWORD", "")
+    if mode == "password" and not secret_text:
+        raise ValueError("此命令庫以密碼加密：請先解密，或設定環境"
+                         "變數 QM9_QML_PASSWORD 後再 Import")
+    secret = str(secret_text or _QML_ENC_DEFAULT_KEY).encode("utf-8")
+    master = hashlib.pbkdf2_hmac("sha256", secret, salt, 60000)
+    mac_key = hmac.new(master, b"mac", hashlib.sha256).digest()
+    expect = hmac.new(mac_key, mode.encode() + salt + cipher,
+                      hashlib.sha256).digest()
+    if not hmac.compare_digest(mac, expect):
+        raise ValueError("命令庫解密失敗：密碼錯誤或檔案已被竄改")
+    enc_key = hmac.new(master, b"enc", hashlib.sha256).digest()
+    stream = _qml_keystream(enc_key, salt, len(cipher))
+    return bytes(a ^ b for a, b in zip(cipher, stream)) \
+        .decode("utf-8")
+
+
+def encrypt_qml_file(src, dst, password=""):
+    """讀命令庫檔（明文或已加密皆可）→ 加密寫到 dst，回傳 dst。"""
+    with open(src, "rb") as fh:
+        text = decode_text(fh.read())
+    folder = os.path.dirname(os.path.abspath(dst))
+    os.makedirs(folder, exist_ok=True)
+    with open(dst, "w", encoding="utf-8", newline="") as fh:
+        fh.write(encrypt_qml_text(text, password))
+    return str(dst)
+
+
+def decrypt_qml_file(src, dst, password=""):
+    """讀加密命令庫檔 → 明文寫到 dst（CP950 優先），回傳 dst。"""
+    with open(src, "rb") as fh:
+        text = decrypt_qml_text(fh.read(), password)
+    folder = os.path.dirname(os.path.abspath(dst))
+    os.makedirs(folder, exist_ok=True)
+    with open(dst, "wb") as fh:
+        fh.write(_encode_text(text))
+    return str(dst)
+
+
+def pack_sys_hotkey(vk, mod=0):
+    """[SysHokey] EnableAll/DisableAll 打包值（清單37C）。
+
+    新版 qmacro.ini 預填 EnableAll=393338、DisableAll=393337；
+    編碼無直接證據，推定低字=虛擬碼（122=F11/121=F10）、
+    高字=修飾位元（6=Ctrl+Shift，位元義同 StepOverHotkeyMod
+    4=Shift）。0＝未設定。"""
+    vk, mod = normalize_hotkey(vk, mod)
+    return vk + (mod << 16) if vk else 0
+
+
+def unpack_sys_hotkey(value):
+    """打包值 → (vk, mod)；非法/0 回 (0, 0)。編碼推定見上。"""
+    raw = _hotkey_int(value)
+    if not raw or raw < 0:
+        return (0, 0)
+    return normalize_hotkey(raw & 0xFFFF, (raw >> 16) & 0xFF)
+
+
+def _decode_plain(data):
     """bytes → str：UTF-8（含 BOM）優先，CP950/GBK 以常用字評分擇一。
 
     Step12F：原版範例為 CP950（Big5 擴充，含 ═ F9F9 等造字區）：
@@ -332,6 +480,15 @@ def decode_text(data):
     if candidates:
         return max(candidates, key=_cjk_score)
     return data.decode("cp950", errors="replace")
+
+
+def decode_text(data):
+    """bytes/str → str；清單37C：自有加密命令庫格式自動解密，
+    使引擎 Import 與 lib.命令庫.函數 直接可讀加密 .qml。
+    密碼模式未給密碼（環境變數 QM9_QML_PASSWORD）raise ValueError。"""
+    if is_encrypted_qml(data):
+        return decrypt_qml_text(data)
+    return _decode_plain(data)
 
 
 def _encode_text(text):
@@ -1144,7 +1301,20 @@ _QMACRO_PRUNE_DEFAULTS = {
                 "HotkeyMode": "0", "HotkeyBeep": "1",
                 "ProcessPriority": "2", "SystemLog": "0"},
     "SysHokey": {"StepInHotkey": "145", "StepInHotkeyMod": "0",
-                 "StepOverHotkey": "145", "StepOverHotkeyMod": "4"},
+                 "StepOverHotkey": "145", "StepOverHotkeyMod": "4",
+                 # 清單37C 新版 qmacro.ini 預填值（沒改不寫入）
+                 "EnableAll": "393338", "DisableAll": "393337"},
+    # 清單37C 新版 qmacro.ini 新增區段（值照新版隨附 ini）
+    "MacroGuide": {"IsHideGuide": "0"},
+    "PatchUpdate": {"PatchCheck": "0"},
+    "ToolBarPublishActionID": {"PublishActionID": "1"},
+    "EditScriptViewCodeColors": {
+        "EditScriptViewCodeColorType0": "000000",
+        "EditScriptViewCodeColorType1": "0000FF",
+        "EditScriptViewCodeColorType2": "008000",
+        "EditScriptViewCodeColorType3": "808080",
+        "EditScriptViewCodeColorType4": "316AC5",
+        "EditScriptViewCodeColorType5": "FFFFFF"},
     "EditWndStatus": {"DisableMacroEditPrompt": "0",
                       "DisableMacroSourcePrompt": "0",
                       "CurrentViewTab": "0", "LeftHelperTab": "0",
@@ -1158,7 +1328,8 @@ _QMACRO_PRUNE_DEFAULTS = {
         "SentenceColorType6": "A000A0", "SentenceColorType7": "0000FF",
         "SentenceColorType8": "0000FF", "SentenceColorType9": "A000A0",
         "SentenceColorType10": "A000A0",
-        "SentenceColorType11": "0066FF"},
+        "SentenceColorType11": "0066FF",
+        "SentenceColorType12": "FFFFFF"},
     QMACRO_CUSTOM_SECTION: {
         "minimize_on_run": "0", "show_guide": "1", "script_dir": "",
         "new_script_no_dialog": "0", "minimize_to_tray": "1",
@@ -1401,6 +1572,16 @@ def qmacro_hotkeys(data):
         if vk == 0 and str(raw_vk).strip() not in ("0", "0.0", ""):
             # 非法值（abc/負數/越界）退原版預設，不靜默變無熱鍵
             vk, mod = normalize_hotkey(defaults[section][key], raw_mod)
+        out[name] = (vk, mod, hotkey_name(vk, mod))
+    # 清單37C 新版 [SysHokey] EnableAll/DisableAll（打包值，
+    # 預填 393338/393337，編碼推定見 pack_sys_hotkey）；
+    # 缺鍵套新版預填、明寫 0＝無熱鍵。
+    for name, key, packed in (("enable_all", "EnableAll", 393338),
+                              ("disable_all", "DisableAll", 393337)):
+        raw = qmacro_get(data, "SysHokey", key, None)
+        if raw is None:
+            raw = qmacro_get(data, "SysHotkey", key, None)
+        vk, mod = unpack_sys_hotkey(packed if raw is None else raw)
         out[name] = (vk, mod, hotkey_name(vk, mod))
     return out
 

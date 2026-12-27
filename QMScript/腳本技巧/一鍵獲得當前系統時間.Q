@@ -23,7 +23,20 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：一鍵獲得當前系統時間
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "一鍵獲得當前系統時間"
+// 一鍵獲得當前系統時間
+// Now() 回傳完整日期時間，Date() 只有日期；
+// Year / Month / Day / Hour / Minute / Second 可拆出各部分，
+// Weekday 回傳星期幾（1 是星期日）。
+現在 = Now()
+TracePrint "完整時間：" & 現在
+TracePrint "日期：" & Year(現在) & "/" & Month(現在) & "/" & Day(現在)
+TracePrint "時刻：" & Hour(現在) & ":" & Minute(現在) & ":" & Second(現在)
+Select Case Weekday(現在)
+Case 1
+    TracePrint "今天是星期日"
+Case 7
+    TracePrint "今天是星期六"
+Case Else
+    TracePrint "今天是平日（星期" & (Weekday(現在) - 1) & "）"
+End Select
+MessageBox "現在時間：" & 現在

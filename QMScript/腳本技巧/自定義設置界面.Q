@@ -23,7 +23,16 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：自定義設置界面
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "自定義設置界面"
+// 自定義設置界面示範
+// 用 UserVar 定義設置項目，運行前會出現設置界面讓使用者填寫；
+// 下拉型用 DropList，文字與數值直接給預設值。
+// 進階的視覺化界面可在編輯器「界面」頁設計（QUI）。
+UserVar 使用者名稱="小明" "你的名字"
+UserVar 重複次數=3 "要顯示幾次"
+UserVar 速度=DropList{"慢速":"1000"|"中速":"500"|"快速":"100"}=1 "顯示間隔"
+TracePrint "使用者：" & 使用者名稱
+For i = 1 To 重複次數
+    TracePrint "第 " & i & " 次顯示，間隔 " & 速度 & " 毫秒"
+    Delay Clng(速度)
+Next
+TracePrint "自定義設置界面示範結束"

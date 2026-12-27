@@ -23,7 +23,19 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：加解密Encrypt插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "加解密Encrypt插件"
+// 加解密 Encrypt 插件示範
+// Plugin.Encrypt.Md5String 計算字串的 MD5 摘要，
+// Plugin.Encrypt.Md5File 計算檔案的 MD5，常用來比對內容
+// 是否被更動。本示範只計算字串與一個不存在的檔案。
+摘要 = Plugin.Encrypt.Md5String("anjian9")
+TracePrint "字串 anjian9 的 MD5：" & 摘要
+再算一次 = Plugin.Encrypt.Md5String("anjian9")
+If 摘要 = 再算一次 Then
+    TracePrint "相同內容算出的 MD5 相同，可用來驗證完整性"
+End If
+檔案摘要 = Plugin.Encrypt.Md5File("不存在的檔案.txt")
+If 檔案摘要 = "" Then
+    TracePrint "檔案不存在時 Md5File 回傳空字串"
+Else
+    TracePrint "檔案 MD5：" & 檔案摘要
+End If

@@ -23,7 +23,16 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：引用其他目錄下的插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "引用其他目錄下的插件"
+// 引用其他目錄下的插件說明（安全版）
+// 插件 DLL 預設放在 plugin 目錄；放在其他目錄時，
+// 要先確認路徑正確，必要時用 PutAttachment 把附件釋放出來。
+// 本復刻版不載入第三方 DLL，這裡示範如何檢查檔案是否存在，
+// 以及呼叫寫法（已註解，不會執行）。
+插件路徑 = "plugin\範例插件.dll"
+If Plugin.File.ExistFile(插件路徑) = 1 Then
+    TracePrint "找到插件檔案：" & 插件路徑
+Else
+    TracePrint "找不到 " & 插件路徑 & "，請先把 DLL 放到正確目錄"
+End If
+TracePrint "呼叫寫法範例（已註解）：結果 = Plugin.範例插件.某函數(參數)"
+TracePrint "提醒：插件名稱要與 DLL 提供的名稱一致，大小寫不分"

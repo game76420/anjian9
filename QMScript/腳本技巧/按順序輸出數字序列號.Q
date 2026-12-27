@@ -23,7 +23,17 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：按順序輸出數字序列號
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "按順序輸出數字序列號"
+// 按順序輸出數字序列號
+// 用 For 迴圈依序產生編號，再用 Right 補零對齊位數，
+// 例如 001、002、003……常用於批量命名或依序填表。
+起始 = 1
+結束 = 10
+For i = 起始 To 結束
+    編號 = Right("000" & i, 3)
+    TracePrint "序列號：" & 編號
+Next
+TracePrint "也可以加上前綴，例如："
+For i = 1 To 3
+    TracePrint "NO-" & Right("00" & i, 2)
+Next
+TracePrint "序列號輸出完成"

@@ -290,8 +290,10 @@ _VK_SCAN.update({
 class Backend:
     """自動化後端。Windows=真實 WinAPI；其他平台=Mock（記錄動作、假螢幕）。
 
-    H/S 硬件/超級模擬（Step13N 降級）：真硬件模擬需內核驅動（原版神盾
-    hknm_tmp.sys，見 README 神盾段），純 Python 做不到。本後端以
+    H/S 硬件/超級模擬（Step13N 降級）：真硬件模擬需內核驅動（原版
+    字串含 \\drivers\\mouclass.sys/kbdclass.sys，推定掛類別驅動；
+    hknm_tmp.sys 經清單26 查證為鍵盤熱鍵過濾驅動、非硬件模擬），
+    純 Python 做不到。本後端以
     SendInput 掃描碼模式（KEYEVENTF_SCANCODE、wVk=0）＋隨機延遲擬人化
     逼近：H=掃描碼＋小隨機延遲，S=掃描碼＋較大隨機延遲＋滑鼠路徑插值
     微抖（終點精確）。非真硬件，部分遊戲/反外掛仍可分辨，明標降級。
@@ -628,7 +630,17 @@ class Backend:
             self._record("key_down", vk)
         self._last_key = vk
         if self.is_windows:
-            self._key_event(vk, up=False, scan_mode=bool(sim))
+            # 清單29：H/S 優先原生掃描碼 SendInput（qm_native.dll），
+            # 不可用退回 ctypes 版；仍用戶態，非真硬體（需驅動）
+            done = None
+            if sim:
+                try:
+                    import qm_native
+                    done = qm_native.native_send_key_scan(vk, True)
+                except Exception:
+                    done = None
+            if not done:
+                self._key_event(vk, up=False, scan_mode=bool(sim))
 
     def key_up(self, vk, sim=0):
         vk = _safe_int(vk, 0)
@@ -641,7 +653,15 @@ class Backend:
         else:
             self._record("key_up", vk)
         if self.is_windows:
-            self._key_event(vk, up=True, scan_mode=bool(sim))
+            done = None
+            if sim:
+                try:
+                    import qm_native
+                    done = qm_native.native_send_key_scan(vk, False)
+                except Exception:
+                    done = None
+            if not done:
+                self._key_event(vk, up=True, scan_mode=bool(sim))
 
     def key_press(self, vk, count=1, sim=0):
         vk = _safe_int(vk, 0)
@@ -1087,8 +1107,13 @@ class Backend:
                             ("rcCaret", wintypes.RECT)]
             gti = GUITHREADINFO()
             gti.cbSize = ctypes.sizeof(gti)
-            if self._user32.GetGUIThreadInfo(tid, ctypes.byref(gti)) and gti.hwndFocus:
-                return int(gti.hwndFocus)
+            # 清單35：原版 Window.dll 0x10001d70 順序
+            # hwndFocus -> hwndActive -> 前景窗口（證實）。
+            if self._user32.GetGUIThreadInfo(tid, ctypes.byref(gti)):
+                if gti.hwndFocus:
+                    return int(gti.hwndFocus)
+                if gti.hwndActive:
+                    return int(gti.hwndActive)
             return int(fg)
         return self._fake_foreground
 
@@ -1098,13 +1123,16 @@ class Backend:
             return 1 if self._user32.ShowWindow(_safe_int(hwnd, 0), cmd) else 0
         info = self._fake(hwnd)
         if info is not None:
-            info["visible"] = cmd not in (0, 6)  # SW_HIDE=0, SW_MINIMIZE=6
+            info["visible"] = cmd not in (0, 2, 6)  # SW_HIDE/SW_SHOWMINIMIZED/SW_MINIMIZE
         return 1 if info else 0
 
     def window_active(self, hwnd):
         self._record("window_active", _safe_int(hwnd, 0))
         if self.is_windows:
-            self._user32.ShowWindow(_safe_int(hwnd, 0), 9)  # SW_RESTORE
+            # 清單35：原版 Active 無 ShowWindow，IsWindow 否回 0，
+            # 否則回 SetForegroundWindow BOOL（證實）。
+            if not self._user32.IsWindow(_safe_int(hwnd, 0)):
+                return 0
             return 1 if self._user32.SetForegroundWindow(_safe_int(hwnd, 0)) else 0
         self._fake_foreground = _safe_int(hwnd, 0)
         return 1 if self._fake(hwnd) else 0
@@ -1138,7 +1166,7 @@ class Backend:
         return self._show_window(hwnd, 3, "window_max")      # SW_MAXIMIZE
 
     def window_min(self, hwnd):
-        return self._show_window(hwnd, 6, "window_min")      # SW_MINIMIZE
+        return self._show_window(hwnd, 2, "window_min")      # SW_SHOWMINIMIZED（清單35 原版證實，非 SW_MINIMIZE=6）
 
     def window_restore(self, hwnd):
         return self._show_window(hwnd, 9, "window_restore")  # SW_RESTORE
@@ -1379,6 +1407,15 @@ class Backend:
                 return (0, 0, b"")
             x1, y1, x2, y2 = info["client"]
             return self.capture_region(x1, y1, x2 - 1, y2 - 1)
+        # 清單29：優先原生背景截圖（PrintWindow PW_RENDERFULLCONTENT
+        # + BitBlt 退回，qm_native.dll），不可用走下方 ctypes 版
+        try:
+            import qm_native
+            cap = qm_native.native_capture_window(_safe_int(hwnd, 0))
+            if cap is not None:
+                return cap
+        except Exception:
+            pass
         user32, gdi32 = self._user32, self._gdi32
         rect = wintypes.RECT()
         user32.GetClientRect(_safe_int(hwnd, 0), ctypes.byref(rect))
@@ -1474,7 +1511,7 @@ class Backend:
         finally:
             user32.CloseClipboard()
 
-    def beep(self, freq=800, dur=200):
+    def beep(self, freq=700, dur=150):  # 清單33C：原版 MessageNotify 型別0 Beep(700,150)
         freq, dur = _safe_int(freq, 0), _safe_int(dur, -1)
         self._record("beep", freq, dur)
         # 清單8：Beep 頻率須 37~32767Hz、時長不可負（Win32 Beep

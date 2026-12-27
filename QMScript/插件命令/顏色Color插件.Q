@@ -23,7 +23,16 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：顏色Color插件
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "顏色Color插件"
+// 顏色 Color 插件示範（唯讀）
+// 顏色以 BGR 十六進位字串表示，例如 "0000FF" 是紅色。
+// ColorToRGB 把顏色拆成 R、G、B 三個分量；
+// GetRGB 反過來把分量合成顏色；FindMutiColor 多點找色，
+// 結果是 "X|Y" 字串，找不到時是 "-1|-1"。
+Call Plugin.Color.ColorToRGB("0000FF", 紅, 綠, 藍)
+TracePrint "0000FF 拆解：R=" & 紅 & " G=" & 綠 & " B=" & 藍
+合成 = Plugin.Color.GetRGB(255, 0, 0)
+TracePrint "GetRGB(255, 0, 0) 合成：" & 合成
+GetCursorPos 滑鼠X, 滑鼠Y
+TracePrint "滑鼠位置 (" & 滑鼠X & "," & 滑鼠Y & ") 的顏色：" & Plugin.Color.GetPixelColor(滑鼠X, 滑鼠Y)
+結果 = Plugin.Color.FindMutiColor(0, 0, 200, 200, "0000FF", "0|0|0000FF", 0.9)
+TracePrint "多點找色結果：" & 結果 & "（-1|-1 表示沒找到）"

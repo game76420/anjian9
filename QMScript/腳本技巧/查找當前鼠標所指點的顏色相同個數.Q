@@ -23,7 +23,16 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：查找當前鼠標所指點的顏色相同個數
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "查找當前鼠標所指點的顏色相同個數"
+// 查找當前鼠標所指點的顏色相同個數（唯讀）
+// 先取得滑鼠所在點的顏色，再用 CountColor 統計周圍區域內
+// 相同顏色的點數，可粗略判斷該色塊的大小。
+// 全程只讀取螢幕，不移動滑鼠。
+GetCursorPos 滑鼠X, 滑鼠Y
+顏色 = GetPixelColor(滑鼠X, 滑鼠Y)
+TracePrint "滑鼠位置 (" & 滑鼠X & "," & 滑鼠Y & ")，顏色 " & 顏色
+數量 = Plugin.Color.CountColor(滑鼠X - 50, 滑鼠Y - 50, 滑鼠X + 50, 滑鼠Y + 50, 顏色, 0.9)
+If 數量 < 0 Then
+    TracePrint "此環境無法統計相同顏色個數（CountColor 回傳 " & 數量 & "）"
+Else
+    TracePrint "周圍 100x100 區域內，相同顏色的點共 " & 數量 & " 個"
+End If

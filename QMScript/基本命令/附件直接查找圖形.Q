@@ -23,7 +23,17 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：附件直接查找圖形
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "附件直接查找圖形"
+// 附件直接查找圖形示範
+// 把 BMP 圖片加入腳本附件後，FindPic 可直接用附件檔名找圖，
+// 不必另外準備圖片路徑；找到時 intX、intY 為圖片左上角座標，
+// 找不到時兩者都是 -1。
+// 本示範附件裡沒有範例圖，所以結果會是「找不到」，屬正常現象；
+// 使用前請先在編輯器把「範例圖.bmp」加入附件。
+FindPic 0, 0, 1024, 768, "範例圖.bmp", 0.9, intX, intY
+If intX > -1 Then
+    TracePrint "找到圖片，座標 " & intX & "," & intY
+    // 需要點擊時再寫：MoveTo intX, intY 之後 LeftClick 1
+Else
+    TracePrint "沒有找到範例圖（請確認圖片已加入附件、檔名正確）"
+End If
+TracePrint "相似度 0.9 表示九成相似即可，數值越小越寬鬆"

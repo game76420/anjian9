@@ -23,7 +23,26 @@ SetupOCXFile=
 [Comment]
 
 [Script]
-// 範例腳本：多種循環體演示
-// Step14 依原版影片4的描述與熱鍵建立；原版本文未取得，
-// 以下為佔位說明（推定），請自行改寫。預設 Enable=0 不勾選。
-TracePrint "多種循環體演示"
+// 多種循環體演示：For / While / Do...Loop / For Each
+// 四種寫法都能重複執行，差別在判斷時機與適用情境。
+TracePrint "--- For：次數已知時最方便 ---"
+For i = 1 To 3
+    TracePrint "For 第 " & i & " 次"
+Next
+TracePrint "--- While：條件成立才繼續（先判斷）---"
+i = 1
+While i <= 3
+    TracePrint "While 第 " & i & " 次"
+    i = i + 1
+Wend
+TracePrint "--- Do...Loop While：先做一次再判斷 ---"
+i = 1
+Do
+    TracePrint "Do 第 " & i & " 次"
+    i = i + 1
+Loop While i <= 3
+TracePrint "--- For Each：逐一取出陣列元素 ---"
+For Each 水果 In Array("蘋果", "香蕉", "橘子")
+    TracePrint "水果：" & 水果
+Next
+TracePrint "多種循環體演示結束"

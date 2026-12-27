@@ -115,6 +115,42 @@ def _safe_int(value, fallback=0):
         return fallback
 
 
+def normalize_elf_type(value):
+    """小精靈三型正規化（清單44）：英文常數/MyMacroType 索引/
+    中文全稱皆可；索引 0/1/2=免費/會員/商業為推定（STRING
+    62018 三行序），未知回空字串不編造。"""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return {0: "free", 1: "member", 2: "commerce"}.get(value, "")
+    text = str(value or "").strip()
+    if text in ("free", "member", "commerce"):
+        return text
+    if text in ("0", "1", "2"):
+        return {"0": "free", "1": "member", "2": "commerce"}[text]
+    for prefix, canonical in (("免費型", "free"), ("免费型", "free"),
+                              ("會員型", "member"), ("会员型", "member"),
+                              ("商業型", "commerce"), ("商业型", "commerce")):
+        if text.startswith(prefix):
+            return canonical
+    return ""
+
+
+def elf_type_index(value):
+    """MyMacroType 方案索引（順序對應推定）；未知回 0。"""
+    return {"free": 0, "member": 1, "commerce": 2}.get(
+        normalize_elf_type(value), 0)
+
+
+def truthy_setting(value):
+    """ini/extra 開關正規化：1/True/"1"/"true" 為真。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def center_window(win, parent=None):
     win.update_idletasks()
     w, h = win.winfo_width(), win.winfo_height()
@@ -4953,6 +4989,104 @@ class PickerWindow(tk.Toplevel):
 
 
 # ---------------------------------------------------------------- 錄製腳本
+# 清單37B：新版（2014.02）錄製暫停/繼續＋錄製熱鍵自訂。證據
+# anjian9_evidence/newver/REPORT.md 第7項：STRING 190-194
+# 「开始录制/暂停录制/停止录制/保存录制/继续录制」（繁中對應如下）。
+# 熱鍵預設值無新版證據：開始/停止沿用舊版 ScrollLock 開關
+# （STRING 61896/61897，同一鍵切換），暫停/保存/繼續預設無熱鍵，
+# 皆為推定；自訂值存 qmacro.ini [QM9Python]（清單18 唯一設定檔、
+# 自創鍵區段，既有機制），等於預設時修剪不寫。
+RECORD_HOTKEY_ACTIONS = (
+    ("start", "開始錄製", 190),
+    ("pause", "暫停錄製", 191),
+    ("stop", "停止錄製", 192),
+    ("save", "保存錄製", 193),
+    ("resume", "繼續錄製", 194),
+)
+RECORD_HOTKEY_DEFAULTS = {
+    "start": (145, 0),    # ScrollLock（舊版 STRING 61896）
+    "pause": (0, 0),
+    "stop": (145, 0),     # ScrollLock（舊版 STRING 61897，同鍵切換）
+    "save": (0, 0),
+    "resume": (0, 0),
+}
+RECORD_HOTKEY_SECTION = "QM9Python"   # 同 qm_script.QMACRO_CUSTOM_SECTION
+
+
+def _record_hotkey_pair(vk, mod):
+    vk = _safe_int(vk, 0)
+    if vk < 0:
+        vk = 0
+    return vk, _safe_int(mod, 0) & 7
+
+
+def record_hotkeys_from_data(data):
+    """qmacro.ini 資料 dict → {action: (vk, mod)}（缺鍵/壞值用預設）。"""
+    items = {}
+    for sec, sec_items in (data or {}).items():
+        if str(sec).lower() == RECORD_HOTKEY_SECTION.lower():
+            items = {str(k).lower(): v for k, v in (sec_items or {}).items()}
+    hotkeys = {}
+    for action, _label, _sid in RECORD_HOTKEY_ACTIONS:
+        default = RECORD_HOTKEY_DEFAULTS[action]
+        vk = items.get("record_hotkey_%s_vk" % action)
+        mod = items.get("record_hotkey_%s_mod" % action)
+        hotkeys[action] = _record_hotkey_pair(
+            default[0] if vk is None else vk,
+            default[1] if mod is None else mod)
+    return hotkeys
+
+
+def record_hotkeys_to_data(data, hotkeys):
+    """把錄製熱鍵寫回 qmacro.ini 資料 dict（回傳新 dict，不改原資料）。
+
+    等於預設的動作移除鍵（清單18 懶寫入：全預設不產生設定）；
+    其他區段/鍵原樣保留。"""
+    out = {sec: dict(items or {}) for sec, items in (data or {}).items()}
+    section = None
+    for sec in out:
+        if str(sec).lower() == RECORD_HOTKEY_SECTION.lower():
+            section = sec
+            break
+    if section is None:
+        section = RECORD_HOTKEY_SECTION
+        out[section] = {}
+    for action, _label, _sid in RECORD_HOTKEY_ACTIONS:
+        vk, mod = _record_hotkey_pair(*(hotkeys or {}).get(
+            action, RECORD_HOTKEY_DEFAULTS[action]))
+        for key, value, default in (
+                ("record_hotkey_%s_vk" % action, vk,
+                 RECORD_HOTKEY_DEFAULTS[action][0]),
+                ("record_hotkey_%s_mod" % action, mod,
+                 RECORD_HOTKEY_DEFAULTS[action][1])):
+            for old in [k for k in out[section]
+                        if str(k).lower() == key]:
+                del out[section][old]
+            if value != default:
+                out[section][key] = str(value)
+    if not out[section]:
+        del out[section]
+    return out
+
+
+def record_hotkey_actions(hotkeys, vk, mod):
+    """按下 (vk, mod) 命中的錄製動作 tuple（同鍵綁多動作時全回傳，
+    由呼叫端依錄製狀態挑選，如 ScrollLock 同綁開始/停止切換）。"""
+    vk, mod = _record_hotkey_pair(vk, mod)
+    if not vk:
+        return ()
+    return tuple(action for action, _label, _sid in RECORD_HOTKEY_ACTIONS
+                 if _record_hotkey_pair(*(hotkeys or {}).get(
+                     action, RECORD_HOTKEY_DEFAULTS[action])) == (vk, mod))
+
+
+def record_hotkey_vks(hotkeys):
+    """已綁定錄製熱鍵的 vk 集合（轉碼時排除，不錄入腳本）。"""
+    return {_record_hotkey_pair(*(hotkeys or {}).get(
+        action, RECORD_HOTKEY_DEFAULTS[action]))[0]
+        for action, _label, _sid in RECORD_HOTKEY_ACTIONS} - {0}
+
+
 class RecorderWindow(tk.Toplevel):
     """錄製滑鼠/鍵盤操作，產生按鍵精靈腳本文字。"""
 
@@ -4966,6 +5100,13 @@ class RecorderWindow(tk.Toplevel):
         self.on_done = on_done
         self.recorder = None
         self.recording = False
+        # 清單37B：暫停/繼續（STRING 191/194）；暫停期間事件丟棄，
+        # 暫停時長以 _time_offset 扣除，免繼續後產生巨大 Delay。
+        self.paused = False
+        self._pause_started = None
+        self._time_offset = 0.0
+        self._held_mods = set()      # hook 事件追蹤的修飾鍵 vk
+        self.record_hotkeys = self._load_record_hotkeys()
         self._events = []
         self._last_time = None
         self.geometry("360x190")  # Step14I 原圖工具列327x92,保留狀態/文字區的緊湊版
@@ -4995,6 +5136,12 @@ class RecorderWindow(tk.Toplevel):
             bg="#f3f3f3", activebackground="#c8dcee", relief="flat", bd=0,
             cursor="hand2", command=self._stop, state="disabled", disabledforeground="#0000c8")  # 截圖停止鈕閒置仍藍色方塊
         self.stop_btn.pack(side="left", padx=2)
+        # 清單37B：暫停/繼續鈕（STRING 191/194，圖示字元為推定）
+        self.pause_btn = tk.Button(
+            bar, text="❚❚", font=("微軟正黑體", 12), fg="#000080",
+            bg="#f3f3f3", activebackground="#c8dcee", relief="flat", bd=0,
+            cursor="hand2", command=self._pause_toggle, state="disabled")
+        self.pause_btn.pack(side="left", padx=2)
         _save_img = _icon("save", master=self)
         self.save_btn = tk.Button(
             bar, image=_save_img, text="" if _save_img is not None else "存",
@@ -5015,15 +5162,16 @@ class RecorderWindow(tk.Toplevel):
         self.toolbar_status.pack(side="left")
         # 提示文字（STRING 61893/61894/61895）
         for _btn, _tip in ((self.start_btn, "開始錄製"),
+                           (self.pause_btn, "暫停錄製"),
                            (self.stop_btn, "停止錄製"),
                            (self.save_btn, "保存已經錄製的動作，退出錄製模式")):
             _btn.bind("<Enter>", lambda _e, t=_tip: self.status.configure(text=t))
 
-        # STRING 61896 原文（含第二句）
+        # STRING 61896 原文（含第二句）；開始熱鍵自訂後顯示自訂鍵名
         self.status = tk.Label(
             self, font=FONT_SMALL, fg="#333333", bg="#f3f3f3", wraplength=340,  # Step15B
             justify="left",
-            text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製\n"
+            text=self._start_hint() + "\n"
                  "錄製過程中，您可以隨意拖動這個視窗")
         self.status.pack(anchor="w", padx=10)
         self.text = tk.Text(self, font=CODE_FONT, bg="white", relief="sunken",
@@ -5038,7 +5186,161 @@ class RecorderWindow(tk.Toplevel):
             add="+")  # Step15B 狀態隨寬換行
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Scroll_Lock>", self._toggle_record)
+        # 清單37B：自訂錄製熱鍵（視窗有焦點時；錄製中另由 hook
+        # 事件全域攔截，見 _on_event。未錄製且焦點在其他視窗時
+        # 開始熱鍵不全域生效，與舊版 ScrollLock 行為一致，降級明標）
+        self.bind("<KeyPress>", self._record_hotkey_key, add="+")
         center_window(self, parent)
+
+    # ------------------------------------------------ 清單37B 錄製熱鍵
+    def _qmacro_path(self):
+        if getattr(sys, "frozen", False):
+            base = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            base = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(base, "qmacro.ini")
+
+    def _load_record_hotkeys(self):
+        try:
+            from qm_script import load_qmacro_ini, migrate_legacy_qmacro_py
+            migrate_legacy_qmacro_py(self._qmacro_path())
+            return record_hotkeys_from_data(
+                load_qmacro_ini(self._qmacro_path()))
+        except Exception:
+            return dict(RECORD_HOTKEY_DEFAULTS)
+
+    def _save_record_hotkeys(self, hotkeys):
+        """寫 qmacro.ini [QM9Python]（既有 load/save 機制，保留其他鍵）。"""
+        from qm_script import load_qmacro_ini, save_qmacro_ini
+        path = self._qmacro_path()
+        save_qmacro_ini(path, record_hotkeys_to_data(
+            load_qmacro_ini(path), hotkeys))
+        self.record_hotkeys = {action: _record_hotkey_pair(*pair)
+                               for action, pair in hotkeys.items()}
+        return self.record_hotkeys
+
+    def _start_hint(self):
+        vk, mod = self.record_hotkeys.get(
+            "start", RECORD_HOTKEY_DEFAULTS["start"])
+        if not vk:
+            return "請點擊這個按鈕開始錄製"
+        return "請點擊這個按鈕，或者按%s鍵開始錄製" % hotkey_display(vk, mod)
+
+    def _record_hotkey_key(self, event):
+        """錄製視窗焦點內的自訂熱鍵（hook 未啟動時靠此路徑）。"""
+        if event.keysym in _MODIFIER_KEYSYMS:
+            return None
+        vk = _KEYSYM_VK.get(event.keysym)
+        if vk is None and len(event.keysym) == 1:
+            vk = ord(event.keysym.upper())
+        if vk is None:
+            return None
+        state = event.state or 0
+        mod = ((4 if state & 0x0001 else 0) | (2 if state & 0x0004 else 0)
+               | (1 if state & 0x20000 or state & 0x0008 else 0))
+        actions = record_hotkey_actions(self.record_hotkeys, vk, mod)
+        if not actions:
+            return None
+        self._record_hotkey_action(actions)
+        return "break"
+
+    def _record_hotkey_action(self, actions):
+        """依錄製狀態執行熱鍵動作；同鍵多綁定時：未錄製優先開始，
+        錄製中優先停止，其次暫停/繼續，最後保存。350ms 防重複
+        （hook 與視窗綁定可能同時觸發，同清單19）。"""
+        now = time.monotonic()
+        if now - getattr(self, "_last_hotkey_at", 0) < 0.35:
+            return None
+        self._last_hotkey_at = now
+        actions = tuple(actions or ())
+        if not self.recording:
+            if "start" in actions:
+                self._start()
+                return "start"
+            if "save" in actions:
+                self._save_and_close()
+                return "save"
+            return None
+        if "stop" in actions and "start" not in actions:
+            self._stop()
+            return "stop"
+        if "stop" in actions and "start" in actions:
+            self._stop()      # 同鍵開始/停止＝舊版 ScrollLock 切換
+            return "stop"
+        if "pause" in actions or "resume" in actions:
+            if self.paused and ("resume" in actions or "pause" in actions):
+                self._resume()
+                return "resume"
+            if not self.paused and "pause" in actions:
+                self._pause()
+                return "pause"
+            return None
+        if "save" in actions:
+            self._save_and_close()
+            return "save"
+        if "start" in actions:
+            self.status.configure(
+                text="已在錄製中，請按停止錄製熱鍵或停止鈕結束。")
+        return None
+
+    def _record_hotkey_settings(self):
+        """錄製熱鍵自訂窗（STRING 190-194 五動作，HotkeyCapture 擷取）。"""
+        win = tk.Toplevel(self)
+        win.title("錄製熱鍵設置")
+        win.configure(bg=COLOR_BG)
+        win.transient(self)
+        win.resizable(False, False)
+        tk.Label(win, text="點按鈕後按下要綁定的熱鍵，✕ 清除（無熱鍵）。\n"
+                           "開始/停止可綁同一鍵切換（預設 ScrollLock）。",
+                 font=FONT_SMALL, bg=COLOR_BG, justify="left").grid(
+            row=0, column=0, columnspan=2, padx=12, pady=(10, 6),
+            sticky="w")
+        captures = {}
+        for row, (action, label, sid) in enumerate(
+                RECORD_HOTKEY_ACTIONS, start=1):
+            tk.Label(win, text="%s：" % label, font=FONT,
+                     bg=COLOR_BG).grid(row=row, column=0, padx=(12, 4),
+                                        pady=3, sticky="e")
+            vk, mod = self.record_hotkeys.get(
+                action, RECORD_HOTKEY_DEFAULTS[action])
+            cap = HotkeyCapture(win, vk, mod, width=16)
+            cap.grid(row=row, column=1, padx=(0, 12), pady=3, sticky="w")
+            captures[action] = cap
+        btns = tk.Frame(win, bg=COLOR_BG)
+        btns.grid(row=len(RECORD_HOTKEY_ACTIONS) + 1, column=0,
+                  columnspan=2, pady=(8, 10))
+
+        def _reset():
+            for action, cap in captures.items():
+                cap.set(*RECORD_HOTKEY_DEFAULTS[action])
+
+        def _ok():
+            hotkeys = {action: cap.get()
+                       for action, cap in captures.items()}
+            try:
+                self._save_record_hotkeys(hotkeys)
+            except Exception as exc:
+                messagebox.showerror("錄製熱鍵設置",
+                                     "保存失敗：%s" % exc, parent=win)
+                return
+            if not self.recording:
+                self.status.configure(
+                    text=self._start_hint() + "\n"
+                         "錄製過程中，您可以隨意拖動這個視窗")
+                self._set_toolbar_text("紅色按鈕開始錄製")
+            else:
+                self.status.configure(text="錄製熱鍵已保存。")
+            win.destroy()
+
+        ttk.Button(btns, text="恢復預設", command=_reset).pack(
+            side="left", padx=4)
+        ttk.Button(btns, text="確定", command=_ok).pack(side="left", padx=4)
+        ttk.Button(btns, text="取消", command=win.destroy).pack(
+            side="left", padx=4)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        center_window(win, self)
+        win.grab_set()
+        return win
 
     def _recorder_tools_menu(self):
         """工具圖示下拉：MENU 159 三勾選 + 保留功能。"""
@@ -5050,6 +5352,14 @@ class RecorderWindow(tk.Toplevel):
                           ("記錄滑鼠移動軌跡", self.opt_move),
                           ("記錄延時", self.opt_delay)):
             menu.add_checkbutton(label=text, variable=var)
+        menu.add_separator()
+        # 清單37B：暫停/繼續（STRING 191/194）＋熱鍵自訂
+        menu.add_command(
+            label="繼續錄製" if self.paused else "暫停錄製",
+            command=self._pause_toggle,
+            state="normal" if self.recording else "disabled")
+        menu.add_command(label="錄製熱鍵設置...",
+                         command=self._record_hotkey_settings)
         menu.add_separator()
         menu.add_command(label="清空", command=self._clear)
         menu.add_command(label="複製腳本", command=self._copy)
@@ -5081,6 +5391,10 @@ class RecorderWindow(tk.Toplevel):
             return
         self._events = []
         self._last_time = None
+        self.paused = False
+        self._pause_started = None
+        self._time_offset = 0.0
+        self._held_mods = set()
         self._inserted = False  # 重新錄製後保存須再插入（舊版旗標殘留）
         self.text.delete("1.0", "end")
         try:
@@ -5097,13 +5411,21 @@ class RecorderWindow(tk.Toplevel):
                 pass
             self.recorder = None
             self.recording = False
+            self.paused = False
+            self.pause_btn.configure(state="disabled", text="❚❚")
             messagebox.showerror("錄製鍵盤滑鼠動作",
                                  "啟動錄製失敗：%s" % exc, parent=self)
             return
         self.recording = True
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
-        self.status.configure(text="請點擊這個按鈕，或者再次按ScrollLock鍵停止錄製")
+        self.pause_btn.configure(state="normal", text="❚❚")
+        _stop_vk, _stop_mod = self.record_hotkeys.get(
+            "stop", RECORD_HOTKEY_DEFAULTS["stop"])
+        self.status.configure(
+            text="請點擊這個按鈕，或者再次按%s鍵停止錄製"
+                 % hotkey_display(_stop_vk, _stop_mod) if _stop_vk
+            else "錄製中，請點擊停止按鈕停止錄製")
         # 工具列文字錄製中變化無 STRING 證據，「藍色按鈕停止錄製」為推定
         # （對照 DIALOG 167 初始「紅色按鈕開始錄製」+ STRING 61894）
         self._set_toolbar_text("藍色按鈕停止錄製")
@@ -5121,8 +5443,11 @@ class RecorderWindow(tk.Toplevel):
                 pass
             self.recorder = None
         self.recording = False
+        self.paused = False
+        self._pause_started = None
         self.start_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
+        self.pause_btn.configure(state="disabled", text="❚❚")
         code = self._events_to_code()
         self.text.delete("1.0", "end")
         self.text.insert("1.0", code)
@@ -5135,19 +5460,47 @@ class RecorderWindow(tk.Toplevel):
                  % len(self._events))
         self._set_toolbar_text("%d個動作已錄製" % len(self._events))  # STRING 61901
 
+    # ------------------------------------------------ 清單37B 暫停/繼續
+    def _pause(self):
+        """暫停錄製（STRING 191）：hook 續跑但事件丟棄（熱鍵除外）。"""
+        if not self.recording or self.paused:
+            return False
+        self.paused = True
+        self._pause_started = time.time()
+        self.pause_btn.configure(text="▶")
+        self._set_toolbar_text("已暫停錄製")
+        self.status.configure(
+            text="已暫停錄製（%d個動作），按繼續鈕或繼續錄製熱鍵繼續，"
+                 "或按停止鈕結束。" % len(self._events))
+        return True
+
+    def _resume(self):
+        """繼續錄製（STRING 194）：扣除暫停時長，Delay 不含暫停。"""
+        if not self.recording or not self.paused:
+            return False
+        if self._pause_started is not None:
+            self._time_offset += max(0.0, time.time() - self._pause_started)
+        self._pause_started = None
+        self.paused = False
+        self.pause_btn.configure(text="❚❚")
+        self._set_toolbar_text("藍色按鈕停止錄製")
+        self.status.configure(text="繼續錄製中，按停止鈕或停止錄製熱鍵結束。")
+        return True
+
+    def _pause_toggle(self):
+        if not self.recording:
+            self.status.configure(text="尚未開始錄製，無法暫停。")
+            return False
+        return self._resume() if self.paused else self._pause()
+
     def _toggle_record(self, _event=None):
         # STRING 61896/61897：按ScrollLock鍵開始/停止錄製
-        # 清單19：hook 事件與視窗 <Scroll_Lock> 綁定可能同時觸發
-        # （錄製視窗有焦點時），350ms 內只切換一次，免停了又開。
-        import time as _time
-        now = _time.monotonic()
-        if now - getattr(self, "_last_toggle_at", 0) < 0.35:
+        # 清單37B：開始/停止熱鍵已自訂離開 ScrollLock 時，此鍵不再
+        # 切換（交 _record_hotkey_key/_on_event 依自訂綁定處理）。
+        actions = record_hotkey_actions(self.record_hotkeys, 145, 0)
+        if not actions:
             return
-        self._last_toggle_at = now
-        if self.recording:
-            self._stop()
-        else:
-            self._start()
+        self._record_hotkey_action(actions)
 
     def _save_and_close(self):
         """保存已經錄製的動作，退出錄製模式（STRING 61895）。"""
@@ -5198,8 +5551,9 @@ class RecorderWindow(tk.Toplevel):
             self._events = []
             self.text.delete("1.0", "end")
             self.status.configure(
-                text="已清空已錄製動作，仍在錄製中，"
-                     "按 ScrollLock 或停止鈕結束。")
+                text="已清空已錄製動作，%s，"
+                     "按停止錄製熱鍵或停止鈕結束。"
+                     % ("仍在暫停中" if self.paused else "仍在錄製中"))
             return
         if (self._events or self.text.get("1.0", "end").strip()) and \
                 not messagebox.askyesno(
@@ -5209,7 +5563,7 @@ class RecorderWindow(tk.Toplevel):
         self.text.delete("1.0", "end")
         self._events = []
         self.status.configure(
-            text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製\n"
+            text=self._start_hint() + "\n"
                  "錄製過程中，您可以隨意拖動這個視窗")
         self._set_toolbar_text("紅色按鈕開始錄製")  # DIALOG 167
 
@@ -5220,7 +5574,7 @@ class RecorderWindow(tk.Toplevel):
             return
         code = self.text.get("1.0", "end").strip()
         if not code:
-            self.status.configure(text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製")
+            self.status.configure(text=self._start_hint())
             return
         self.clipboard_clear()
         self.clipboard_append(code)
@@ -5233,7 +5587,7 @@ class RecorderWindow(tk.Toplevel):
             return
         code = self.text.get("1.0", "end").strip()
         if not code:
-            self.status.configure(text="請點擊這個按鈕，或者按ScrollLock鍵開始錄製")
+            self.status.configure(text=self._start_hint())
             return
         if self.on_done:
             self.on_done(code + "\n")
@@ -5253,22 +5607,56 @@ class RecorderWindow(tk.Toplevel):
             return  # 異常事件原 dict(event) 在 hook 執行緒崩潰
         event = dict(event)
         event.setdefault("time", time.time())
-        # 清單19：錄製中按 ScrollLock 停止（STRING 61897）。舊版
-        # 只綁錄製視窗 <Scroll_Lock>，焦點在遊戲/其他視窗時按
-        # ScrollLock 停不了錄製（事件只被收集後在轉碼排除）。
-        # 現由 hook 事件切回主執行緒停止；ScrollLock 本身不錄入。
-        # Esc 不在此攔截：錄製中按 Esc 照常錄成 KeyPress "Esc"
-        # （停止錄製鍵是 ScrollLock，非 Esc，原版 STRING 證據）。
-        if event.get("type") == "key_down" and \
-                _safe_int(event.get("vk", event.get("key", 0)), 0) == 145:
-            try:
-                self.after(0, self._toggle_record)
-            except Exception:
-                pass
-            return
+        # 清單19：錄製中按 ScrollLock 停止（STRING 61897），由 hook
+        # 事件切回主執行緒；熱鍵本身不錄入。Esc 不攔截（照常錄成
+        # KeyPress "Esc"），除非使用者把錄製熱鍵自訂為 Esc。
+        # 清單37B：泛化為自訂錄製熱鍵（暫停/繼續/停止/保存）；
+        # 修飾鍵狀態由 hook 事件追蹤，組合鍵亦可命中。暫停期間
+        # 一般事件丟棄，只放行熱鍵。
+        kind = event.get("type")
+        vk = _safe_int(event.get("vk", event.get("key", 0)), 0) \
+            if kind in ("key_down", "key_up") else 0
+        if kind == "key_down" and vk in (16, 17, 18, 160, 161, 162,
+                                         163, 164, 165):
+            self._held_mods.add(vk)
+        elif kind == "key_up":
+            self._held_mods.discard(vk)
+        if kind == "key_down" and vk:
+            mod = ((4 if self._held_mods & {16, 160, 161} else 0)
+                   | (2 if self._held_mods & {17, 162, 163} else 0)
+                   | (1 if self._held_mods & {18, 164, 165} else 0))
+            # 主鍵本身是修飾鍵時不把自己算進組合
+            if vk in (16, 160, 161):
+                mod &= ~4
+            elif vk in (17, 162, 163):
+                mod &= ~2
+            elif vk in (18, 164, 165):
+                mod &= ~1
+            actions = record_hotkey_actions(self.record_hotkeys, vk, mod)
+            if actions:
+                # 組合鍵的修飾鍵按下事件已先錄入，移除尾端未放開者，
+                # 免轉碼多出 KeyPress "Ctrl" 之類殘留
+                while self._events and \
+                        self._events[-1].get("type") == "key_down" and \
+                        _safe_int(self._events[-1].get(
+                            "vk", self._events[-1].get("key", 0)), 0) \
+                        in self._held_mods:
+                    self._events.pop()
+                try:
+                    self.after(0, lambda a=actions:
+                               self._record_hotkey_action(a))
+                except Exception:
+                    pass
+                return
+        if self.paused:
+            return        # 暫停中不錄入（熱鍵已在上方處理）
+        if isinstance(event.get("time"), (int, float)):
+            event["time"] = event["time"] - self._time_offset
         self._events.append(event)
 
     def _events_to_code(self):
+        _hotkey_vks = record_hotkey_vks(
+            getattr(self, "record_hotkeys", RECORD_HOTKEY_DEFAULTS))
         lines = []
         last_time = None
         pending_move = None
@@ -5371,13 +5759,13 @@ class RecorderWindow(tk.Toplevel):
                     lines.append("MouseWheel %d" % amount)  # 保留格數（舊版壓成 ±1）
             elif kind == "key_down" and self.opt_key.get():
                 vk = _safe_int(ev.get("vk", ev.get("key", 0)), 0)
-                if vk == 145:
-                    continue  # ScrollLock 為錄製開關本身，不錄入腳本
+                if vk in _hotkey_vks:
+                    continue  # 錄製熱鍵本身不錄入腳本（清單37B）
                 if vk and vk not in key_down:
                     key_down[vk] = t
             elif kind == "key_up" and self.opt_key.get():
                 vk = _safe_int(ev.get("vk", ev.get("key", 0)), 0)
-                if vk == 145:
+                if vk in _hotkey_vks:
                     continue
                 if vk:
                     flush_move()
@@ -5419,14 +5807,80 @@ class RecorderWindow(tk.Toplevel):
 
 
 # ---------------------------------------------------------------- 簡單遊 qmn
-# 證據：STRING 32885「把您的腳本加密後形成qmn格式的檔。簡單游平臺作者
-# 專用功能。」——僅知原版 qmn 為加密封裝，格式無任何證據可循。
-# Step13N 降級實作「我們的 .qmn」：zip 封裝（manifest.json＋腳本.Q＋
-# 說明.txt＋可選 attachments/ 附件），供本復刻版之間匯出/匯入分享。
-# 明說：與原版簡單遊 qmn 不互通（原版打不開我們的、我們也解不了原版
-# 加密 qmn，匯入時會明確報錯），且未加密、不要當加密格式用。
+# 清單33 證據（evidence33_qmn_shield.md，靜態分析未執行原版）：
+# - STRING 32885「把您的腳本加密後形成qmn格式的檔。簡單游平臺作者
+#   專用功能。\n簡單遊腳本」；62128 需導入作者授權證書（後臺下載）、
+#   62130「請選擇簡單游作者授權檔」、62131 導入成功、62129 生成成功
+#   詢問開資料夾、62160「出現問題，加密不成功。」
+# - 製作鏈（未保護區）：handler 0x42d130 先保存/編譯檢查
+#   0x42de90(1,1,1)，再 0x48aa70：編譯 0x4b4b70(1) 成功後把編譯
+#   產物檔 CopyFileA 複製為 <腳本路徑>.qmn、SetFileAttributesA
+#   0x20，STRING 62129 詢問後 ShellExecute explorer /select。
+#   即 .qmn 本體是編譯器產出的加密檔，複製步驟本身不加密。
+# - 全目錄 184 檔無 .qmn/證書樣本；主程式無 Crypt*/BCrypt/Cert*
+#   匯入（ADVAPI32 僅註冊表/服務），.qmn 字串唯一 xref 在上述
+#   複製函式，62128/62130/62131 無未保護區 push（證書導入與加密
+#   本體疑在 VMProtect 區，推定）。主程式另有 Blowfish 核心
+#   （P-array/S-box 常數證實）與 MIRACL ECC 字串群，但與 qmn 的
+#   連結無證據，不得宣稱 qmn 用 Blowfish/ECC。
+# - 免費開源定位：不繞授權證書、不解原版 qmn。Step13N 降級實作
+#   「我們的 .qmn」：zip 封裝（manifest.json＋腳本.Q＋說明.txt＋
+#   可選 attachments/），供本復刻版之間分享。與原版不互通、未加密。
 QMN_FORMAT = "qm-qmn-clone"
 QMN_VERSION = 1
+QMN_ORIGINAL_EVIDENCE = {
+    "tooltip_32885": "把您的腳本加密後形成qmn格式的檔。簡單游平臺"
+                     "作者專用功能。",
+    "cert_62128": "使用這個功能需要導入簡單游作者的授權證書，"
+                  "是否立刻導入？",
+    "cert_pick_62130": "請選擇簡單游作者授權檔",
+    "cert_ok_62131": "成功導入授權檔！您已經可以使用加密簡單遊"
+                     "腳本的功能。",
+    "success_62129": "成功生成簡單遊加密腳本(qmn格式)，是否打開"
+                     "腳本所在資料夾？",
+    "fail_62160": "出現問題，加密不成功。",
+    "make_chain_va": (0x42D130, 0x42DE90, 0x48AA70, 0x4B4B70),
+    "sample": "無 .qmn/證書樣本（184 檔全掃）",
+    "format": "未解（加密本體疑在 VMProtect 區，推定）",
+    "compatible": False,
+}
+
+
+def inspect_qmn(qmn_path):
+    """分類 .qmn 檔（只讀檔頭/zip 目錄，不解密、不繞授權）。
+
+    回 dict：kind = replica（本復刻封裝）/ zip_other（zip 但非
+    本格式）/ non_zip_unknown（非 zip，可能是原版加密 qmn 或
+    其他檔，無法證實）/ missing。原版 qmn 無樣本、無已知檔頭，
+    不得把 non_zip_unknown 宣稱為原版 qmn。"""
+    if not os.path.isfile(qmn_path):
+        return {"kind": "missing", "path": str(qmn_path),
+                "compatible_with_original_qmn": False}
+    if not zipfile.is_zipfile(qmn_path):
+        return {"kind": "non_zip_unknown", "path": str(qmn_path),
+                "size": os.path.getsize(qmn_path),
+                "compatible_with_original_qmn": False,
+                "note": "非本復刻 zip 封裝；可能是原版加密 qmn，"
+                        "無樣本無法證實，本版不解密"}
+    try:
+        with zipfile.ZipFile(qmn_path) as zf:
+            names = zf.namelist()
+            if "manifest.json" in names:
+                import json as _json
+                manifest = _json.loads(
+                    zf.read("manifest.json").decode("utf-8"))
+                if isinstance(manifest, dict) and \
+                        manifest.get("format") == QMN_FORMAT:
+                    return {"kind": "replica", "path": str(qmn_path),
+                            "manifest": manifest, "entries": names,
+                            "compatible_with_original_qmn": False}
+            return {"kind": "zip_other", "path": str(qmn_path),
+                    "entries": names,
+                    "compatible_with_original_qmn": False}
+    except Exception as exc:
+        return {"kind": "zip_other", "path": str(qmn_path),
+                "error": str(exc),
+                "compatible_with_original_qmn": False}
 _QMN_README = (
     "簡單遊腳本封裝（.qmn）— 按鍵精靈9 Python 復刻版自有格式\n"
     "========================================================\n"
@@ -5460,6 +5914,8 @@ def export_qmn(script, out_path, name=None, attachments=None,
         "compatible_with_original_qmn": False,
         "note": "按鍵精靈9 Python 復刻版自有封裝，與原版簡單遊 qmn "
                 "不互通、未加密",
+        "original_qmn_evidence": "原版需作者授權證書、加密格式未解"
+                                 "（清單33）；本封裝不冒充原版",
     }
     items = {}
     if attachments:
@@ -5516,8 +5972,9 @@ def import_qmn(qmn_path, dest_dir):
         raise FileNotFoundError("找不到 qmn 檔案：%s" % qmn_path)
     if not zipfile.is_zipfile(qmn_path):
         raise ValueError(
-            "這不是本復刻版的 .qmn 封裝（原版簡單遊 qmn 為加密格式、"
-            "與本復刻版不互通，無法匯入）：%s" % qmn_path)
+            "這不是本復刻版的 .qmn 封裝（可能是原版簡單遊加密 qmn，"
+            "無樣本無法證實；本版不解密、不繞授權證書，無法匯入）：%s"
+            % qmn_path)
     with zipfile.ZipFile(qmn_path) as zf:
         names = zf.namelist()
         if "manifest.json" not in names:
@@ -5776,6 +6233,34 @@ def make_package(qscript, out_zip, name=None, description_text=None,
         raise ValueError("小精靈輸出路徑不合法：%s" % out_zip)
     if str(history_version or "1") not in hist_values:
         hist_values.append(str(history_version or "1"))
+    # 清單44：型別/試用/留言/廣告條先正規化再開包，非法試用值
+    # 不留半成品 zip。TrialTime 單位分鐘僅弱推定（evidence44）；
+    # support_trial 原版為後臺試用註冊碼開關，本版另以作者填的
+    # trial_time 啟用本機計時，勾選但 0 分鐘只記錄開關不計時。
+    _extra = dict(extra_settings or {})
+    _elf_type = normalize_elf_type(elf_type)
+    _trial_raw = _extra.get("trial_time", _extra.get("TrialTime", 0))
+    if isinstance(_trial_raw, bool):
+        raise ValueError("設置的試用時間不正確！")  # STRING 62034
+    try:
+        _trial = int(float(_trial_raw))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("設置的試用時間不正確！")
+    if _trial < 0:
+        raise ValueError("設置的試用時間不正確！")
+    _support_trial = truthy_setting(_extra.get("support_trial")) or _trial > 0
+    _show_message = truthy_setting(
+        _extra.get("show_message_page", _extra.get("ShowMessagePage")))
+    _user_banner = str(_extra.get("ad_banner") or _extra.get("UserBanner")
+                       or _extra.get("user_banner") or "").strip()
+    _elf_number = str(_extra.get("elf_number") or _extra.get("commerce_id")
+                      or _extra.get("MMID") or "").strip()
+    _extra.update({"support_trial": 1 if _support_trial else 0,
+                   "trial_time": _trial,
+                   "show_message_page": 1 if _show_message else 0,
+                   "ad_banner": _user_banner,
+                   "UserBanner": _user_banner,
+                   "elf_number": _elf_number})
 
     read = [_read_script_entry(e) for e in entries]
     description = name or read[selected][0] or "小精靈"
@@ -5785,15 +6270,18 @@ def make_package(qscript, out_zip, name=None, description_text=None,
         arc = "scripts/%02d_%s.Q" % (i + 1, _elf_safe_name(display, "腳本"))
         script_arcs.append((display, arc))
 
-    # icon：自訂優先，缺/不存在退回專案 app.ico（更多設置「設置軟體圖示」）
+    # icon：自訂優先，缺/不存在退回原版小精靈 icon 組 native/elf.ico
+    # （模板【免費型】.mt9 GRPICON 128 提取，清單27；更多設置
+    # 「設置軟體圖示」）
     def _icon_bytes(path, fallback_name):
-        for cand in (path, os.path.join(base_dir, fallback_name)):
+        for cand in (path, os.path.join(base_dir, fallback_name),
+                     os.path.join(base_dir, "app.ico")):
             if cand and os.path.isfile(cand):
                 with open(cand, "rb") as fh:
                     return fh.read()
         return None
 
-    icon_bytes = _icon_bytes(icon_file, "app.ico")
+    icon_bytes = _icon_bytes(icon_file, os.path.join("native", "elf.ico"))
     tray_bytes = _icon_bytes(tray_icon_file, None) if tray_icon_file else None
 
     missing = []
@@ -5845,6 +6333,7 @@ def make_package(qscript, out_zip, name=None, description_text=None,
         import io as _io
         import json as _json
         _parser = configparser.RawConfigParser()
+        _parser.optionxform = str  # 清單26：保留 BuildInfo 原版鍵名大小寫
         _elf = {"name": description,
                 "elf_title": elf_title or description,
                 "description": description_text or "",
@@ -5863,17 +6352,102 @@ def make_package(qscript, out_zip, name=None, description_text=None,
                 "icon_file": "elf.ico" if icon_bytes else "",
                 "background_image": _bg_arc,
                 "tray_icon_file": "tray.ico" if tray_bytes else "",
-                "elf_type": elf_type or "",
+                "elf_type": _elf_type,
+                "shield_ask": str(_extra.get("shield_ask", 1)),
+                "shield_default": str(_extra.get("shield_default", 0)),
+                "show_message_page": "1" if _show_message else "0",
+                "support_trial": "1" if _support_trial else "0",
+                "trial_time": str(_trial),
+                "user_banner": _user_banner,
+                "elf_number": _elf_number,
                 "build_mode": build_mode or "zip",
-                "extra_json": _json.dumps(extra_settings or {},
-                                           ensure_ascii=False)}
+                "extra_json": _json.dumps(_extra, ensure_ascii=False)}
         for i, (display, arc) in enumerate(script_arcs):
             _elf["script%d_name" % i] = display
             _elf["script%d_path" % i] = arc
         _parser["Elf"] = _elf
+        # 清單26：原版 BuildInfo 鍵名段（主程式字串 @0x433d5c-0x433e48：
+        # PrimaryMacro/AutoRun/AutoRunTime/ShowAD/MMID/TrialTime/
+        # MainWndTitle/Maker/HideSettingPage/HideScriptPage/
+        # ShowFirstMacro/EndHotkeyMod/EndHotkey/SetupFile/FileName）。
+        # 本復刻 ini 並列此段供對照/相容讀取；原版實際嵌入
+        # \MacroInfo.dat（@0x433e50），格式未解不冒充。
+        _parser["BuildInfo"] = {
+            "PrimaryMacro": script_arcs[selected][1],
+            "AutoRun": "1" if auto_enabled else "0",
+            "AutoRunTime": str(auto_secs),
+            # 清單44：原版僅證實型別判定 0x48b610 回傳 2 時
+            # ShowAD 可為 0、型名對應未解；本版 member/commerce
+            # 勾會員去廣告可去廣告為復刻自訂，不得宣稱原版證實。
+            # elf_type 已正規化，中文全稱主路徑不再永遠寫 1。
+            "ShowAD": "0" if (truthy_setting(_extra.get("member_no_ads"))
+                              and _elf_type in ("member", "commerce")) else "1",
+            "MMID": _elf_number,
+            "TrialTime": str(_trial),
+            "MainWndTitle": elf_title or description,
+            "Maker": "按鍵精靈9 Python 復刻版",
+            "HideSettingPage": "1" if _extra.get("hide_setup_tab") else "0",
+            # 清單28 腳本標籤頁列舉（62195 顯示所有/62172 隱藏
+            # 所有/62170 只顯示第一個）
+            "HideScriptPage": "1" if "隱藏所有" in str(
+                _extra.get("script_tab", "")) else "0",
+            "ShowFirstMacro": "1" if "只顯示第一個" in str(
+                _extra.get("script_tab", "")) else "0",
+            "EndHotkeyMod": _elf["stop_hotkey_mod"],
+            "EndHotkey": _elf["stop_hotkey"],
+            "SetupFile": "uservar.ini",
+            "FileName": elf_name + ".exe",
+        }
         _buf = _io.StringIO()
         _parser.write(_buf)
-        zf.writestr("小精靈.ini", _buf.getvalue().encode("utf-8"))
+        _ini_bytes = _buf.getvalue().encode("utf-8")
+        zf.writestr("小精靈.ini", _ini_bytes)
+        # 清單28 MacroInfo.dat：原版串流格式（DWORD count+
+        # 1+N+2 項、len 明文+XOR 0xCC，evidence28_macroinfo.md）。
+        # 項目：ini、N 腳本、plugin.zip、mymacro.zip（附件 zip
+        # 本復刻以空 zip 佔位揭露）；與自有 ini 並存。
+        try:
+            import qm_runner as _qr
+            import io as _bio
+            def _empty_zip():
+                _b = _bio.BytesIO()
+                with zipfile.ZipFile(_b, "w") as _z:
+                    pass
+                return _b.getvalue()
+            _items = [_ini_bytes] + [d for _disp, d in read] + \
+                [_empty_zip(), _empty_zip()]
+            zf.writestr("MacroInfo.dat", _qr.macroinfo_pack(_items))
+        except Exception:
+            pass
+        # 方案檔 mmt/<方案名>.ini [MyMacroBuilder]（清單28 證實
+        # 段名與鍵序 @0x471c70）
+        _scheme = str(_extra.get("scheme_name", "")).strip()
+        if _scheme:
+            _sp = configparser.RawConfigParser()
+            _sp.optionxform = str
+            _sp["MyMacroBuilder"] = {
+                "ProgramName": elf_name,
+                "MyMacroWndTitle": elf_title or description,
+                "BackgroundBitmapPath": _bg_arc,
+                "IconPath": "elf.ico" if icon_bytes else "",
+                "RunScriptIconPath": "tray.ico" if tray_bytes else "",
+                "ScriptPageSetting": str(_extra.get("script_tab", "")),
+                "HideSettingPage": "1" if _extra.get("hide_setup_tab") else "0",
+                "ShowAD": _parser["BuildInfo"]["ShowAD"],
+                # 清單44 方案鍵（證實鍵名）：MyMacroType 索引順序
+                # 推定、UserBanner 自定義廣告條、ShowMessagePage
+                # 顯示留言頁面（預設 0）、PrivateType 僅統計與三型分離
+                "MyMacroType": str(elf_type_index(_elf_type)),
+                "UserBanner": _user_banner,
+                "ShowMessagePage": "1" if _show_message else "0",
+                "PrivateType": str(_extra.get("elf_category", "")),
+                "AutoPackPlugin": "1" if _extra.get("auto_pack_plugin") else "0",
+                "SupportTrial": "1" if _support_trial else "0",
+                "SupportLogin": "1" if _extra.get("support_login") else "0",
+            }
+            _sb = _io.StringIO(); _sp.write(_sb)
+            zf.writestr("mmt/%s.ini" % _elf_safe_name(_scheme),
+                        _sb.getvalue().encode("utf-8"))
         readme_lines = [
             "【%s】小精靈（按鍵精靈9 Python 復刻版製作）" % description,
             "========================================",
@@ -6532,6 +7106,22 @@ class PackageDialog(tk.Toplevel):
                  "後臺。\n"
                  "隱藏[設置]標籤頁：是否隱藏小精靈裡的設置標籤頁。").pack(
                      fill="x", padx=8, pady=(4, 2))  # Step15B
+        # 清單44 試用接線：原版只有支援試用開關、試用註冊碼在
+        # 後臺設置（STRING 62193/62194）；本版作者另填分鐘數才
+        # 啟用本機計時，單位分鐘僅弱推定，0=只記錄開關不計時。
+        self.trial_time_var = tk.StringVar(value="0")
+        _trial_row = ttk.Frame(more)
+        _trial_row.pack(fill="x", padx=8, pady=(2, 2))
+        ttk.Label(_trial_row, text="試用時間（分鐘，弱推定）",
+                  font=FONT, width=24).pack(side="left")
+        ttk.Entry(_trial_row, textvariable=self.trial_time_var,
+                  width=10, font=FONT).pack(side="left")
+        ttk.Label(more, text="勾「支援小精靈試用」並填 >0 才啟用本機"
+                             "試用計時；原版試用註冊碼在小精靈後臺設置，"
+                             "TrialTime 單位分鐘僅弱推定、非證實。",
+                  font=FONT_SMALL, foreground="#666666",
+                  wraplength=540, justify="left").pack(
+                      anchor="w", padx=(24, 8))
         # 設置內容顯示方式 STRING 62170/62172/62195
         ttk.Label(more, text="設置內容顯示", font=FONT_BOLD).pack(
             anchor="w", padx=8, pady=(10, 2))
@@ -6940,6 +7530,14 @@ class PackageDialog(tk.Toplevel):
         _children = self.scripts_list.get_children()
         selected_index = _children.index(_sel[0]) if _sel else 0
         stop_vk, stop_mod = self.stop_capture.get()
+        try:
+            _trial_minutes = int(float(self.trial_time_var.get() or 0))
+            if _trial_minutes < 0:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            messagebox.showwarning("製作按鍵小精靈",
+                                   "設置的試用時間不正確！", parent=self)
+            return
         self.result = {
             "name": name,
             "description": self.desc_text.get("1.0", "end").strip(),
@@ -6965,6 +7563,7 @@ class PackageDialog(tk.Toplevel):
             "elf_category": self.elf_category_var.get().strip(),
             "script_tab": self.script_tab_var.get().strip(),
             "baibao": bool(self.baibao_var.get()),
+            "trial_time": _trial_minutes,
             "author_account": self.author_account_var.get().strip(),
             "elf_number": self.elf_number_var.get().strip(),
             "elf_version": self.elf_version_var.get().strip(),
@@ -6999,13 +7598,15 @@ class TrayIcon:
     _IDM_RUN_BASE = 2000         # 運行腳本子選單項目 id 起始
 
     def __init__(self, tooltip="按鍵精靈", on_show=None, on_stop_all=None,  # STRING 119
-                 on_exit=None, get_scripts=None, on_run_script=None):
+                 on_exit=None, get_scripts=None, on_run_script=None,
+                 is_visible=None):
         self.tooltip = tooltip
         self.on_show = on_show
         self.on_stop_all = on_stop_all
         self.on_exit = on_exit
         self.get_scripts = get_scripts        # () -> [(顯示名, path), ...]
         self.on_run_script = on_run_script    # (path) -> None
+        self.is_visible = is_visible          # () -> bool 主視窗可見（清單34）
         self._run_paths = []
         self._thread = None
         self._hwnd = None
@@ -7118,13 +7719,21 @@ class TrayIcon:
 
         def wnd_proc(hwnd, msg, wparam, lparam):
             if msg == tray._WM_TRAY:
-                if lparam in (0x0205, 0x0202):      # WM_RBUTTONUP / WM_LBUTTONUP
-                    if lparam == 0x0205:
-                        show_menu(hwnd)
-                    else:
-                        tray._dispatch(tray._IDM_SHOW)
-                elif lparam == 0x0203:              # WM_LBUTTONDBLCLK
+                # 原版 handler 0x487530（清單34D）：左鍵按下還原；
+                # 右鍵按下時視窗可見→還原、不可見→彈 MENU 250。
+                if lparam == 0x0201:                # WM_LBUTTONDOWN
                     tray._dispatch(tray._IDM_SHOW)
+                elif lparam == 0x0204:              # WM_RBUTTONDOWN
+                    visible = False
+                    if tray.is_visible is not None:
+                        try:
+                            visible = bool(tray.is_visible())
+                        except Exception:
+                            visible = False
+                    if visible:
+                        tray._dispatch(tray._IDM_SHOW)
+                    else:
+                        show_menu(hwnd)
                 return 0
             if msg == 0x0010:                       # WM_CLOSE
                 user32.DestroyWindow(hwnd)
