@@ -11,9 +11,9 @@
 - 完整專案：[Release v16-step16](https://github.com/game76420/anjian9/releases/tag/v16-step16) 的 `anjian9_step16.zip`
 - exe：Release 的 `QM9_exe.zip` 或 `QM9.exe`
 
-> Release 的 `QM9.exe` / `QM9_exe.zip` 目前仍是清單25 版，尚未用清單53 原始碼重新打包。要用最後版本，請下載完整專案 zip，在 Windows 執行 `build.bat` 重新打包；或直接用 Python 執行原始碼。
+> Release 的 `QM9.exe` / `QM9_exe.zip` 已更新為清單53 最後版本（2026-12-28 重新打包）。建議下載 `QM9_exe.zip`，內含 `QM9.exe`、`native/` C/C++ 元件、`image/`、`lib/` 與 `QMScript/` 61 支範例，解壓後直接執行。
 
-exe 不含範例腳本。只下載 exe 時，請把完整專案內的 `QMScript/` 資料夾放在 `QM9.exe` 旁邊，程式會自動掃描分類。
+exe 本體不含範例腳本與 native 元件。只下載單一 `QM9.exe` 時，請把完整專案內的 `QMScript/`、`native/`、`image/`、`lib/` 放在 `QM9.exe` 旁邊。
 
 ## 使用
 
