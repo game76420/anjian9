@@ -8545,3 +8545,21 @@ test_ext_tools25.py：空白不建 ini、添加紀錄與含副檔名、
 25 PASS、清單20/21/23/24 回歸 165/20/62/49 PASS、ini
 合併 30 PASS（Xvfb），py_compile 全過。Windows 真機待
 實測空白工具列與添加/移除。exe 仍清單18 版。
+
+## exe 換版紀錄（清單25 版，Step16 版號不動）
+
+2026-12-27 使用者以清單25 原始碼在 Windows 打包傳回
+dist 壓縮包，覆蓋 Release v16-step16 的 QM9.exe 與
+QM9_exe.zip（版號/tag 不動，仍只有一個 Release）。
+靜態驗證（未執行 exe）：QM9.exe 14,652,475 B、SHA-256
+fe792ca048da2e9c6374d76440e3245c7c58fdefec25b66693a5ced
+97011ae1a、PE32+ x86-64 GUI、PyInstaller Python 3.13
+onefile；封裝內 image 125（含 ext_tool_add/remove、
+set_general/hotkey/backup/format/update）、lib 11、
+不含 QMScript；主程式與 qm_editor/qm_script 模組查得
+清單19-25 標記（Esc 可設定、添加/刪除工具、
+ExternalProgramToolbar、一開始空白、檔名含副檔名、
+設置五頁與復刻追加、mspaint 別名解析、HotkeyBeep、
+[QM9Python]），確認為清單25 版非舊版。QM9_exe.zip 為
+新 exe 加 QMScript 61 範例（Enable 全 0、無 ini）。
+exe 真機執行待使用者確認，不宣稱已驗證。
