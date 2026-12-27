@@ -8344,3 +8344,142 @@ StopHotkey=123(F12)×70、32771×1，qmacro.ini EndHotkey=123；
   攔截、hook 錄製 Esc、編輯器 Esc 中止待真機實測。
 - exe 未重打包：Release `QM9.exe`/`QM9_exe.zip` 仍清單18 版，
   需在 Windows 以新原始碼重打包後傳回換版。
+
+## 反編譯修正清單20（Step16，版號不動，鍵盤命令按鍵欄擷取）
+
+使用者截圖回報：編輯器「基本命令→鍵盤命令」按鍵欄抓不到 Esc；
+實測補充整個欄位什麼都抓不到、變成普通輸入框按鍵直接打字。
+清單19 修的是熱鍵設定欄（HotkeyCapture），本欄漏修。
+
+根因：`_kb_key`（基本命令鍵盤命令按鍵欄）、`_cmd_kb_key`
+（全部命令頁底部鍵盤表單按鍵欄）、`_kb_query`（查詢按鍵碼欄）
+皆普通 Entry 且無任何擷取綁定，`_capture_key` 為無呼叫端死碼；
+字母數字靠打字填入，Esc/F鍵/方向鍵等無字元欄位毫無反應。
+按鍵組合欄舊版 FocusIn+bind_all 只擷取一次，解除後變普通
+輸入框，且 unbind_all 會清掉其他擷取者綁定。
+
+修正：四欄改回擷取欄行為——欄位綁 `<KeyPress>`，任意鍵填入
+鍵名並 return "break" 擋掉 Entry 預設打字，不可自由輸入。
+字母/數字/標點/F1-F12/方向/Space/Enter/Tab/Backspace/Delete/
+Home/End/PageUp/PageDown/Insert/Esc/修飾鍵/小鍵盤全擷取，
+鍵名與 qm_script KEY_NAMES 一致；插入產生 `KeyPress "Esc",1`
+（按下 KeyDown、彈起 KeyUp），引擎送 vk27。組合欄改欄位持續
+擷取：修飾鍵等待主鍵、Esc 為主鍵、Backspace/Delete 清除為
+「無」、主鍵名完整對映（Prior→PageUp 等）。
+
+同類欄掃描結論：設計器 Hotkey 控件（format_captured_hotkey，
+Esc 可擷取）、HotkeyCapture 熱鍵設定欄（清單19 已修）、錄製
+停止鍵欄（HotkeyCapture）、主視窗/設定全域熱鍵欄（HotkeyCapture）
+皆擷取欄非普通輸入框；等待按鍵（模式下拉+變數欄）、滑鼠命令
+（動作下拉）、其他命令模擬方式（SetSimMode 下拉）無鍵名欄，
+不適用。
+
+原版證據：DIALOG 148 按鍵組合 id1113 為 msctls_hotkey32 擷取
+控件、原版鍵名表含 0x1b Esc；鍵盤命令按鍵欄控件型別無直接
+證據，推定同為擷取式，Esc 可擷取與清單19 一致屬刻意追加
+（原版 msctls_hotkey32 對 Esc 不設熱鍵）。
+
+驗證：mock 逐欄測試 165 PASS（evidence
+`esc_keyfield/test_esc_keyfield.py`）：三鍵名欄 24 種鍵逐一
+擷取+break 擋打字+鍵名可解析 vk、連打 abc 只留 C、組合欄
+Esc/Ctrl+C/Shift+PageUp/清除/不可打字、綁定存在檢查、插入
+三種類型與全部命令表單產出、引擎送 vk27。py_compile 全過。
+本環境無可用 X display，GUI 截圖無法產生，未附截圖、不宣稱
+GUI 已實測；Windows 真機待實測。exe 未重打包，Release
+`QM9.exe`/`QM9_exe.zip` 仍清單18 版，需 Windows 重打包傳回。
+
+## 反編譯修正清單21（Step16，版號不動，自定義例子預覽對齊）
+
+使用者截圖回報（左原版、右復刻）：編輯器其他命令「腳本用戶
+自定義」下方自定義例子黃底預覽歪掉。截圖像素量測：原版框
+237x68、標題列高約17、資料列高15-16、標籤縮排15、標籤欄
+寬121、值欄起點距框左140、值欄寬62、下拉箭頭緊貼值右側、
+展開選項列與值欄同起點同寬。復刻舊版框寬243、列高22、值
+欄起點124、選項列固定 padx150 與值欄錯位26px、選項列高20
+寬76，整體撐高撐寬且藍色選取/選項列脫節。
+
+修正（qm_editor.py 自定義例子渲染）：固定幾何常數
+_box237/標題17/列16/選項列15/縮排15/標籤121/間距4/值62/
+箭頭16，grid 欄位對齊、列固定高 pack_propagate 關閉、下拉
+列補 ▾ 箭頭欄、展開選項列與值欄同起點（140）同寬（62），
+總高66 接近原版68。控件型別無原版直接證據，以截圖量測為
+準，已明標。
+
+同類掃描：UserVarPanel 實際自定義表單為 grid 欄位（標籤/
+輸入或下拉/變數名），無固定 padx 錯位；主視窗屬性格自定義
+區列高20 固定、欄位 pack 對齊，無同型歪掉；設計器畫布控件
+為絕對座標渲染，非此樹格預覽，不適用。
+
+驗證：mock 座標斷言 14 PASS（evidence
+`designer_align/test_designer_align.py`）：框寬/列高/縮排/標籤
+欄/值起點140/選項列同起點/總高66/箭頭欄。py_compile 通過。
+本環境無可用 X display，GUI 截圖無法產生，未附截圖、不宣稱
+GUI 已實測；Windows 真機待實測。本清單與清單20 同為未
+commit 狀態，等使用者同意後一併打包上傳，exe 仍清單18 版。
+
+清單21 追加（使用者全圖截圖指示「字體要粗一點大一點」）：
+全圖量測原版標籤字高約17-18px、復刻約13-14px。編輯器命令
+面板（基本命令/全部命令左欄）字體 FONT 10pt 改 11pt，標籤/
+插入鈕/連結/面板標題加粗，區段標題 11->12pt 粗體，列高與
+輸入/下拉/插入鈕高 25->27 防裁切；自定義例子列高16 維持
+9pt 不裁切。範圍僅編輯器命令面板，不擴及主視窗/設計器
+（無量測證據，明說）。全圖其他差異：插件命令分類/命令下拉
+原版初始空白，舊版預選「全部插件/Color.ColorToRGB…」，已
+改初始不預選（清單仍載入、未選插入有提示）；欄位寬度原版
+面板較寬屬截圖縮放差異，無證據不改欄寬。驗證 mock 斷言
+累計 20 PASS，py_compile 通過，GUI 截圖環境不可用未附。
+
+## 反編譯修正清單22（Step16，版號不動，編輯器外部工具列）
+
+證據先行（evidence/editor_toolbar/EVIDENCE.md）：STRING 62089
+預設四工具記事本/計算器/畫圖/腳本對比與路徑
+（$WindowsPath\notepad.exe、$SystemPath\calc.exe、
+$SystemPath\mspaint.exe、$EXEPath\tools\Merge\bin\
+TortoiseMerge.exe）、STRING 62090 添加工具/刪除工具、
+STRING 62136 腳本檔案(*.Q)|*.Q、EXE Files (*.exe)@0x433b2c、
+[ExternalProgramToolbar] Name%d/Path%d 字串位址、BITMAP 270
+板手+綠加號/板手+紅叉（36x18，192 色鍵）。影片只作對照。
+
+修正（qm_editor.py）：右欄左 icon 條原推定功能（腳本屬性/
+腳本說明/刷新/編輯選取/清除選取）換成外部工具列：工具圖示
+依 qmacro.ini 序（Windows 擷取目標 exe 圖示，失敗留空槽同
+影片畫圖）、分隔線、板手+（添加工具，直接開 EXE Files
+(*.exe) 對話框）、板手×（刪除工具，彈工具名選單點選即刪）；
+點工具啟動，腳本對比先開 *.Q 對話框（Windows 原生 OFN 含
+唯讀核取）；新增/移除寫回 [ExternalProgramToolbar]，刪光
+保留空區段不復活預設。板手圖切自 BITMAP 270 存
+image/ext_tool_add.png、ext_tool_remove.png。
+
+未解/推定：添加後名稱取檔名去副檔名（影片未完成添加）、
+TortoiseMerge 參數順序 [目前腳本, 選取腳本]、工具列控件
+型別無證據。驗證 mock 23 PASS（evidence/editor_toolbar/
+test_ext_tools.py），py_compile 通過；GUI 截圖環境不可用
+未附，Windows 真機（圖示擷取/原生對話框）待實測。未 commit，
+與清單20/21/23 一起等同意打包，exe 仍清單18 版。
+
+## 反編譯修正清單23（Step16，版號不動，設置對話框五頁）
+
+證據先行（evidence/settings_dialog/EVIDENCE.md）：DIALOG 237
+外框（左導航 ListBox id1170 93DU、右頁 id1174 307DU、
+預設值 id3/確定 id1/取消 id2/設置使用幫助 id1210）、
+DIALOG 238 五頁 77 控件逐項 id/座標/文字、STRING 62009
+啟動顯示、62013 熱鍵功能五項、62098 定期備份四項、62244
+代碼顏色十二類；導航圖示 icon470/469/467/468/466 切存
+image/set_*.png。影片勾選狀態非預設證據，不改既有預設。
+
+修正（按鍵精靈9.py）：設置對話框 Notebook 分頁改原版左導航
+（圖示+文字、選取深藍白字）+右頁面，尺寸 1040x680 改
+820x560；常規補啟動顯示/隱藏下拉（未勾開機啟動停用）；
+熱鍵改單一下拉切換五功能+同一擷取框；自動保存核取+間隔
+移回自動備份頁、備份資料夾預設顯示 script_backup；腳本
+格式顏色清單 12 列+自動下拉+示例標籤；底列設置使用幫助+
+預設值/確定/取消。原版沒有的設定（主題/腳本目錄/托盤/
+引導等）移第六頁「復刻追加」明標，不冒充原版。共用模式
+文字照 DIALOG 238 原文。
+
+未解：開機啟動/啟動顯示 ini 鍵名無證據（沿用自創鍵
+startup_hide 明標）、顏色下拉選項清單無 STRING 證據（只
+自動/自訂顏色…）。驗證 mock 62 PASS（evidence/
+settings_dialog/test_settings.py），py_compile 通過；GUI
+截圖環境不可用未附，Windows 真機待實測。未 commit，
+清單20/21/22/23 一起等同意打包上傳，exe 仍清單18 版。

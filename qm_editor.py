@@ -99,8 +99,10 @@ try:
                            load_qmacro_ini, qmacro_hotkeys, qmacro_state,
                            save_qmacro_ini, qmacro_window_rect,
                            migrate_legacy_qmacro_py,
+                           qmacro_external_tools, expand_qmacro_path,
                            QMACRO_CUSTOM_SECTION,
                            QMACRO_CUSTOM_ANNOTATION_SECTION,
+                           QMACRO_CUSTOM_TOOLS_SECTION,
                            ATTACH_VIEW_MODES)
 except Exception as _e:
     IMPORT_ERRORS.append("qm_script 載入失敗：%s" % _e)
@@ -112,8 +114,10 @@ except Exception as _e:
     load_qmacro_ini = qmacro_hotkeys = qmacro_state = None
     save_qmacro_ini = qmacro_window_rect = None
     migrate_legacy_qmacro_py = None
+    qmacro_external_tools = expand_qmacro_path = None
     QMACRO_CUSTOM_SECTION = "QM9Python"
     QMACRO_CUSTOM_ANNOTATION_SECTION = "QM9PythonAnnotation"
+    QMACRO_CUSTOM_TOOLS_SECTION = "QM9PythonTools"
     ATTACH_VIEW_MODES = ("大圖示", "小圖示", "列表", "詳細資訊")
 
     def load_annotation_colors(path=None):
@@ -627,6 +631,204 @@ def _small_icon(name, master=None, zoom=1, sub=1):
         except Exception:
             pass
     return img
+
+
+# 清單22 外部工具列（證據 evidence/editor_toolbar/EVIDENCE.md）：
+# STRING 62089 預設四工具、62090 添加工具/刪除工具、62136 腳本檔案
+# (*.Q) 篩選、EXE Files (*.exe)@0x433b2c、BITMAP 270 板手+/板手×、
+# qmacro.ini [ExternalProgramToolbar] Name%d/Path%d。
+EXT_TOOL_ADD_TIP = "添加工具"      # STRING 62090 第一行
+EXT_TOOL_REMOVE_TIP = "刪除工具"   # STRING 62090 第二行
+EXT_TOOL_EXE_FILTER = "EXE Files (*.exe)"
+EXT_TOOL_Q_FILTER = "腳本檔案(*.Q)"   # STRING 62136
+
+
+def ext_tools_from_data(data, exe_dir="", windows_dir="", system_dir=""):
+    """qmacro.ini dict → [(名稱, 展開路徑)]；有區段照其序（空區段=
+    刪光不復活），無區段回 STRING 62089 四工具＋舊自訂遷移段。"""
+    data = data or {}
+    has_section = any(str(s).lower() == "externalprogramtoolbar"
+                      for s in data)
+    if has_section:
+        tools = []
+        items = {}
+        for sec, sec_items in data.items():
+            if str(sec).lower() == "externalprogramtoolbar":
+                items = {str(k).lower(): v for k, v in sec_items.items()}
+        index = 0
+        while "name%d" % index in items:
+            raw = items.get("path%d" % index, "")
+            tools.append((items["name%d" % index],
+                          expand_qmacro_path(raw, exe_dir, windows_dir,
+                                             system_dir)
+                          if expand_qmacro_path else raw))
+            index += 1
+        return tools
+    if qmacro_external_tools is not None:
+        tools = qmacro_external_tools(data, exe_dir=exe_dir,
+                                      windows_dir=windows_dir,
+                                      system_dir=system_dir)
+    else:
+        tools = [("記事本", "notepad.exe"), ("計算器", "calc.exe"),
+                 ("畫圖", "mspaint.exe"), ("腳本對比", "")]
+    legacy = {}
+    for sec, sec_items in data.items():
+        if str(sec).lower() == QMACRO_CUSTOM_TOOLS_SECTION.lower():
+            legacy = {str(k).lower(): v for k, v in sec_items.items()}
+    index = 0
+    while "name%d" % index in legacy:
+        tools.append((legacy["name%d" % index],
+                      legacy.get("path%d" % index, "")))
+        index += 1
+    return tools
+
+
+def ext_tool_name_from_path(path):
+    """添加工具名稱（影片未完成添加、無證據，推定取檔名去副檔名）。"""
+    base = os.path.basename(str(path or "").replace("\\", "/"))
+    stem, _ext = os.path.splitext(base)
+    return stem or base
+
+
+def _win_exe_icon(path, master=None, size=32):
+    """Windows 擷取目標 exe 圖示 → PhotoImage；失敗回 None（留空槽，
+    同影片畫圖圖示空白）。shell32 ExtractIconExW + GetIconInfo +
+    GetDIBits 轉 PPM，不執行目標程式。"""
+    if sys.platform != "win32" or not path or not os.path.isfile(path):
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        shell32 = ctypes.windll.shell32
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        large = wintypes.HICON()
+        small = wintypes.HICON()
+        count = shell32.ExtractIconExW(str(path), 0,
+                                       ctypes.byref(large),
+                                       ctypes.byref(small), 1)
+        hicon = large.value or small.value
+        if not count or not hicon:
+            return None
+        try:
+            class ICONINFO(ctypes.Structure):
+                _fields_ = [("fIcon", wintypes.BOOL),
+                            ("xHotspot", wintypes.DWORD),
+                            ("yHotspot", wintypes.DWORD),
+                            ("hbmMask", wintypes.HBITMAP),
+                            ("hbmColor", wintypes.HBITMAP)]
+            info = ICONINFO()
+            if not user32.GetIconInfo(hicon, ctypes.byref(info)):
+                return None
+            try:
+                class BITMAPINFOHEADER(ctypes.Structure):
+                    _fields_ = [("biSize", wintypes.DWORD),
+                                ("biWidth", wintypes.LONG),
+                                ("biHeight", wintypes.LONG),
+                                ("biPlanes", wintypes.WORD),
+                                ("biBitCount", wintypes.WORD),
+                                ("biCompression", wintypes.DWORD),
+                                ("biSizeImage", wintypes.DWORD),
+                                ("biXPelsPerMeter", wintypes.LONG),
+                                ("biYPelsPerMeter", wintypes.LONG),
+                                ("biClrUsed", wintypes.DWORD),
+                                ("biClrImportant", wintypes.DWORD)]
+                bmi = BITMAPINFOHEADER()
+                bmi.biSize = ctypes.sizeof(bmi)
+                hdc = user32.GetDC(None)
+                try:
+                    if not gdi32.GetDIBits(hdc, info.hbmColor, 0, 0,
+                                           None, ctypes.byref(bmi), 0):
+                        return None
+                    width, height = bmi.biWidth, abs(bmi.biHeight)
+                    if width <= 0 or height <= 0 or width > 256:
+                        return None
+                    bmi.biBitCount = 32
+                    bmi.biCompression = 0
+                    bmi.biHeight = -height
+                    buf = ctypes.create_string_buffer(width * height * 4)
+                    if not gdi32.GetDIBits(hdc, info.hbmColor, 0, height,
+                                           buf, ctypes.byref(bmi), 0):
+                        return None
+                finally:
+                    user32.ReleaseDC(None, hdc)
+                raw = buf.raw
+                ppm = [b"P6\n%d %d\n255\n" % (width, height)]
+                body = bytearray()
+                for i in range(0, len(raw), 4):
+                    b, g, r, a = raw[i:i + 4]
+                    if a == 0:      # 透明以工具列底色填（近似）
+                        r, g, b = 0xF0, 0xF0, 0xF0
+                    body += bytes((r, g, b))
+                img = tk.PhotoImage(master=master,
+                                    data=b"".join(ppm) + bytes(body))
+                if width > size:
+                    img = img.subsample(max(1, width // size),
+                                        max(1, height // size))
+                return img
+            finally:
+                if info.hbmMask:
+                    gdi32.DeleteObject(info.hbmMask)
+                if info.hbmColor:
+                    gdi32.DeleteObject(info.hbmColor)
+        finally:
+            user32.DestroyIcon(hicon)
+            if small.value and small.value != hicon:
+                user32.DestroyIcon(small.value)
+    except Exception:
+        return None
+
+
+def _win_open_dialog(title, filter_label, pattern, initial_dir=""):
+    """Windows 原生 GetOpenFileNameW（保留唯讀核取，影片證據）；
+    非 Windows/失敗回 None 由呼叫端退回 tk filedialog。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class OPENFILENAMEW(ctypes.Structure):
+            _fields_ = [("lStructSize", wintypes.DWORD),
+                        ("hwndOwner", wintypes.HWND),
+                        ("hInstance", wintypes.HINSTANCE),
+                        ("lpstrFilter", wintypes.LPCWSTR),
+                        ("lpstrCustomFilter", wintypes.LPWSTR),
+                        ("nMaxCustFilter", wintypes.DWORD),
+                        ("nFilterIndex", wintypes.DWORD),
+                        ("lpstrFile", wintypes.LPWSTR),
+                        ("nMaxFile", wintypes.DWORD),
+                        ("lpstrFileTitle", wintypes.LPWSTR),
+                        ("nMaxFileTitle", wintypes.DWORD),
+                        ("lpstrInitialDir", wintypes.LPCWSTR),
+                        ("lpstrTitle", wintypes.LPCWSTR),
+                        ("Flags", wintypes.DWORD),
+                        ("nFileOffset", wintypes.WORD),
+                        ("nFileExtension", wintypes.WORD),
+                        ("lpstrDefExt", wintypes.LPCWSTR),
+                        ("lCustData", wintypes.LPARAM),
+                        ("lpfnHook", ctypes.c_void_p),
+                        ("lpTemplateName", wintypes.LPCWSTR),
+                        ("pvReserved", ctypes.c_void_p),
+                        ("dwReserved", wintypes.DWORD),
+                        ("FlagsEx", wintypes.DWORD)]
+        buf = ctypes.create_unicode_buffer(4096)
+        ofn = OPENFILENAMEW()
+        ofn.lStructSize = ctypes.sizeof(ofn)
+        ofn.lpstrFilter = "%s\0%s\0\0" % (filter_label, pattern)
+        ofn.nFilterIndex = 1
+        ofn.lpstrFile = ctypes.cast(buf, wintypes.LPWSTR)
+        ofn.nMaxFile = 4096
+        ofn.lpstrInitialDir = initial_dir or None
+        ofn.lpstrTitle = title
+        # OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_EXPLORER，
+        # 不加 OFN_HIDEREADONLY → 顯示「以唯讀方式開啟(R)」
+        ofn.Flags = 0x00001000 | 0x00000800 | 0x00080000
+        if ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn)):
+            return buf.value
+        return ""
+    except Exception:
+        return None
 
 
 class _StatusProxy:
@@ -2282,7 +2484,7 @@ class EditorWindow(tk.Toplevel):
         head = tk.Frame(panel, bg="#e9e9e9", height=26)
         head.pack(fill="x")
         head.pack_propagate(False)
-        self._left_title_label = tk.Label(head, text="基本命令", font=FONT,
+        self._left_title_label = tk.Label(head, text="基本命令", font=self._LEFT_FONT_BOLD,
                                           bg="#e9e9e9", fg="#191919")
         self._left_title_label.pack(side="left", padx=8)
         _pin = tk.Label(head, text="📌", font=FONT_SMALL, bg="#e9e9e9",
@@ -2351,8 +2553,11 @@ class EditorWindow(tk.Toplevel):
         row = ttk.Frame(kb_form)
         row.pack(fill="x", padx=4)
         self._cmd_kb_key = tk.StringVar()
-        ttk.Entry(row, textvariable=self._cmd_kb_key, width=11,
-                  font=FONT).pack(side="left", padx=2)
+        _cmd_kb_entry = ttk.Entry(row, textvariable=self._cmd_kb_key,
+                                  width=11, font=FONT)
+        _cmd_kb_entry.pack(side="left", padx=2)
+        # 清單20：全部命令底部鍵盤表單按鍵欄同樣擷取特殊鍵
+        self._bind_key_name_entry(_cmd_kb_entry, self._cmd_kb_key)
         self._cmd_kb_type = ttk.Combobox(
             row, values=["按鍵", "按下", "彈起"], state="readonly",
             width=7, font=FONT)
@@ -2410,6 +2615,13 @@ class EditorWindow(tk.Toplevel):
     _LEFT_FG_DARK = "#121316"
     _LEFT_LINK = "#1919ef"
     _LEFT_SEP = "#a8a8a8"
+    # 清單21 使用者指示字體粗一點大一點：全圖截圖量測原版
+    # 標籤字高約17-18px、復刻約13-14px（FONT 10pt），左欄
+    # 命令面板改 11pt、標籤/連結加粗，列高25->27 防裁切。
+    # 範圍僅編輯器命令面板，不擴及主視窗/設計器（無量測證據）。
+    _LEFT_FONT = ("微軟正黑體", 11)
+    _LEFT_FONT_BOLD = ("微軟正黑體", 11, "bold")
+    _LEFT_ROW_H = 27
 
     _ACCORDION_ICONS = {"鍵盤命令": ("main_new", 2),
                         "滑鼠命令": ("hand", 1),
@@ -2433,14 +2645,14 @@ class EditorWindow(tk.Toplevel):
         entry = {"title": title, "state": state, "body": body,
                  "header": None, "arrow": None, "holder": holder}
         self._accordions.append(entry)
-        header = tk.Canvas(holder, width=306, height=25, bg=self._LEFT_BG,
+        header = tk.Canvas(holder, width=306, height=27, bg=self._LEFT_BG,
                            highlightthickness=0, cursor="hand2")
         header.pack(fill="x")
 
         def draw(_event=None):
             w = max(header.winfo_width(), 120)
             header.delete("all")
-            r, h = 6, 25
+            r, h = 6, 27
             for x0, y0 in ((0, 0), (w - 2 * r, 0), (0, h - 2 * r),
                            (w - 2 * r, h - 2 * r)):
                 header.create_oval(x0, y0, x0 + 2 * r, y0 + 2 * r,
@@ -2454,7 +2666,7 @@ class EditorWindow(tk.Toplevel):
             header.create_line(r, h - 1, w - r, h - 1,
                                fill=self._LEFT_BORDER)
             header.create_text(
-                w / 2, h / 2 + 1, text=title, font=(FONT_BOLD[0], 11, "bold"),  # header glyph ~15
+                w / 2, h / 2 + 1, text=title, font=(FONT_BOLD[0], 12, "bold"),
                 fill="#ffffff" if state["hover"] else self._LEFT_FG_DARK)
             cx, cy = w - 24, h / 2
             ring = "#4241a8" if state["hover"] else "#838794"
@@ -2494,7 +2706,7 @@ class EditorWindow(tk.Toplevel):
 
     # ---- 左欄表單小工具：固定像素欄寬（原版內容寬 306：
     # x122-428，插入鈕 x366 w63 h25，欄位右緣約 x354）----
-    def _left_row(self, parent, widths, pady=0, row_h=25):
+    def _left_row(self, parent, widths, pady=0, row_h=27):
         row = tk.Frame(parent, bg=self._LEFT_BG)
         row.pack(fill="x", pady=pady)
         for i, w in enumerate(widths):
@@ -2503,7 +2715,7 @@ class EditorWindow(tk.Toplevel):
         return row
 
     def _left_label(self, parent, text, **kw):
-        return tk.Label(parent, text=text, font=FONT,  # label glyph ~14
+        return tk.Label(parent, text=text, font=self._LEFT_FONT_BOLD,
                         bg=self._LEFT_BG, fg=self._LEFT_FG,
                         anchor="w", **kw)
 
@@ -2518,9 +2730,9 @@ class EditorWindow(tk.Toplevel):
     def _left_entry(self, parent, width, default="", justify="left"):
         """固定像素寬輸入框（白底、近無邊框，照原版）；回傳 StringVar。"""
         var = tk.StringVar(value=default)
-        holder = tk.Frame(parent, bg=self._LEFT_BG, width=width, height=25)
+        holder = tk.Frame(parent, bg=self._LEFT_BG, width=width, height=self._LEFT_ROW_H)
         holder.pack_propagate(False)
-        tk.Entry(holder, textvariable=var, font=FONT, bg="#ffffff",
+        tk.Entry(holder, textvariable=var, font=self._LEFT_FONT, bg="#ffffff",
                  fg=self._LEFT_FG, relief="flat", borderwidth=0,
                  highlightthickness=1, highlightbackground="#f0f0f0",
                  highlightcolor=self._LEFT_SEP, justify=justify,
@@ -2529,9 +2741,9 @@ class EditorWindow(tk.Toplevel):
         return var, holder
 
     def _left_combo(self, parent, values, width, readonly=True):
-        holder = tk.Frame(parent, bg=self._LEFT_BG, width=width, height=25)
+        holder = tk.Frame(parent, bg=self._LEFT_BG, width=width, height=self._LEFT_ROW_H)
         holder.pack_propagate(False)
-        combo = ttk.Combobox(holder, values=values, font=FONT,
+        combo = ttk.Combobox(holder, values=values, font=self._LEFT_FONT,
                              style="Left.TCombobox",
                              state="readonly" if readonly else "normal")
         combo.pack(fill="both", expand=True)
@@ -2539,9 +2751,9 @@ class EditorWindow(tk.Toplevel):
 
     def _insert_button(self, parent, func):
         """插入→鈕：原版 63x25、底 #b5bed6、邊 #363940、字 #121316。"""
-        holder = tk.Frame(parent, bg=self._LEFT_BG, width=63, height=25)
+        holder = tk.Frame(parent, bg=self._LEFT_BG, width=63, height=self._LEFT_ROW_H)
         holder.pack_propagate(False)
-        tk.Button(holder, text="插入→", font=FONT,
+        tk.Button(holder, text="插入→", font=self._LEFT_FONT_BOLD,
                   bg=self._LEFT_BLUE, fg=self._LEFT_FG_DARK,
                   activebackground=self._LEFT_BLUE,
                   activeforeground=self._LEFT_FG_DARK,
@@ -2579,7 +2791,7 @@ class EditorWindow(tk.Toplevel):
         row.pack(fill="x", pady=(6, 8))
         labels = []
         for txt in texts:
-            lb = tk.Label(row, text=txt, font=FONT,
+            lb = tk.Label(row, text=txt, font=self._LEFT_FONT_BOLD,
                           bg=self._LEFT_BG, fg=self._LEFT_LINK,
                           cursor="hand2", underline=True)
             lb.bind("<Button-1>",
@@ -2613,13 +2825,13 @@ class EditorWindow(tk.Toplevel):
         row = ttk.Frame(parent)
         row.pack(fill="x", padx=6, pady=3)
         if label:
-            ttk.Label(row, text=label, font=FONT_SMALL,
+            ttk.Label(row, text=label, font=self._LEFT_FONT_BOLD,
                       width=max(9, len(label) * 2 + 1)).pack(side="left")
         return row
 
     def _entry(self, parent, width=10, default=""):
         var = tk.StringVar(value=default)
-        ttk.Entry(parent, textvariable=var, width=width, font=FONT).pack(
+        ttk.Entry(parent, textvariable=var, width=width, font=self._LEFT_FONT).pack(
             side="left", padx=2)
         return var
 
@@ -2731,6 +2943,8 @@ class EditorWindow(tk.Toplevel):
             self._left_label(row, text).grid(row=0, column=i, sticky="w")
         row = self._left_row(sec, [93, 71, 74, 5, 63])
         self._kb_key, _h = self._left_entry(row, 89)
+        # 清單20：按鍵欄特殊鍵擷取（Esc/F鍵/方向鍵等填鍵名）
+        self._bind_key_name_entry(_h.winfo_children()[0], self._kb_key)
         _h.grid(row=0, column=0, sticky="w")
         self._kb_type, _h = self._left_combo(row, ["按鍵", "按下", "彈起"], 61)
         self._kb_type.current(0)
@@ -2746,11 +2960,14 @@ class EditorWindow(tk.Toplevel):
         # DIALOG 148 id1113 msctls_hotkey32：未設組合鍵顯示「無」
         self._kb_combo, _h = self._left_entry(row, 149, "無")
         self._kb_combo_entry = _h.winfo_children()[0]
-        # 清單14D：DIALOG 148 id1113 msctls_hotkey32 為擷取控件，
-        # 原 _capture_combo 無任何呼叫端、只能手打；點入欄位即
-        # 擷取下一組組合鍵（Esc 取消、Backspace 清除為「無」）
+        # 清單14D：DIALOG 148 id1113 msctls_hotkey32 為擷取控件。
+        # 清單20：改欄位本身綁 <KeyPress> 持續擷取（舊 FocusIn+
+        # bind_all 擷取一次後解除，之後變普通輸入框可自由打字；
+        # 且 unbind_all 會清掉其他擷取者綁定）。修飾鍵等待主鍵、
+        # Esc 擷取（清單19）、Backspace/Delete 清除為「無」。
         self._kb_combo_entry.bind(
-            "<FocusIn>", lambda _e: self._capture_combo(self._kb_combo))
+            "<KeyPress>",
+            lambda e: self._captured_combo(e, self._kb_combo))
         _h.grid(row=0, column=1, sticky="w")
         self._insert_button(row, self._insert_combo).grid(
             row=0, column=3, sticky="e")
@@ -2778,6 +2995,8 @@ class EditorWindow(tk.Toplevel):
         row = self._left_row(sec, [46, 106, 79, 75])
         self._left_label(row, "按鍵").grid(row=0, column=0, sticky="w")
         self._kb_query, _h = self._left_entry(row, 106)
+        # 清單20：查詢按鍵碼欄同樣擷取特殊鍵（按 Esc 顯示 27）
+        self._bind_key_name_entry(_h.winfo_children()[0], self._kb_query)
         _h.grid(row=0, column=1, sticky="w")
         self._left_label(row, "= 按鍵碼").grid(row=0, column=2, sticky="w",
                                              padx=(8, 0))
@@ -3146,7 +3365,7 @@ class EditorWindow(tk.Toplevel):
         _ret_var.set("GetColor")
         _h.pack(padx=(39, 0), pady=(6, 6), anchor="w")
         tk.Label(form, text="⚠ 返回值顏色為十六進制字符串值",
-                 font=FONT_SMALL, bg=self._LEFT_BG, fg="#398336").pack(
+                 font=self._LEFT_FONT, bg=self._LEFT_BG, fg="#398336").pack(
             anchor="w", padx=(15, 0), pady=(2, 4))
         # -- 找色/找圖表單（原版未在影片展開，排版推定同左欄欄寬）
         form = tk.Frame(sec, bg=self._LEFT_BG)
@@ -3236,7 +3455,7 @@ class EditorWindow(tk.Toplevel):
                                              padx=(15, 0))
         self._oth_app, _h = self._left_entry(row, 106, '"notepad.exe"')
         _h.grid(row=0, column=1, sticky="w")
-        tk.Button(row, text="...", font=FONT_SMALL, width=2, padx=0,
+        tk.Button(row, text="...", font=self._LEFT_FONT, width=2, padx=0,
                   bg="#fcfcfc",
                   fg=self._LEFT_FG, relief="solid", borderwidth=1,
                   highlightthickness=0,
@@ -3269,27 +3488,66 @@ class EditorWindow(tk.Toplevel):
             row=0, column=3, sticky="e")
         # 自定義例子：黃底屬性格（f_008：底 #fafacd、標題列
         # #d8dbc7、選取列 #2960bd 白字）
-        example = tk.Frame(sec, bg="#fafacd", width=243)
+        # 清單21 截圖量測對齊（左原版/右復刻同圖量像素）：
+        # 原版框 237x68、標題列高約17、資料列高15-16、標籤
+        # 縮排15、標籤欄寬121、值欄起點距框左140、值欄寬62、
+        # 下拉箭頭欄寬16 緊貼值右側、展開選項列與值欄同起點
+        # 同寬。舊版列高22、值欄起點124、選項列 padx150 與
+        # 值欄錯位26px，整體撐高撐寬。控件型別無原版直接
+        # 證據，以截圖量測為準（明標）。
+        _ex = {"box_w": 237, "title_h": 17, "row_h": 16,
+               "list_h": 15, "indent": 15, "label_w": 121,
+               "gap": 4, "value_w": 62, "arrow_w": 16}
+        self._uv_example_geom = _ex
+        example = tk.Frame(sec, bg="#fafacd", width=_ex["box_w"],
+                           height=_ex["title_h"] + _ex["row_h"] * 2
+                           + _ex["list_h"] + 2)
         example.pack(anchor="w", pady=(6, 2))
         example.pack_propagate(False)
-        tk.Label(example, text="⊟ 自定義", font=FONT_SMALL,
-                 bg="#d8dbc7", fg="#555555", anchor="w").pack(fill="x")
-        for label, value, selected in (
-                ("普通輸入框的例子", "默認值", False),
-                ("下拉列表框的例子", "選項1", True)):
-            erow = tk.Frame(example, bg="#fafacd")
-            erow.pack(fill="x", padx=(18, 0))
+        _title = tk.Frame(example, bg="#d8dbc7", height=_ex["title_h"])
+        _title.pack(fill="x")
+        _title.pack_propagate(False)
+        tk.Label(_title, text="⊟ 自定義", font=FONT_SMALL,
+                 bg="#d8dbc7", fg="#555555", anchor="w",
+                 padx=2, pady=0, borderwidth=0).pack(
+                     side="left", fill="y")
+        for label, value, selected, is_drop in (
+                ("普通輸入框的例子", "默認值", False, False),
+                ("下拉列表框的例子", "選項1", True, True)):
+            erow = tk.Frame(example, bg="#fafacd", height=_ex["row_h"])
+            erow.pack(fill="x")
+            erow.pack_propagate(False)
+            for _i, _w in enumerate((_ex["indent"], _ex["label_w"],
+                                     _ex["gap"], _ex["value_w"],
+                                     _ex["arrow_w"])):
+                erow.columnconfigure(_i, minsize=_w)
+            erow.rowconfigure(0, minsize=_ex["row_h"])
             tk.Label(erow, text=label, font=FONT_SMALL,
                      bg="#2960bd" if selected else "#fafacd",
                      fg="#ffffff" if selected else self._LEFT_FG,
-                     anchor="w").pack(side="left")
+                     anchor="w", padx=1, pady=0,
+                     borderwidth=0).grid(row=0, column=1, sticky="nsew")
             tk.Label(erow, text=value, font=FONT_SMALL, bg="#ffffff",
-                     fg=self._LEFT_FG, anchor="w", width=10).pack(
-                side="left", padx=(4, 0))
-        tk.Label(example, text="選項1", font=FONT_SMALL, bg="#2960bd",
-                 fg="#ffffff", anchor="w", width=10).pack(
-            anchor="w", padx=(150, 0))
-        example.configure(height=86)
+                     fg=self._LEFT_FG, anchor="w", padx=1, pady=0,
+                     borderwidth=0).grid(row=0, column=3, sticky="nsew")
+            if is_drop:
+                tk.Label(erow, text="▾", font=FONT_SMALL,
+                         bg="#d8dbc7", fg=self._LEFT_FG, anchor="center",
+                         padx=0, pady=0, borderwidth=0).grid(
+                             row=0, column=4, sticky="nsew")
+        # 展開的下拉選項列：與值欄同起點（indent+label+gap）
+        # 同寬同高級距，不再固定 padx150 錯位
+        _lrow = tk.Frame(example, bg="#fafacd", height=_ex["list_h"])
+        _lrow.pack(fill="x")
+        _lrow.pack_propagate(False)
+        for _i, _w in enumerate((_ex["indent"], _ex["label_w"],
+                                 _ex["gap"], _ex["value_w"],
+                                 _ex["arrow_w"])):
+            _lrow.columnconfigure(_i, minsize=_w)
+        _lrow.rowconfigure(0, minsize=_ex["list_h"])
+        tk.Label(_lrow, text="選項1", font=FONT_SMALL, bg="#2960bd",
+                 fg="#ffffff", anchor="w", padx=1, pady=0,
+                 borderwidth=0).grid(row=0, column=3, sticky="nsew")
         self._left_sep(sec)
         row = self._left_row(sec, [119, 99, 25, 63])
         self._left_label(row, "設置模擬方式").grid(row=0, column=0,
@@ -3319,7 +3577,9 @@ class EditorWindow(tk.Toplevel):
                 cat_labels.append("%s %s（%d）" % (_pname, _cat, _n))
         row = self._left_row(sec, [7, 228, 71])
         self._plugin_cat, _h = self._left_combo(row, cat_labels, 228)
-        self._plugin_cat.current(0)
+        # 清單21 全圖截圖：原版插件分類/命令下拉初始皆空白，
+        # 舊版預選「全部插件」與第一命令；改不預選（current=-1），
+        # 清單仍載入供下拉選擇，插入前未選已有提示。
         _h.grid(row=0, column=1, sticky="w")
         self._plugin_cat.bind("<<ComboboxSelected>>",
                               lambda _e: self._refresh_plugin_list())
@@ -3458,7 +3718,7 @@ class EditorWindow(tk.Toplevel):
             labels.append(_display(desc))
             self._plugin_inserts.append(insert)
         self._plugin_list.configure(values=labels)
-        if labels:
+        if labels and idx >= 0:
             self._plugin_list.current(0)
             # 清單14D：切換分類原不刷新參數/返回值欄，殘留上一
             # 分類的值，按插入會把舊參數套到新命令
@@ -3529,6 +3789,79 @@ class EditorWindow(tk.Toplevel):
         self.insert_code(code + "\n")
 
     # ---- 基本命令插入產生器
+    # 清單20：鍵名欄特殊鍵擷取。根因：_kb_key（基本命令鍵盤命令
+    # 按鍵欄）/_cmd_kb_key（全部命令底部表單）/_kb_query（查詢
+    # 按鍵碼）皆普通 Entry，_capture_key 無呼叫端為死碼；Esc/F鍵/
+    # 方向鍵等無字元可填，使用者按了欄位毫無反應（截圖回報）。
+    # 修法（使用者實測補充：整個欄位變成普通輸入框、什麼都抓
+    # 不到）：欄位改回擷取欄行為——綁 <KeyPress> 後任意鍵填入
+    # 鍵名並 return "break" 擋掉 Entry 預設打字，不可自由輸入
+    # （字母/數字/標點/F鍵/方向/特殊鍵/Esc/Backspace/Delete 全
+    # 擷取，鍵名與 qm_script KEY_NAMES 一致，插入
+    # KeyPress "Esc",1 送 vk27）。原版證據：
+    # DIALOG 148 按鍵組合為 msctls_hotkey32 擷取控件、原版鍵名表
+    # 含 0x1b Esc；鍵盤命令按鍵欄控件型別無直接證據（推定同為
+    # 擷取式），Esc 可擷取屬與清單19 一致的刻意追加。
+    _KEY_NAME_KEYSYMS = {
+        "Escape": "Esc", "Return": "Enter", "KP_Enter": "Enter",
+        "space": "Space", "Tab": "Tab", "ISO_Left_Tab": "Tab",
+        "Left": "Left", "Right": "Right", "Up": "Up", "Down": "Down",
+        "Home": "Home", "End": "End", "Prior": "PageUp",
+        "Next": "PageDown", "Insert": "Insert",
+        "Caps_Lock": "CapsLock", "Num_Lock": "NumLock",
+        "Scroll_Lock": "ScrollLock", "Pause": "Pause",
+        "Print": "PrintScreen", "Sys_Req": "PrintScreen",
+        "Control_L": "Ctrl", "Control_R": "Ctrl",
+        "Shift_L": "Shift", "Shift_R": "Shift",
+        "Alt_L": "Alt", "Alt_R": "Alt",
+        "Super_L": "LWin", "Super_R": "RWin", "Menu": "Apps",
+        "KP_Multiply": "Num*", "KP_Add": "Num+", "KP_Subtract": "Num-",
+        "KP_Decimal": "Num.", "KP_Divide": "Num/",
+    }
+
+    @classmethod
+    def _key_name_for_keysym(cls, keysym):
+        if not isinstance(keysym, str) or not keysym:
+            return None
+        if keysym in cls._KEY_NAME_KEYSYMS:
+            return cls._KEY_NAME_KEYSYMS[keysym]
+        if re.fullmatch(r"F\d{1,2}", keysym):
+            return keysym
+        if keysym.startswith("KP_") and keysym[3:].isdigit():
+            return "Num" + keysym[3:]
+        return None
+
+    def _bind_key_name_entry(self, entry, var):
+        entry.bind("<KeyPress>",
+                   lambda e, v=var: self._key_name_entry_key(e, v),
+                   add="+")
+
+    _KEY_NAME_PUNCT = {
+        "semicolon": ";", "equal": "=", "comma": ",", "minus": "-",
+        "period": ".", "slash": "/", "grave": "`", "bracketleft": "[",
+        "backslash": "\\", "bracketright": "]", "apostrophe": "'",
+    }
+
+    def _key_name_entry_key(self, event, var):
+        """擷取欄：任意鍵填鍵名、擋自由打字（清單20）。"""
+        keysym = getattr(event, "keysym", "")
+        if keysym in ("BackSpace", "Delete"):
+            name = "Backspace" if keysym == "BackSpace" else "Delete"
+        else:
+            name = self._key_name_for_keysym(keysym)
+        if name is None:
+            name = self._KEY_NAME_PUNCT.get(keysym)
+        if name is None and len(keysym) == 1:
+            name = keysym.upper()
+        if name is None:
+            char = getattr(event, "char", "") or ""
+            if len(char) == 1 and char.isprintable():
+                name = char.upper()
+        if name is not None:
+            var.set(name)
+            self.status.configure(text="已擷取按鍵：%s" % name)
+        return "break"  # 一律擋 Entry 預設打字/刪除/焦點移動
+
     def _capture_key(self, var):
         self.status.configure(text="請按一個鍵…")
         self.bind_all("<KeyPress>", lambda e: self._captured_key(e, var))
@@ -3560,11 +3893,9 @@ class EditorWindow(tk.Toplevel):
         # 組合插入不了；同 HotkeyCapture 修法，取消改 Backspace/
         # Delete 清除或不按插入）
         if event.keysym in ("BackSpace", "Delete"):
-            self.unbind_all("<KeyPress>")
             var.set("無")
             self.status.configure(text="組合鍵已清除")
             return "break"
-        self.unbind_all("<KeyPress>")
         parts = []
         state = event.state or 0
         if state & 0x0004:
@@ -3573,9 +3904,12 @@ class EditorWindow(tk.Toplevel):
             parts.append("Alt")
         if state & 0x0001:
             parts.append("Shift")
-        name = event.keysym
-        fixes = {"Return": "Enter", "Escape": "Esc", "space": "Space"}
-        name = fixes.get(name, name)
+        # 清單20：主鍵名用完整對映（方向/Home/PageUp 等舊版填
+        # keysym 原名 Prior/Next，插入後 parse_key 雖可解但顯示
+        # 與原版鍵名不一致）
+        name = self._key_name_for_keysym(event.keysym)
+        if name is None:
+            name = self._KEY_NAME_PUNCT.get(event.keysym, event.keysym)
         if len(name) == 1:
             name = name.upper()
         parts.append(name)
@@ -6330,8 +6664,9 @@ class EditorWindow(tk.Toplevel):
 
     # ------------------------------------------------------------ 右：屬性樹/說明
     def _build_right(self, parent):
-        # video6 右欄：左 icon 條（文件/清單/分隔/藍箭頭/扳手+/扳手×，
-        # 功能無影片證據，推定切分頁/刷新/編輯選取/清除選取）+標題列
+        # 清單22 右欄左 icon 條＝外部工具列（證據 EVIDENCE.md）：
+        # 工具圖示依 [ExternalProgramToolbar] 序、分隔線、板手+
+        # 添加工具、板手×刪除工具（STRING 62089/62090、BITMAP 270）
         strip = tk.Frame(parent, bg="#f0f0f0", width=43)  # editor_mouse PIL x1619-1662 w43
         strip.pack(side="left", fill="y")
         strip.pack_propagate(False)
@@ -6373,32 +6708,8 @@ class EditorWindow(tk.Toplevel):
         self.props_tree.pack(side="left", fill="both", expand=True,
                              padx=(4, 0), pady=4)
         self._props_scroll = props_scroll
-        # icon 條接線（推定，見上）
-        for icon, tip, func in (
-                ("side_copy", "腳本屬性",
-                 lambda: notebook.select(0)),
-                ("side_align", "腳本說明",
-                 lambda: notebook.select(1)),
-                (None, None, None),
-                ("side_redo", "刷新屬性", self._refresh_props_feedback),
-                ("side_smartfix", "編輯選取屬性", self._edit_prop),
-                ("side_delete", "清除選取", self._clear_prop_selection)):
-            if icon is None:
-                tk.Frame(strip, bg="#c9c9c9", height=1).pack(
-                    fill="x", padx=4, pady=6)
-                continue
-            btn = tk.Button(strip, relief="flat", bg="#f0f0f0",
-                            activebackground="#cce8ff", command=func,
-                            borderwidth=0, highlightthickness=0,
-                            width=32, height=28)
-            img = _small_icon(icon, master=self)
-            if img is not None:
-                self._icon_refs.append(img)
-                btn.configure(image=img)
-            else:
-                btn.configure(text=tip[:1], font=FONT_SMALL)
-            btn.pack(pady=3)
-            _Tooltip(btn, tip)
+        self._ext_tool_strip = strip
+        self._rebuild_ext_tools()
         self._bind_wheel(self.props_tree,
                          lambda u: self.props_tree.yview_scroll(u, "units"))
         self.props_tree.bind("<Double-1>", self._edit_prop)
@@ -6426,6 +6737,158 @@ class EditorWindow(tk.Toplevel):
         self.props_tree.selection_remove(self.props_tree.selection())
         self.status.configure(
             text="已清除屬性選取" if had else "目前沒有選取的屬性")
+
+    # ------------------------------------------------ 清單22 外部工具列
+    def _ext_tools(self):
+        windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot", "")
+        data = load_qmacro_ini(CONFIG_PATH) \
+            if load_qmacro_ini and os.path.isfile(CONFIG_PATH) else {}
+        return ext_tools_from_data(
+            data, exe_dir=_app_base_dir(), windows_dir=windir,
+            system_dir=os.path.join(windir, "System32") if windir else "")
+
+    def _save_ext_tools(self, tools):
+        if save_qmacro_ini is None:
+            return
+        data = load_qmacro_ini(CONFIG_PATH) \
+            if load_qmacro_ini and os.path.isfile(CONFIG_PATH) else {}
+        for sec in list(data):
+            if str(sec).lower() == QMACRO_CUSTOM_TOOLS_SECTION.lower():
+                del data[sec]
+        data["ExternalProgramToolbar"] = {}
+        for index, (name, path) in enumerate(tools):
+            data["ExternalProgramToolbar"]["Name%d" % index] = name
+            data["ExternalProgramToolbar"]["Path%d" % index] = path
+        save_qmacro_ini(CONFIG_PATH, data, include_defaults=False)
+
+    def _rebuild_ext_tools(self):
+        strip = getattr(self, "_ext_tool_strip", None)
+        if strip is None:
+            return
+        for child in strip.winfo_children():
+            child.destroy()
+        self._ext_tool_buttons = []
+        for name, path in self._ext_tools():
+            btn = tk.Button(
+                strip, relief="flat", bg="#f0f0f0",
+                activebackground="#cce8ff", borderwidth=0,
+                highlightthickness=0, width=32, height=32,
+                command=lambda n=name, p=path: self._open_ext_tool(n, p))
+            img = _win_exe_icon(path, master=self)
+            if img is not None:
+                self._icon_refs.append(img)
+                btn.configure(image=img)
+            # 圖示擷取失敗留空槽（影片畫圖同），tooltip 仍顯示名稱
+            btn.pack(pady=2)
+            _Tooltip(btn, name)
+            self._ext_tool_buttons.append(btn)
+        tk.Frame(strip, bg="#c9c9c9", height=1).pack(
+            fill="x", padx=4, pady=6)
+        for icon, tip, func in (
+                ("ext_tool_add", EXT_TOOL_ADD_TIP, self._add_ext_tool),
+                ("ext_tool_remove", EXT_TOOL_REMOVE_TIP,
+                 self._remove_ext_tool_menu)):
+            btn = tk.Button(strip, relief="flat", bg="#f0f0f0",
+                            activebackground="#cce8ff", command=func,
+                            borderwidth=0, highlightthickness=0,
+                            width=32, height=28)
+            img = _small_icon(icon, master=self)
+            if img is not None:
+                self._icon_refs.append(img)
+                btn.configure(image=img)
+            else:
+                btn.configure(text=tip[:1], font=FONT_SMALL)
+            btn.pack(pady=3)
+            _Tooltip(btn, tip)
+            self._ext_tool_buttons.append(btn)
+
+    def _open_ext_tool(self, name, path):
+        path = str(path or "").strip()
+        if "tortoisemerge" in os.path.basename(path).lower():
+            # 影片：點腳本對比先開 QMScript *.Q 對話框（STRING 62136）
+            script_dir = os.path.join(_app_base_dir(), "QMScript")
+            chosen = _win_open_dialog(
+                name, EXT_TOOL_Q_FILTER, "*.Q",
+                initial_dir=script_dir if os.path.isdir(script_dir) else "")
+            if chosen is None:
+                chosen = filedialog.askopenfilename(
+                    title=name,
+                    filetypes=[(EXT_TOOL_Q_FILTER, "*.Q")],
+                    initialdir=script_dir if os.path.isdir(script_dir)
+                    else None, parent=self)
+            if not chosen:
+                return
+            if not os.path.isfile(path):
+                self.status.configure(
+                    text="TortoiseMerge 不存在：%s" % path)
+                return
+            current = getattr(self.qscript, "path", "") or ""
+            args = [path] + ([current] if current
+                             and os.path.isfile(current) else []) + [chosen]
+            try:
+                subprocess.Popen(args)
+            except Exception as exc:
+                messagebox.showerror(name, "無法開啟：%s" % exc,
+                                     parent=self)
+            return
+        if not path:
+            self.status.configure(text="工具路徑是空的，無法開啟。")
+            return
+        if "$" in path and sys.platform != "win32":
+            self.status.configure(
+                text="「%s」是 Windows 系統工具，目前環境無法開啟。" % name)
+            return
+        try:
+            subprocess.Popen([path])
+            self.status.configure(text="已開啟工具：%s" % name)
+        except Exception as exc:
+            messagebox.showerror(name, "無法開啟 %s：%s" % (path, exc),
+                                 parent=self)
+
+    def _add_ext_tool(self):
+        # 影片：點板手+直接開 EXE Files (*.exe) 對話框
+        path = _win_open_dialog(EXT_TOOL_ADD_TIP, EXT_TOOL_EXE_FILTER,
+                                "*.exe")
+        if path is None:
+            path = filedialog.askopenfilename(
+                title=EXT_TOOL_ADD_TIP,
+                filetypes=[(EXT_TOOL_EXE_FILTER, "*.exe")], parent=self)
+        if not path:
+            return
+        tools = self._ext_tools()
+        name = ext_tool_name_from_path(path)   # 推定，見 EVIDENCE.md
+        if any(t[0] == name for t in tools):
+            messagebox.showwarning(
+                EXT_TOOL_ADD_TIP, "已有同名工具「%s」。" % name,
+                parent=self)
+            return
+        tools.append((name, path))
+        self._save_ext_tools(tools)
+        self._rebuild_ext_tools()
+        self.status.configure(text="已添加工具：%s" % name)
+
+    def _remove_ext_tool_menu(self):
+        # 影片：點板手×彈出工具名選單，點選即移除
+        tools = self._ext_tools()
+        if not tools:
+            return
+        menu = tk.Menu(self, tearoff=0)
+        for index, (name, _path) in enumerate(tools):
+            menu.add_command(
+                label=name,
+                command=lambda i=index: self._remove_ext_tool(i))
+        btn = self._ext_tool_buttons[-1]
+        menu.tk_popup(btn.winfo_rootx() + btn.winfo_width(),
+                      btn.winfo_rooty())
+
+    def _remove_ext_tool(self, index):
+        tools = self._ext_tools()
+        if not 0 <= index < len(tools):
+            return
+        removed = tools.pop(index)
+        self._save_ext_tools(tools)
+        self._rebuild_ext_tools()
+        self.status.configure(text="已刪除工具：%s" % removed[0])
 
     def _comment_modified(self, _event=None):
         if self.comment_text.edit_modified():

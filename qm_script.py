@@ -1162,7 +1162,7 @@ _QMACRO_PRUNE_DEFAULTS = {
     QMACRO_CUSTOM_SECTION: {
         "minimize_on_run": "0", "show_guide": "1", "script_dir": "",
         "new_script_no_dialog": "0", "minimize_to_tray": "1",
-        "autostart": "0", "default_run_once": "0", "theme": "blue",
+        "autostart": "0", "startup_hide": "0", "default_run_once": "0", "theme": "blue",
         "editor_autocomplete": "1", "all_stop_hotkey": "0",
         "all_stop_hotkey_mod": "0", "enable_all_hotkey": "0",
         "enable_all_hotkey_mod": "0", "disable_all_hotkey": "0",
