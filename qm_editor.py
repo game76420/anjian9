@@ -683,6 +683,31 @@ def ext_tools_from_data(data, exe_dir="", windows_dir="", system_dir=""):
     return tools
 
 
+def resolve_ext_tool_launch(path, exists=None, which=None):
+    """清單24：原版預設 $SystemPath\\mspaint.exe（STRING 62089）在
+    Windows 11 已不存在（畫圖改 WindowsApps 別名），直接 Popen 拋
+    WinError 2。展開路徑不存在時，改以檔名經 PATH/App Paths 解析
+    （mspaint/calc/notepad 別名），ini 原值不改；解析不到回原路徑
+    讓錯誤訊息照舊顯示。"""
+    path = str(path or "").strip()
+    if not path:
+        return path
+    exists = exists or os.path.isfile
+    if exists(path):
+        return path
+    base = os.path.basename(path.replace("\\", "/"))
+    if base and base.lower().endswith(".exe"):
+        found = (which or shutil.which)(base)
+        if found:
+            return found
+        # Windows 執行別名（WindowsApps 在 PATH 時 which 找得到；
+        # 找不到也交給系統以檔名解析 App Paths）
+        if sys.platform == "win32" and base.lower() in (
+                "mspaint.exe", "calc.exe", "notepad.exe"):
+            return base
+    return path
+
+
 def ext_tool_name_from_path(path):
     """添加工具名稱（影片未完成添加、無證據，推定取檔名去副檔名）。"""
     base = os.path.basename(str(path or "").replace("\\", "/"))
@@ -6839,7 +6864,7 @@ class EditorWindow(tk.Toplevel):
                 text="「%s」是 Windows 系統工具，目前環境無法開啟。" % name)
             return
         try:
-            subprocess.Popen([path])
+            subprocess.Popen([resolve_ext_tool_launch(path)])
             self.status.configure(text="已開啟工具：%s" % name)
         except Exception as exc:
             messagebox.showerror(name, "無法開啟 %s：%s" % (path, exc),

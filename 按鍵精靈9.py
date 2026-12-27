@@ -35,6 +35,23 @@ from qm_tools import (FONT, FONT_SMALL, FONT_BOLD, FONT_TITLE, COLOR_BG,
                       center_window, ask_new_script, ask_package, TrayIcon,
                       show_command_help)
 from qm_editor import EditorWindow
+
+# 清單24 設置對話框：DIALOG 237/238 對話框單位（DU）→ px。
+# MS Sans Serif 8pt 基準（96 DPI）：x 1DU=1.5px、y 1DU=1.625px；
+# Windows 125% 縮放時由系統整體放大，與原版影片量測一致。
+SETTINGS_DU_X = 1.5
+SETTINGS_DU_Y = 1.625
+SETTINGS_DIALOG_DU = (416, 268)      # DIALOG 237 外框（按鈕列 y245+18+邊距）
+SETTINGS_NAV_DU = (1, 1, 93, 236)    # DIALOG 237 左導航 ListBox id1170
+SETTINGS_PAGE_DU = (102, 1, 307, 236)  # DIALOG 237 右頁 id1174
+
+
+def settings_du_rect(x, y, w=None, h=None):
+    """DU 座標 → px (x, y, w, h)，w/h 為 None 時回 None。"""
+    return (round(x * SETTINGS_DU_X), round(y * SETTINGS_DU_Y),
+            None if w is None else round(w * SETTINGS_DU_X),
+            None if h is None else round(h * SETTINGS_DU_Y))
+
 try:
     from qm_tools import export_qmn
 except Exception:
@@ -5193,35 +5210,63 @@ class MainWindow:
             return False
 
     def open_settings(self):
-        # 清單23：DIALOG 237 外框（左導航 ListBox id1170 93DU、右頁
-        # id1174 307DU、預設值/確定/取消/設置使用幫助）+ DIALOG 238
-        # 五頁控件；證據 evidence/settings_dialog/EVIDENCE.md。
-        # 第六頁「復刻追加」為原版沒有的設定，不冒充原版頁面。
+        # 清單24：完全比照原版。DIALOG 237 外框 416x268DU、左導航
+        # id1170 (1,1,93,236)、右頁 id1174 (102,1,307,236)、預設值
+        # id3 (225,245,50,18)/確定 id1 (290,245)/取消 id2 (354,245)/
+        # 設置使用幫助 id1210 (8,251,80,10)；DIALOG 238 五頁 77 控件
+        # DU 座標逐項 place 絕對定位（換算見 settings_du_rect）。
+        # 第六頁「復刻追加」原版沒有，保留明標、同規格版面。
+        # 證據 evidence/settings_dialog/EVIDENCE.md + dialogs.txt。
+        SFONT = ("微軟正黑體", 9)   # 原版 MS Sans Serif 8pt 對應字級
         win = tk.Toplevel(self.root)
         win.title("按鍵精靈 - 設置")
         win.configure(bg=COLOR_BG)
-        win.geometry("820x560")
-        win.minsize(760, 520)
+        _dw, _dh = settings_du_rect(*SETTINGS_DIALOG_DU)[:2]
+        win.geometry("%dx%d" % (_dw, _dh))
+        win.resizable(False, False)
         win.transient(self.root)
         if qm_icons is not None:
             qm_icons.set_window_icon(win, "tools")
-        body = tk.Frame(win, bg=COLOR_BG)
-        body.pack(fill="both", expand=True, padx=6, pady=6)
-        nav = tk.Frame(body, bg="#e8eef4", width=176,
-                       relief="sunken", bd=1)
-        nav.pack(side="left", fill="y")
-        nav.pack_propagate(False)
-        page_box = tk.Frame(body, bg=COLOR_BG, relief="sunken", bd=1)
-        page_box.pack(side="left", fill="both", expand=True, padx=(6, 0))
-        page_box.grid_rowconfigure(0, weight=1)
-        page_box.grid_columnconfigure(0, weight=1)
+
+        def _p(widget, x, y, w=None, h=None):
+            px, py, pw, ph = settings_du_rect(x, y, w, h)
+            kw = {"x": px, "y": py}
+            if pw is not None:
+                kw["width"] = pw
+            if ph is not None:
+                kw["height"] = ph
+            widget.place(**kw)
+            return widget
+
+        def _label(parent, text, x, y, w, h=9, **kw):
+            kw.setdefault("anchor", "w")
+            return _p(tk.Label(parent, text=text, font=SFONT, bg=COLOR_BG,
+                               **kw), x, y, w, h)
+
+        def _section(parent, text, x, y, line_x, line_w):
+            # DIALOG 238 區段標題 + 右側分隔線（Static 高 1DU）
+            _label(parent, text, x, y, line_x - x)
+            _p(tk.Frame(parent, bg="#b8b8b8"), line_x, y + 4, line_w, 1)
+
+        def _check(parent, var, text, x, y, w, h=12):
+            return _p(tk.Checkbutton(
+                parent, variable=var, text=text, font=SFONT, bg=COLOR_BG,
+                activebackground=COLOR_BG, anchor="w", bd=0,
+                highlightthickness=0), x, y, w, h)
+
+        # 左導航（id1170）：原廠 16x16 圖示 + 文字，列高 30px，
+        # 選取深藍底白字（原版影片量測），底色淺藍灰。
+        nav = tk.Frame(win, bg="#dbe5ee", relief="sunken", bd=1)
+        _p(nav, *SETTINGS_NAV_DU)
+        page_box = tk.Frame(win, bg=COLOR_BG)
+        _p(page_box, *SETTINGS_PAGE_DU)
         _pages = {}
         _nav_buttons = []
         _nav_icons = []
 
         def _make_page(key, label, icon_name=None):
             page = tk.Frame(page_box, bg=COLOR_BG)
-            page.grid(row=0, column=0, sticky="nsew")
+            page.place(x=0, y=0, relwidth=1, relheight=1)
             _pages[key] = page
             img = None
             if qm_icons is not None and icon_name:
@@ -5229,13 +5274,14 @@ class MainWindow:
                 if img is not None:
                     _nav_icons.append(img)
             btn = tk.Button(
-                nav, text="  " + label, image=img,
+                nav, text=" " + label, image=img,
                 compound="left" if img is not None else "none",
-                anchor="w", font=FONT, relief="flat", bd=0,
-                highlightthickness=0, bg="#e8eef4",
+                anchor="w", font=SFONT, relief="flat", bd=0,
+                highlightthickness=0, bg="#dbe5ee",
                 activebackground="#cce8ff",
                 command=lambda k=key: _show_page(k))
-            btn.pack(fill="x", ipady=7, padx=2, pady=1)
+            btn.place(x=1, y=1 + 30 * len(_nav_buttons),
+                      width=settings_du_rect(0, 0, 93)[2] - 3, height=30)
             _nav_buttons.append((key, btn))
             return page
 
@@ -5243,91 +5289,96 @@ class MainWindow:
             _pages[key].tkraise()
             for nav_key, btn in _nav_buttons:
                 if nav_key == key:
-                    btn.configure(bg="#2e6da4", fg="white",
-                                  activebackground="#2e6da4",
+                    btn.configure(bg="#3d7ca8", fg="white",
+                                  activebackground="#3d7ca8",
                                   activeforeground="white")
                 else:
-                    btn.configure(bg="#e8eef4", fg="black",
+                    btn.configure(bg="#dbe5ee", fg="black",
                                   activebackground="#cce8ff",
                                   activeforeground="black")
         s = self.settings
 
-        # ---- 常規（DIALOG 238：系統啟動/腳本運行/運行優先順序）
+        # ---- 常規（group y3：系統啟動 y24/腳本運行 y80）
         basic = _make_page("basic", "常規", "set_general")
-        ttk.Label(basic, text="系統啟動", font=FONT_BOLD).grid(
-            row=0, column=0, sticky="w", padx=12, pady=(12, 4))
+        _section(basic, "系統啟動", 14, 21, 59, 231)
         autostart_var = tk.BooleanVar(value=bool(s.get("autostart")))
-        autostart_check = ttk.Checkbutton(
-            basic, variable=autostart_var, text="開機時自動啟動按鍵精靈")
-        autostart_check.grid(row=1, column=1, sticky="w", padx=4, pady=4)
-        # DIALOG 238 id1175 + STRING 62009；未勾開機啟動時停用（影片）
+        autostart_check = _check(basic, autostart_var,
+                                 "開機時自動啟動按鍵精靈", 31, 33, 190, 14)
+        _p(tk.Frame(basic, bg="#b8b8b8"), 40, 47, 1, 11)
+        _p(tk.Frame(basic, bg="#b8b8b8"), 40, 56, 6, 1)
+        # id1175 (48,55,155) + STRING 62009；未勾開機啟動時停用
         startup_vis_var = tk.StringVar(value=(
             "啟動時隱藏按鍵精靈視窗" if s.get("startup_hide")
             else "啟動時顯示按鍵精靈視窗"))
         startup_vis_combo = ttk.Combobox(
             basic, textvariable=startup_vis_var, state="readonly",
             values=("啟動時顯示按鍵精靈視窗", "啟動時隱藏按鍵精靈視窗"),
-            font=FONT, width=28)
-        startup_vis_combo.grid(row=2, column=1, sticky="w",
-                               padx=(28, 4), pady=4)
+            font=SFONT)
+        _p(startup_vis_combo, 48, 52, 155)
 
         def _sync_startup_vis(*_args):
             startup_vis_combo.configure(
                 state="readonly" if autostart_var.get() else "disabled")
         autostart_var.trace_add("write", _sync_startup_vis)
         _sync_startup_vis()
-        ttk.Label(basic, text="腳本運行", font=FONT_BOLD).grid(
-            row=3, column=0, sticky="w", padx=12, pady=(12, 4))
-        sound_var = tk.BooleanVar(value=bool(s.get("sound_tip")))
-        ttk.Checkbutton(basic, variable=sound_var,
-                        text="啟動、暫停、停止腳本時發音提示").grid(
-                            row=4, column=1, sticky="w", padx=4, pady=4)
-        ttk.Label(basic, text="運行優先順序", font=FONT).grid(
-            row=7, column=1, sticky="w", padx=4, pady=(12, 2))
+        _section(basic, "腳本運行", 14, 77, 59, 231)
+        # 刻度標籤 id-1 y97（相對94）+ trackbar id1052 (77,105,126,21)
+        for _txt, _lx, _lw in (("最低", 79, 19), ("低", 103, 19),
+                               ("中", 126, 19), ("較高", 144, 19),
+                               ("高", 168, 16), ("最高", 186, 19)):
+            _label(basic, _txt, _lx, 94, _lw, 8)
+        _label(basic, "運行優先順序", 31, 111, 50, 10)
         priority_var = tk.IntVar(value=int(s.get("run_priority", 2)))
         priority_labels = ("最低", "低", "中", "較高", "高", "最高")
         priority_text = tk.StringVar(
             value=priority_labels[max(0, min(5, priority_var.get()))])
-        scale_row = ttk.Frame(basic)
-        scale_row.grid(row=8, column=1, sticky="w", padx=4, pady=2)
-        def _priority_changed(value):
-            level = max(0, min(5, int(round(float(value)))))
+        # 自繪 trackbar：軌道+六刻度+拇指，點/拖設定 0..5
+        _slider = tk.Canvas(basic, bg=COLOR_BG, highlightthickness=0,
+                            cursor="hand2")
+        _p(_slider, 77, 102, 126, 21)
+        _sw = settings_du_rect(0, 0, 126, 21)[2]
+
+        def _draw_slider():
+            _slider.delete("all")
+            x0, x1, cy = 8, _sw - 8, 12
+            _slider.create_line(x0, cy, x1, cy, fill="#a0a0a0", width=2)
+            for i in range(6):
+                tx = x0 + (x1 - x0) * i / 5
+                _slider.create_line(tx, cy + 3, tx, cy + 8, fill="#a0a0a0")
+            level = max(0, min(5, priority_var.get()))
+            tx = x0 + (x1 - x0) * level / 5
+            _slider.create_polygon(tx - 6, 22, tx - 6, 6, tx, 1, tx + 6, 6,
+                                   tx + 6, 22, fill="#2e9be6",
+                                   outline="#1b6fa8")
+
+        def _slider_set(event):
+            x0, x1 = 8, _sw - 8
+            level = max(0, min(5, round((event.x - x0) * 5 / (x1 - x0))))
             priority_var.set(level)
             priority_text.set(priority_labels[level])
-        ttk.Scale(scale_row, from_=0, to=5, orient="horizontal", length=220,
-                  variable=priority_var,
-                  command=_priority_changed).pack(side="left")
-        ttk.Label(scale_row, textvariable=priority_text, font=FONT).pack(
-            side="left", padx=8)
-        ttk.Label(basic, text="最低　低　中　較高　高　最高",
-                  font=FONT_SMALL, foreground="#666666").grid(
-                      row=9, column=1, sticky="w", padx=4, pady=2)
-        # ---- 熱鍵（DIALOG 238：熱鍵模式（*）五式/全局熱鍵）
+            _draw_slider()
+        _slider.bind("<Button-1>", _slider_set)
+        _slider.bind("<B1-Motion>", _slider_set)
+        _draw_slider()
+        sound_var = tk.BooleanVar(value=bool(s.get("sound_tip")))
+        _check(basic, sound_var, "啟動、暫停、停止腳本時發音提示",
+               31, 136, 200, 13)
+
+        # ---- 熱鍵（group y216：熱鍵模式 y237/全局熱鍵 y349）
         hotkeys = _make_page("hotkeys", "熱鍵", "set_hotkey")
-        ttk.Label(hotkeys, text="熱鍵模式（*）", font=FONT_BOLD).grid(
-            row=0, column=0, sticky="w", padx=12, pady=(12, 4))
+        _section(hotkeys, "熱鍵模式（*）", 14, 21, 76, 214)
         mode_var = tk.IntVar(value=int(s.get("hotkey_mode", 0)))
         for i, label in enumerate(HOTKEY_MODES):
-            ttk.Radiobutton(hotkeys, variable=mode_var, value=i,
-                            text=label).grid(row=1 + i, column=1, sticky="w",
-                                             padx=4, pady=3)
-        ttk.Label(hotkeys, text="友情提示：（*）需要重啟按鍵精靈",
-                  font=FONT_SMALL, foreground="#666666").grid(
-                      row=6, column=1, sticky="w", padx=4, pady=6)
-        ttk.Label(hotkeys, text="（普通=輪詢不佔用、增強=RegisterHotKey佔用、"
-                                "軟體=低階hook；硬體需驅動、共用方式無證據，"
-                                "兩者降級增強模式。）",
-                  font=FONT_SMALL, foreground="#666666",
-                  wraplength=560, justify="left").grid(  # Step15B 換行不撐寬欄
-                      row=7, column=1, sticky="w", padx=4, pady=2)
-        ttk.Label(hotkeys, text="全局熱鍵", font=FONT_BOLD).grid(
-            row=8, column=0, sticky="w", padx=12, pady=(14, 4))
-        ttk.Label(hotkeys, text="熱鍵功能", font=FONT).grid(
-            row=9, column=1, sticky="w", padx=4, pady=4)
-        ttk.Label(hotkeys, text="熱鍵設定", font=FONT).grid(
-            row=9, column=2, sticky="w", padx=4, pady=4)
-        # DIALOG 238 id1177 熱鍵功能下拉 + id1178 msctls_hotkey32：
-        # STRING 62013 五功能切換同一擷取框
+            _p(tk.Radiobutton(
+                hotkeys, variable=mode_var, value=i, text=label,
+                font=SFONT, bg=COLOR_BG, activebackground=COLOR_BG,
+                anchor="w", bd=0, highlightthickness=0),
+                31, 40 + 15 * i, 262, 14)
+        _label(hotkeys, "友情提示：（*）需要重啟按鍵精靈", 53, 117, 190, 9)
+        _section(hotkeys, "全局熱鍵", 14, 133, 77, 230)
+        _label(hotkeys, "熱鍵功能", 38, 147, 56, 12)
+        _label(hotkeys, "熱鍵設定", 120, 147, 56, 12)
+        # id1177 下拉 (31,376,85) + id1178 hotkey (118,376,93)
         _global_defs = (("中止全部腳本運行", "stop", (123, 0)),
                         ("全部腳本有效", "enable_all", (0, 0)),
                         ("全部腳本無效", "disable_all", (0, 0)),
@@ -5336,15 +5387,16 @@ class MainWindow:
         _global_values = {
             key: normalize_hotkey(s.get(key + "_hotkey", default[0]),
                                   s.get(key + "_hotkey_mod", default[1]))
-            for _label, key, default in _global_defs}
+            for _label2, key, default in _global_defs}
         _global_current = ["stop"]
         global_func_var = tk.StringVar(value=_global_defs[0][0])
         global_func_combo = ttk.Combobox(
             hotkeys, textvariable=global_func_var, state="readonly",
-            values=tuple(d[0] for d in _global_defs), font=FONT, width=20)
-        global_func_combo.grid(row=10, column=1, sticky="w", padx=4, pady=4)
-        global_capture = HotkeyCapture(hotkeys, *_global_values["stop"])
-        global_capture.grid(row=10, column=2, sticky="w", padx=4, pady=4)
+            values=tuple(d[0] for d in _global_defs), font=SFONT)
+        _p(global_func_combo, 31, 160, 85)
+        global_capture = HotkeyCapture(hotkeys, *_global_values["stop"],
+                                       width=10)
+        _p(global_capture, 118, 160, 93)
 
         def _sync_global_capture():
             _global_values[_global_current[0]] = normalize_hotkey(
@@ -5374,108 +5426,84 @@ class MainWindow:
                 if self.key == _global_current[0]:
                     global_capture.set(*_global_values[self.key])
         _global_captures = {key: _GlobalCaptureRef(key)
-                            for _label, key, _d in _global_defs}
+                            for _label2, key, _d in _global_defs}
         stop_capture = _global_captures["stop"]
-        ttk.Label(hotkeys, text="各腳本的啟動/暫停/中止熱鍵在腳本屬性中設定；"
-                                "全部中止熱鍵（屬性面板）目前為 %s；"
-                                "全域熱鍵在 Windows 上生效。"
-                                % hotkey_display(
-                                    *normalize_hotkey(
-                                        s.get("all_stop_hotkey", 0),
-                                        s.get("all_stop_hotkey_mod", 0))),
-                  font=FONT_SMALL, foreground="#666666",
-                  wraplength=560, justify="left").grid(
-                      row=11, column=1, columnspan=2, sticky="w",
-                      padx=4, pady=10)
 
-        # ---- 自動備份（DIALOG 238：定期備份/自動備份）
+        # ---- 自動備份（group y434：定期備份 y455/自動備份 y551）
         backup = _make_page("backup", "自動備份", "set_backup")
-        ttk.Label(backup, text="定期備份", font=FONT_BOLD).grid(
-            row=0, column=0, sticky="w", padx=12, pady=(12, 4))
-        ttk.Label(backup, text="定期自動備份腳本", font=FONT).grid(
-            row=1, column=1, sticky="w", padx=4, pady=4)
-        # STRING 62098 四選項
+        _section(backup, "定期備份", 14, 21, 59, 231)
+        _label(backup, "定期自動備份腳本", 31, 39, 120, 11)
+        # id1180 (31,485,178) STRING 62098 四選項
         periodic_var = tk.StringVar(value=self.BACKUP_PERIODS[max(
             0, min(3, int(s.get("auto_backup_periodic", 0) or 0)))])
-        ttk.Combobox(backup, textvariable=periodic_var, state="readonly",
-                     values=self.BACKUP_PERIODS, font=FONT, width=42).grid(
-                         row=2, column=1, sticky="w", padx=4, pady=4)
-        ttk.Label(backup, text="備份到資料夾：", font=FONT).grid(
-            row=3, column=1, sticky="w", padx=4, pady=4)
+        _p(ttk.Combobox(backup, textvariable=periodic_var, state="readonly",
+                        values=self.BACKUP_PERIODS, font=SFONT), 31, 51, 178)
+        _p(tk.Frame(backup, bg="#b8b8b8"), 37, 64, 1, 10)
+        _p(tk.Frame(backup, bg="#b8b8b8"), 38, 73, 5, 1)
+        _label(backup, "備份到資料夾：", 46, 69, 57, 11)
         backup_dir_var = tk.StringVar(
-            value=s.get("backup_dir") or "script_backup")  # 相鄰預設值證據
-        ttk.Entry(backup, textvariable=backup_dir_var, width=38,
-                  font=FONT).grid(row=4, column=1, sticky="w", padx=4, pady=4)
-        ttk.Button(backup, text="路徑選擇...",
-                   command=lambda: backup_dir_var.set(
-                       filedialog.askdirectory(
-                           title=STRING_MESSAGES.get(62241, "請選擇資料夾"),
-                                               parent=win)
-                       or backup_dir_var.get())).grid(
-                           row=4, column=2, padx=4, pady=4)
-        ttk.Label(backup, font=FONT_SMALL, foreground="#666666",
-                  wraplength=460, justify="left",
-                  text="友情提示：在主界面腳本列表空白處點擊右鍵，"
-                       "選擇“備份所有腳本”功能，即可立刻備份您的腳本").grid(
-                           row=5, column=1, sticky="w", padx=4, pady=8)
-        ttk.Label(backup, text="自動備份", font=FONT_BOLD).grid(
-            row=6, column=0, sticky="w", padx=12, pady=(12, 4))
+            value=s.get("backup_dir") or "script_backup")
+        _p(ttk.Entry(backup, textvariable=backup_dir_var, font=SFONT),
+           104, 67, 105)
+        _p(tk.Button(backup, text="路徑選擇...", font=SFONT,
+                      command=lambda: backup_dir_var.set(
+                          filedialog.askdirectory(
+                              title=STRING_MESSAGES.get(62241, "請選擇資料夾"),
+                              parent=win) or backup_dir_var.get())),
+           210, 67, 43, 13)
+        _label(backup, "友情提示：在主界面腳本列表空白處點擊右鍵，"
+                       "選擇“備份所有腳本”功能，即可立刻備份您的腳本",
+               46, 84, 220, 23, wraplength=330, justify="left",
+               anchor="nw")
+        _section(backup, "自動備份", 14, 117, 59, 231)
         on_save_var = tk.BooleanVar(value=bool(s.get("auto_backup_on_save")))
-        ttk.Checkbutton(backup, variable=on_save_var,
-                        text="使用自動備份功能（打開、保存腳本時備份）").grid(
-                            row=7, column=1, sticky="w", padx=4, pady=4)
-        # DIALOG 238 id1266/1267：自動保存核取+間隔分鐘（原在自動備份頁）
+        _check(backup, on_save_var,
+               "使用自動備份功能（打開、保存腳本時備份）", 31, 139, 262, 13)
         autosave_enabled_var = tk.BooleanVar(
             value=int(s.get("auto_save_interval", 0) or 0) > 0)
-        autosave_row = ttk.Frame(backup)
-        autosave_row.grid(row=8, column=1, sticky="w", padx=4, pady=4)
-        ttk.Checkbutton(autosave_row, variable=autosave_enabled_var,
-                        text="使用自動保存功能，時間間隔：").pack(side="left")
+        _check(backup, autosave_enabled_var, "使用自動保存功能，時間間隔：",
+               31, 159, 128, 12)
         autosave_var = tk.IntVar(value=int(
             s.get("auto_save_interval", 0) or 0) or 10)
-        ttk.Spinbox(autosave_row, from_=1, to=120, width=6,
-                    textvariable=autosave_var, font=FONT).pack(
-                        side="left", padx=4)
-        ttk.Label(autosave_row, text="分鐘", font=FONT).pack(side="left")
+        _p(ttk.Spinbox(backup, from_=1, to=120, textvariable=autosave_var,
+                       font=SFONT), 159, 158, 41)
+        _label(backup, "分鐘", 206, 159, 27, 10)
 
-        # ---- 腳本格式（DIALOG 238：代碼顏色/腳本設置；編輯器接線見報告）
+        # ---- 腳本格式（group y650：代碼顏色 y671/腳本設置 y834）
         fmt = _make_page("fmt", "腳本格式", "set_format")
-        ttk.Label(fmt, text="代碼顏色", font=FONT_BOLD).grid(
-            row=0, column=0, sticky="w", padx=12, pady=(12, 4))
-        ttk.Label(fmt, text="普通視圖代碼顏色", font=FONT).grid(
-            row=1, column=1, sticky="w", padx=4, pady=4)
-        # 顏色分類照 STRING 62244；點選分類後選色，右側「示例」預覽
+        _section(fmt, "代碼顏色", 14, 21, 59, 231)
+        _p(tk.LabelFrame(fmt, text="普通視圖代碼顏色", font=SFONT,
+                         bg=COLOR_BG), 31, 36, 97, 137)
         _color_keys = ("color_error", "color_comment", "color_uservar",
                        "color_call", "color_text", "color_stop",
                        "color_condition", "color_jump", "color_label",
                        "color_loop", "color_control", "color_sub")
-        # STRING 62244 十二分類原文（qm_help 表）
         color_categories = tuple(zip(
             SENTENCE_COLOR_CATEGORIES or
             ("語句錯誤", "注釋", "自定義變數", "調用/滑鼠/鍵盤",
              "標準文本", "腳本停止/VBS執行塊", "判斷", "跳轉", "標記",
              "循環", "其它控制", "副程式/函數"), _color_keys))
         color_vars = {key: tk.StringVar(value=str(s.get(key, "#000000")))
-                      for _label, key in color_categories}
-        _color_frame = ttk.Frame(fmt)
-        _color_frame.grid(row=2, column=1, sticky="w", padx=4, pady=4)
-        color_box = tk.Listbox(_color_frame, height=12, width=24, font=FONT,
-                               exportselection=False)
-        _color_scroll = ttk.Scrollbar(
-            _color_frame, orient="vertical",
-            command=color_box.yview)  # Step16 補捲軸
-        color_box.configure(yscrollcommand=_color_scroll.set)
-        _color_scroll.pack(side="right", fill="y")
-        color_box.pack(side="left", fill="both", expand=True)
+                      for _label2, key in color_categories}
+        # id1288 ListBox (35,696,89,105)，12 列無捲軸（原版）
+        color_box = tk.Listbox(fmt, font=(SFONT[0], 8), exportselection=False,
+                               activestyle="none", bd=1, relief="sunken")
+        _p(color_box, 35, 46, 89, 105)
         for label, _key in color_categories:
             color_box.insert("end", label)
         color_box.selection_set(0)
-        ttk.Label(fmt, text="示例", font=FONT).grid(
-            row=1, column=2, sticky="w", padx=8, pady=4)
-        sample = tk.Label(fmt, text="循環 10 次\n（鍵盤）按 \"Tab\" 鍵，1次",
-                          font=FONT, bg="white", relief="sunken", bd=1,
-                          justify="left", padx=8, pady=6)
-        sample.grid(row=2, column=2, sticky="nw", padx=8, pady=4)
+        # id1286 顏色下拉 (35,806,89)；選項清單無 STRING 證據
+        color_mode_var = tk.StringVar(value="自動")
+        color_mode_combo = ttk.Combobox(
+            fmt, textvariable=color_mode_var, state="readonly",
+            values=("自動", "自訂顏色..."), font=SFONT)
+        _p(color_mode_combo, 35, 156, 89)
+        # 示例 group id1287 (139,783,86,40) + Static id1289 (142,793,80,26)
+        _p(tk.LabelFrame(fmt, text="示例", font=SFONT, bg=COLOR_BG),
+           139, 133, 86, 40)
+        sample = tk.Label(fmt, text="循環 10 次", font=SFONT, bg="white",
+                          relief="sunken", bd=1, anchor="w")
+        _p(sample, 142, 143, 80, 26)
 
         def _refresh_sample(_event=None):
             sel = color_box.curselection()
@@ -5483,7 +5511,7 @@ class MainWindow:
                 key = color_categories[sel[0]][1]
                 _c = color_vars[key].get()
                 if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(_c or "")):
-                    _c = "#000000"   # 清單15：壞顏色值不崩潰
+                    _c = "#000000"
                 sample.configure(fg=_c)
         color_box.bind("<<ListboxSelect>>", _refresh_sample)
         _refresh_sample()
@@ -5500,13 +5528,6 @@ class MainWindow:
             if hex_color:
                 color_vars[key].set(hex_color)
                 _refresh_sample()
-        # DIALOG 238 id1286 顏色下拉（影片顯示「自動」；選項清單無
-        # STRING 證據，只提供自動/自訂顏色…，自訂開選色器）
-        color_mode_var = tk.StringVar(value="自動")
-        color_mode_combo = ttk.Combobox(
-            fmt, textvariable=color_mode_var, state="readonly",
-            values=("自動", "自訂顏色..."), font=FONT, width=18)
-        color_mode_combo.grid(row=3, column=1, sticky="w", padx=4, pady=4)
         color_mode_combo.bind(
             "<<ComboboxSelected>>",
             lambda _e: _pick_color()
@@ -5574,130 +5595,96 @@ class MainWindow:
                          focus=font_ok_btn, on_escape=dlg.destroy,
                          on_return=_font_ok)
             dlg.grab_set()
-        ttk.Button(fmt, text="設置編輯器字體",
-                   command=_open_font_dialog).grid(
-                       row=2, column=3, sticky="sw", padx=4, pady=4)
-        ttk.Label(fmt, text="腳本設置", font=FONT_BOLD).grid(
-            row=3, column=0, sticky="w", padx=12, pady=(14, 4))
+        # id1245 設置編輯器字體 (142,697,80,23)
+        _p(tk.Button(fmt, text="設置編輯器字體", font=SFONT,
+                      command=_open_font_dialog), 142, 47, 80, 23)
+        _section(fmt, "腳本設置", 14, 184, 59, 231)
         annotation_var = tk.BooleanVar(value=bool(s.get("export_annotation")))
-        ttk.Checkbutton(fmt, variable=annotation_var,
-                        text="導出批注檔").grid(row=4, column=1, sticky="w",
-                                               padx=4, pady=4)
+        _check(fmt, annotation_var, "導出批注檔", 31, 199, 90, 11)
         autocomplete_var = tk.BooleanVar(
             value=bool(s.get("editor_autocomplete", 1)))
-        ttk.Checkbutton(fmt, variable=autocomplete_var,
-                        text="打開自動補全").grid(row=5, column=1, sticky="w",
-                                                 padx=4, pady=4)
+        _check(fmt, autocomplete_var, "打開自動補全", 31, 212, 90, 11)
         strip_blank_var = tk.BooleanVar(value=bool(s.get("editor_strip_blank")))
-        ttk.Checkbutton(fmt, variable=strip_blank_var,
-                        text="自動縮進時去除空行").grid(
-                            row=6, column=1, sticky="w", padx=4, pady=4)
-        # Step15C qmacro.ini 額外鍵 UI（區段推定見 qm_help）
-        recompose_open_var = tk.BooleanVar(
-            value=bool(s.get("script_line_recompose_open")))
-        ttk.Checkbutton(fmt, variable=recompose_open_var,
-                        text="開啟腳本行重組（ScriptLineRecomposeOpen）").grid(
-                            row=7, column=1, columnspan=3, sticky="w", padx=4, pady=4)  # Step15B
-        blank_tips_var = tk.BooleanVar(
-            value=bool(s.get("blank_line_auto_del_tips", 1)))
-        ttk.Checkbutton(fmt, variable=blank_tips_var,
-                        text="自動縮進去除空行時顯示提示（只顯示一次）").grid(
-                            row=8, column=1, columnspan=3, sticky="w", padx=4, pady=4)  # Step15B
-        system_log_var = tk.BooleanVar(value=bool(s.get("system_log")))
-        ttk.Checkbutton(fmt, variable=system_log_var,
-                        text="記錄系統日誌 qmacro.log（General\\SystemLog）").grid(
-                            row=9, column=1, columnspan=3, sticky="w", padx=4, pady=4)  # Step15B
-        ttk.Label(fmt, text="（本頁設定保存至 qmacro.ini，"
-                            "編輯器開啟時讀取套用；自動保存由主視窗計時。）",
-                  font=FONT_SMALL, foreground="#666666",
-                  wraplength=540, justify="left").grid(  # Step15B 換行不撐寬欄
-                      row=10, column=1, columnspan=3, sticky="w", padx=4, pady=10)  # Step15B
+        _check(fmt, strip_blank_var, "自動縮進時去除空行", 31, 225, 120, 11)
 
-        # ---- 軟體更新（DIALOG 238：檢查升級/手動升級）
+        # ---- 軟體更新（group y905：檢查升級 y927/手動升級 y1018）
         update = _make_page("update", "軟體更新", "set_update")
-        ttk.Label(update, text="檢查升級", font=FONT_BOLD).grid(
-            row=0, column=0, sticky="w", padx=12, pady=(12, 4))
-        ttk.Label(update, text="請選擇升級按鍵精靈的方式", font=FONT).grid(
-            row=1, column=1, sticky="w", padx=4, pady=4)
+        _section(update, "檢查升級", 14, 22, 59, 231)
+        _label(update, "請選擇升級按鍵精靈的方式", 31, 37, 170, 11)
         upgrade_var = tk.BooleanVar(value=bool(s.get("auto_check_upgrade", 1)))
-        ttk.Checkbutton(update, variable=upgrade_var,
-                        text="啟動自動檢查升級（推薦）").grid(
-                            row=2, column=1, sticky="w", padx=4, pady=4)
-        ttk.Label(update, text="手動升級", font=FONT_BOLD).grid(
-            row=3, column=0, sticky="w", padx=12, pady=(14, 4))
-        ttk.Label(update, text="您可以立即檢查更新，升級到最新版本。",
-                  font=FONT).grid(row=4, column=1, sticky="w", padx=4, pady=4)
-        ttk.Button(update, text="檢查更新",
-                   # DIALOG 1000 提醒更新..（不連線，確定開官網）
-                   command=lambda: (show_update_reminder(
-                       win, on_confirm=lambda: webbrowser.open(
-                           OFFICIAL_URL))
-                       if show_update_reminder is not None
-                       else webbrowser.open(OFFICIAL_URL))).grid(
-                       row=5, column=1, sticky="w", padx=4, pady=6)
-        link_row = ttk.Frame(update)
-        link_row.grid(row=6, column=1, sticky="w", padx=4, pady=4)
-        ttk.Label(link_row, text="查看更多資訊請訪問", font=FONT).pack(side="left")
-        link = tk.Label(link_row, text="www.anjian.com", font=FONT,
-                        fg="#0645ad", cursor="hand2")
-        link.pack(side="left", padx=4)
+        _check(update, upgrade_var, "啟動自動檢查升級（推薦）",
+               49, 54, 170, 12)
+        _section(update, "手動升級", 14, 113, 59, 231)
+        _label(update, "您可以立即檢查更新，升級到最新版本。", 31, 130, 230, 11)
+        _label(update, "查看更多資訊請訪問", 31, 143, 73, 10)
+        link = tk.Label(update, text="www.anjian.com", font=SFONT,
+                        bg=COLOR_BG, fg="#0645ad", cursor="hand2",
+                        anchor="w")
+        _p(link, 105, 143, 80, 10)
         link.bind("<Button-1>", lambda _e: webbrowser.open(OFFICIAL_URL))
+        _p(tk.Button(update, text="檢查更新", font=SFONT,
+                      command=lambda: (show_update_reminder(
+                          win, on_confirm=lambda: webbrowser.open(
+                              OFFICIAL_URL))
+                          if show_update_reminder is not None
+                          else webbrowser.open(OFFICIAL_URL))),
+           201, 141, 52, 13)
 
-        # ---- 復刻追加（原版五頁沒有，保留功能不冒充原版）
+        # ---- 復刻追加（原版五頁沒有，保留功能不冒充原版；同規格）
         extra = _make_page("extra", "復刻追加")
-        ttk.Label(extra, text="復刻追加設定（原版設置沒有此頁）",
-                  font=FONT_BOLD).grid(row=0, column=0, columnspan=3,
-                                       sticky="w", padx=12, pady=(12, 4))
-        minimize_var = tk.BooleanVar(value=bool(s.get("minimize_on_run")))
-        ttk.Checkbutton(extra, variable=minimize_var,
-                        text="運行腳本時最小化主視窗").grid(
-                            row=1, column=1, sticky="w", padx=4, pady=4)
-        run_once_var = tk.BooleanVar(value=bool(s.get("default_run_once")))
-        ttk.Checkbutton(extra, variable=run_once_var,
-                        text="新建腳本預設禁止重複運行（RunOnce）").grid(
-                            row=2, column=1, sticky="w", padx=4, pady=4)
-        # 本復刻版既有設定（原版無此欄位，保留功能）：目錄/主題/引導/托盤
-        ttk.Label(extra, text="腳本目錄：", font=FONT).grid(
-            row=1, column=0, sticky="e", padx=12, pady=(14, 4))
+        _section(extra, "復刻追加設定（原版設置沒有此頁）", 14, 21, 190, 100)
+        _label(extra, "腳本目錄：", 14, 40, 60, 11)
         dir_var = tk.StringVar(value=self.script_dir)
-        extra.columnconfigure(1, weight=1)  # Step15B 路徑欄隨寬伸展
-        ttk.Entry(extra, textvariable=dir_var, width=40, font=FONT).grid(
-            row=1, column=1, sticky="ew", padx=4, pady=(14, 4))
-        ttk.Button(extra, text="瀏覽…",
-                   command=lambda: dir_var.set(
-                       filedialog.askdirectory(title="選擇腳本目錄",
-                                               initialdir=dir_var.get(),
-                                               parent=win) or dir_var.get())
-                   ).grid(row=1, column=2, padx=4, pady=(14, 4))
-        ttk.Label(extra, text="介面主題：", font=FONT).grid(
-            row=2, column=0, sticky="e", padx=12, pady=4)
+        _p(ttk.Entry(extra, textvariable=dir_var, font=SFONT), 76, 39, 150)
+        _p(tk.Button(extra, text="瀏覽…", font=SFONT,
+                      command=lambda: dir_var.set(
+                          filedialog.askdirectory(
+                              title="選擇腳本目錄",
+                              initialdir=dir_var.get(), parent=win)
+                          or dir_var.get())), 230, 39, 43, 13)
+        _label(extra, "介面主題：", 14, 58, 60, 11)
         theme_var = tk.StringVar(value=THEMES[self.theme_name]["label"])
-        ttk.Combobox(extra, textvariable=theme_var, state="readonly",
-                     values=tuple(v["label"] for v in THEMES.values()),
-                     font=FONT, width=20).grid(
-                         row=2, column=1, sticky="w", padx=4, pady=4)
+        _p(ttk.Combobox(extra, textvariable=theme_var, state="readonly",
+                        values=tuple(v["label"] for v in THEMES.values()),
+                        font=SFONT), 76, 57, 120)
+        minimize_var = tk.BooleanVar(value=bool(s.get("minimize_on_run")))
+        _check(extra, minimize_var, "運行腳本時最小化主視窗", 31, 76, 200, 12)
+        run_once_var = tk.BooleanVar(value=bool(s.get("default_run_once")))
+        _check(extra, run_once_var, "新建腳本預設禁止重複運行（RunOnce）",
+               31, 91, 262, 12)
         guide_var = tk.BooleanVar(value=bool(s.get("show_guide", 1)))
-        ttk.Checkbutton(extra, variable=guide_var,
-                        text="啟動時顯示快速引導").grid(
-                            row=3, column=1, sticky="w", padx=4, pady=4)
+        _check(extra, guide_var, "啟動時顯示快速引導", 31, 106, 200, 12)
         new_dialog_var = tk.BooleanVar(
             value=bool(s.get("new_script_no_dialog")))
-        ttk.Checkbutton(extra, variable=new_dialog_var,
-                        text="新建腳本不再顯示類型對話框（直接建空白腳本）").grid(
-                            row=4, column=1, sticky="w", padx=4, pady=4)
+        _check(extra, new_dialog_var,
+               "新建腳本不再顯示類型對話框（直接建空白腳本）",
+               31, 121, 262, 12)
         tray_var = tk.BooleanVar(value=bool(s.get("minimize_to_tray", 1)))
-        tray_check = ttk.Checkbutton(
-            basic, variable=tray_var,
-            text="最小化到系統托盤（托盤選單：顯示主視窗/運行腳本/關閉按鍵精靈）")
-        tray_check.grid(row=5, column=1, sticky="w", padx=4, pady=4)
+        tray_check = _check(
+            extra, tray_var,
+            "最小化到系統托盤（托盤選單：顯示主視窗/運行腳本/關閉按鍵精靈）",
+            31, 136, 262, 12)
+        recompose_open_var = tk.BooleanVar(
+            value=bool(s.get("script_line_recompose_open")))
+        _check(extra, recompose_open_var,
+               "開啟腳本行重組（ScriptLineRecomposeOpen）", 31, 151, 262, 12)
+        blank_tips_var = tk.BooleanVar(
+            value=bool(s.get("blank_line_auto_del_tips", 1)))
+        _check(extra, blank_tips_var,
+               "自動縮進去除空行時顯示提示（只顯示一次）", 31, 166, 262, 12)
+        system_log_var = tk.BooleanVar(value=bool(s.get("system_log")))
+        _check(extra, system_log_var,
+               "記錄系統日誌 qmacro.log（General\\SystemLog）",
+               31, 181, 262, 12)
+        _label(extra, "熱鍵模式說明：普通=輪詢不佔用、增強=RegisterHotKey"
+                      "佔用、軟體=低階hook；硬體需驅動、共用方式無證據，"
+                      "兩者降級增強模式。各腳本啟動/暫停/中止熱鍵在腳本"
+                      "屬性中設定；全域熱鍵在 Windows 上生效。",
+               31, 196, 262, 36, wraplength=390, justify="left",
+               anchor="nw", fg="#666666")
         if sys.platform != "win32":
             tray_check.configure(state="disabled")
             autostart_check.configure(state="disabled")
-            ttk.Label(extra, text="（系統托盤與開機自啟僅 Windows 可用，"
-                                  "目前環境已停用。）",
-                      font=FONT_SMALL, foreground="#666666").grid(
-                          row=6, column=1, sticky="w", padx=4, pady=4)
-
 
         def apply_settings():
             # STRING 62233：關閉自動保存/備份時警告確認
@@ -5876,6 +5863,7 @@ class MainWindow:
             run_once_var.set(False)
             priority_var.set(2)
             priority_text.set(priority_labels[2])
+            _draw_slider()
             guide_var.set(True)
             new_dialog_var.set(False)
             tray_var.set(True)
@@ -5897,22 +5885,20 @@ class MainWindow:
             system_log_var.set(False)
 
         _show_page("basic")
-        frame = ttk.Frame(win)
-        frame.pack(fill="x", padx=10, pady=(0, 12))
-        help_link = tk.Label(frame, text="設置使用幫助", font=FONT,
-                             fg="#0645ad", cursor="hand2")
-        help_link.pack(side="left")
+        # 底列 DIALOG 237：幫助 id1210 左、預設值/確定/取消右
+        help_link = tk.Label(win, text="設置使用幫助",
+                             font=(SFONT[0], SFONT[1], "underline"),
+                             bg=COLOR_BG, fg="#0000ee", cursor="hand2",
+                             anchor="w")
+        _p(help_link, 8, 251, 80, 10)
         help_link.bind("<Button-1>", lambda _e: self.show_help())
-        # DIALOG 237 底列視覺序：預設值(225)/確定(290)/取消(354)
-        cancel_btn = ttk.Button(frame, text="取消", width=12,
-                                command=win.destroy)
-        cancel_btn.pack(side="right", padx=4)
-        ok_btn = ttk.Button(frame, text="確定", width=12,
-                            command=apply_settings)
-        ok_btn.pack(side="right", padx=4)
-        default_btn = ttk.Button(frame, text="預設值", width=12,
+        default_btn = ttk.Button(win, text="預設值",
                                  command=reset_defaults)
-        default_btn.pack(side="right", padx=4)
+        _p(default_btn, 225, 245, 50, 18)
+        ok_btn = ttk.Button(win, text="確定", command=apply_settings)
+        _p(ok_btn, 290, 245, 50, 18)
+        cancel_btn = ttk.Button(win, text="取消", command=win.destroy)
+        _p(cancel_btn, 354, 245, 50, 18)
         center_window(win, self.root)
         _dialog_keys(win, [default_btn, ok_btn, cancel_btn],
                      focus=ok_btn, on_escape=win.destroy)

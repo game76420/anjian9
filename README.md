@@ -8483,3 +8483,36 @@ startup_hide 明標）、顏色下拉選項清單無 STRING 證據（只
 settings_dialog/test_settings.py），py_compile 通過；GUI
 截圖環境不可用未附，Windows 真機待實測。未 commit，
 清單20/21/22/23 一起等同意打包上傳，exe 仍清單18 版。
+
+## 反編譯修正清單24（Step16，版號不動，設置對話框完全比照原版）
+
+使用者實測清單23 設置頁面與原版明顯不同，要求完全比照原版
+設計。證據：DIALOG 237 外框 416x268DU、左導航 id1170
+(1,1,93,236)、右頁 id1174 (102,1,307,236)、預設值 id3
+(225,245,50,18)/確定 id1 (290,245)/取消 id2 (354,245)/
+設置使用幫助 id1210 (8,251,80,10)；DIALOG 238 五頁 77 控件
+DU 座標（dialogs.txt）。換算 MS Sans Serif 8pt 基準
+x*1.5/y*1.625（96 DPI，settings_du_rect），對話框固定
+624x436 不可縮放，五頁控件逐項 place 絕對定位，不再
+pack/grid 自由排版。左導航原廠 16x16 圖示+文字、列高
+30px、選取鋼藍底白字；字體微軟正黑體 9pt（原版 8pt 對應）。
+常規運行優先順序改自繪 trackbar（軌道+六刻度+藍拇指，
+點/拖 0..5，刻度標籤照 id-1 座標）；熱鍵五單選說明完整
+不截斷；自動備份控件照座標不再大片錯位；腳本格式顏色
+清單 89x105DU 無捲軸、示例框單行不重疊；軟體更新照
+座標。原版五頁混入的復刻控件（托盤/腳本行重組/系統
+日誌/熱鍵說明）移第六頁「復刻追加」明標、同規格版面。
+保存/預設值/取消邏輯不變。
+
+附帶修使用者影片實際錯誤：外部工具「畫圖」預設
+$SystemPath\mspaint.exe（STRING 62089）在 Windows 11 已
+不存在、點了拋 WinError 2；展開路徑不存在時改以檔名經
+PATH/App Paths 解析系統別名（mspaint/calc/notepad），
+qmacro.ini 原值不改（resolve_ext_tool_launch）。
+
+驗證：mock 49 PASS（evidence/settings_dialog/
+test_settings24.py，座標換算表/五頁定位/滑桿/底列/工具
+路徑解析），清單20/21/22/23 回歸 165/20/23/62 PASS，
+py_compile 全過；Xvfb 實際渲染六頁截圖核對版面
+（settings24_*.png，非 Windows 真機，字體度量與 DPI
+縮放待真機實測）。exe 仍清單18 版，待 Windows 重打包。
