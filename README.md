@@ -11,7 +11,7 @@
 - 完整專案：[Release v16-step16](https://github.com/game76420/anjian9/releases/tag/v16-step16) 的 `anjian9_step16.zip`
 - exe：Release 的 `QM9_exe.zip` 或 `QM9.exe`
 
-> Release 的 `QM9.exe` / `QM9_exe.zip` 目前仍是清單25 版，尚未用清單52 原始碼重新打包。要用最後版本，請下載完整專案 zip，在 Windows 執行 `build.bat` 重新打包；或直接用 Python 執行原始碼。
+> Release 的 `QM9.exe` / `QM9_exe.zip` 目前仍是清單25 版，尚未用清單53 原始碼重新打包。要用最後版本，請下載完整專案 zip，在 Windows 執行 `build.bat` 重新打包；或直接用 Python 執行原始碼。
 
 exe 不含範例腳本。只下載 exe 時，請把完整專案內的 `QMScript/` 資料夾放在 `QM9.exe` 旁邊，程式會自動掃描分類。
 
@@ -33,23 +33,11 @@ python 按鍵精靈9.py
 
 範例腳本共 61 支，全部預設 `Enable=0`，需自行勾選啟用，避免誤啟動。
 
-## 診斷工具
-
-雙擊 `qm_diag.exe` 開啟 GUI，按「開始測試」即可一次檢查全工具功能。完成後可：
-
-- 查看逐項 PASS / FAIL / 警告 / 跳過結果
-- 複製 `QM9_診斷報告.txt`
-- 開啟 `QM9_診斷產物/` 檢查產出檔案
-
-清單51 已在 Windows 11 真機測得 197 PASS、0 FAIL。手動項目只剩真按鍵送到遊戲、重開機自啟；神盾內核層無法自動測試。
-
 ## 專案結構
 
 ```text
 按鍵精靈9.py          主程式
 qm_*.py               編輯器、引擎、設計器、抓抓、錄製、小精靈等模組
-QM9_診斷.py           診斷工具 Python 段
-qm_diag.exe           診斷工具 GUI
 啟動按鍵精靈9.bat     原始碼啟動入口
 build.bat             Windows 打包 QM9.exe
 app.ico               程式圖示
@@ -61,7 +49,7 @@ native/               C/C++ 原始碼與編譯好的輔助元件
 README.md             本說明（專案只保留這一份說明文件）
 ```
 
-`native/` 包含小精靈執行器、神盾用戶態輔助、32 位元 COM 橋接、找圖找色加速與診斷工具的原始碼及編譯檔。
+`native/` 包含小精靈執行器、神盾用戶態輔助、32 位元 COM 橋接、找圖找色加速的原始碼及編譯檔。
 
 ## 主要功能
 

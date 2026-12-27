@@ -2,8 +2,6 @@ __pycache__/
 *.pyc
 qmacro.ini
 qmacro_py.ini
-QM9_診斷報告.txt
-QM9_診斷產物/
 build/
 dist/
 *.spec
