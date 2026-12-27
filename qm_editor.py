@@ -916,6 +916,11 @@ class EditorWindow(tk.Toplevel):
         # "break" 攔截選單啟動。F12 同列標籤一併綁定。
         self.bind("<F10>", lambda _e: (self.debug_run(), "break")[1])
         self.bind("<F12>", lambda _e: (self.stop_run(), "break")[1])
+        # 清單19：中止熱鍵設為 Esc 時，編輯器調試執行中按 Esc
+        # 中止（舊版只有 F12 硬綁定，腳本 StopHotkey=27 在編輯器
+        # 內按 Esc 完全沒反應；主視窗全域熱鍵不涵蓋編輯器調試
+        # 執行）。補全彈窗開啟時先關補全（code 綁定優先 break）。
+        self.bind("<Escape>", self._on_escape_stop)
         # Step14K D26：單步/步過熱鍵讀 qmacro.ini [SysHokey]
         # （StepIn=ScrollLock、StepOver=Shift+ScrollLock 預設）；
         # 非 ScrollLock 的自訂 vk 本版視窗內綁定不支援，鈕標籤照顯示。
@@ -3551,10 +3556,9 @@ class EditorWindow(tk.Toplevel):
         if event.keysym in ("Control_L", "Control_R", "Shift_L", "Shift_R",
                             "Alt_L", "Alt_R"):
             return "break"
-        if event.keysym == "Escape":
-            self.unbind_all("<KeyPress>")
-            self.status.configure(text="已取消擷取組合鍵")
-            return "break"
+        # 清單19：Esc 擷取為組合鍵主鍵（舊版當取消，KeyPress "Esc"
+        # 組合插入不了；同 HotkeyCapture 修法，取消改 Backspace/
+        # Delete 清除或不按插入）
         if event.keysym in ("BackSpace", "Delete"):
             self.unbind_all("<KeyPress>")
             var.set("無")
@@ -6605,8 +6609,8 @@ class EditorWindow(tk.Toplevel):
         win.title(fields[2])
         win.configure(bg=COLOR_BG)
         win.transient(self)
-        ttk.Label(win, text="點按鈕後按熱鍵（✕ 清除）：", font=FONT).pack(
-            padx=12, pady=(12, 6))
+        ttk.Label(win, text="點按鈕後按熱鍵（Esc 可設定，✕ 清除）：",
+                  font=FONT).pack(padx=12, pady=(12, 6))
         # 預設值同屬性樹顯示（舊版缺鍵時擷取框顯示「無」，與樹 F10/F12 不一致）
         capture = HotkeyCapture(win, self._gi(fields[0], fields[3]),
                                 self._gi(fields[1]))
@@ -7950,6 +7954,15 @@ class EditorWindow(tk.Toplevel):
             hotkey_beep(kind, enabled=enabled)
         except Exception:
             pass
+
+    def _on_escape_stop(self, _event=None):
+        """清單19：調試執行中且中止熱鍵為 Esc（StopHotkey=27、
+        Mod=0）時，編輯器內按 Esc 中止；其餘情況不攔截。"""
+        if self._is_debugging() and self._gi("StopHotkey", 123) == 27 \
+                and self._gi("StopHotkeyMod", 0) == 0:
+            self.stop_run()
+            return "break"
+        return None
 
     def stop_run(self, _beep=True):
         # 引擎物件在調試結束後仍存在，以執行緒存活判斷是否運行中

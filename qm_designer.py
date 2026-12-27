@@ -540,8 +540,9 @@ _HOTKEY_MODIFIER_KEYSYMS = {"Shift_L", "Shift_R", "Control_L",
 
 def format_captured_hotkey(keysym, state=0):
     """tk keysym+state → 熱鍵顯示字串；修飾鍵本身回 None（等待主鍵），
-    Esc/Backspace/Delete 無修飾鍵時回「無」（清除，推定：同
-    HotkeyCapture ✕ 清除語意）；Alt 認 0x8 與 Windows 0x20000。"""
+    Backspace/Delete 無修飾鍵時回「無」（清除，推定：同
+    HotkeyCapture ✕ 清除語意）；Esc 擷取為主鍵（清單19，舊版
+    當清除）；Alt 認 0x8 與 Windows 0x20000。"""
     if not isinstance(keysym, str) or not keysym:
         return None  # 清單15C：keysym 非字串原 startswith 崩潰
     if keysym in _HOTKEY_MODIFIER_KEYSYMS:
@@ -554,7 +555,7 @@ def format_captured_hotkey(keysym, state=0):
         mods.append("Alt")
     if state & 0x1:
         mods.append("Shift")
-    if keysym in ("Escape", "BackSpace", "Delete") and not mods:
+    if keysym in ("BackSpace", "Delete") and not mods:
         return "無"
     if keysym.startswith("KP_") and keysym[3:].isdigit():
         name = "Num" + keysym[3:]

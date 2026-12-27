@@ -659,6 +659,8 @@ class HotkeyCapture(ttk.Frame):
 
     def _start_capture(self):
         if self._capturing:
+            # 清單19：Esc 已改為擷取熱鍵，取消擷取改再按一次擷取鈕
+            self._stop_capture()
             return
         # 同頁另一擷取框進行中：先取消它，避免兩框同時卡「請按熱鍵…」
         active = HotkeyCapture._active
@@ -711,9 +713,16 @@ class HotkeyCapture(ttk.Frame):
             return None
         if event.keysym in _MODIFIER_KEYSYMS:
             return "break"
-        if event.keysym == "Escape":
-            self._stop_capture()
-            return "break"
+        # 清單19：Esc 直接擷取為熱鍵 vk=27（網友回報「終止鍵 ESC
+        # 抓不到」根因即舊版在此把 Escape 當取消擷取，中止/啟動/
+        # 全部中止都設不了 Esc）。原版證據：熱鍵欄為
+        # msctls_hotkey32（主 exe 資源 3 處），該控件 WM_KEYDOWN
+        # 對 ESC/ENTER/TAB/SPACE/DEL/BACKSPACE 交 DefWindowProc、
+        # 不設為熱鍵（Microsoft 文件），原版擷取欄推定同樣設不了
+        # 純 Esc；但 .Q 格式 StopHotkey 為一般 vk、原版鍵名表含
+        # 0x1b Esc，格式與註冊端皆支援。故本版擷取 Esc 為刻意
+        # 追加（與既有 Enter/Space 可擷取一致），取消擷取改按
+        # 擷取鈕本身或對話框「取消」。
         vk = _KEYSYM_VK.get(event.keysym)
         if vk is None and len(event.keysym) == 1:
             vk = ord(event.keysym.upper())
@@ -5128,6 +5137,13 @@ class RecorderWindow(tk.Toplevel):
 
     def _toggle_record(self, _event=None):
         # STRING 61896/61897：按ScrollLock鍵開始/停止錄製
+        # 清單19：hook 事件與視窗 <Scroll_Lock> 綁定可能同時觸發
+        # （錄製視窗有焦點時），350ms 內只切換一次，免停了又開。
+        import time as _time
+        now = _time.monotonic()
+        if now - getattr(self, "_last_toggle_at", 0) < 0.35:
+            return
+        self._last_toggle_at = now
         if self.recording:
             self._stop()
         else:
@@ -5237,6 +5253,19 @@ class RecorderWindow(tk.Toplevel):
             return  # 異常事件原 dict(event) 在 hook 執行緒崩潰
         event = dict(event)
         event.setdefault("time", time.time())
+        # 清單19：錄製中按 ScrollLock 停止（STRING 61897）。舊版
+        # 只綁錄製視窗 <Scroll_Lock>，焦點在遊戲/其他視窗時按
+        # ScrollLock 停不了錄製（事件只被收集後在轉碼排除）。
+        # 現由 hook 事件切回主執行緒停止；ScrollLock 本身不錄入。
+        # Esc 不在此攔截：錄製中按 Esc 照常錄成 KeyPress "Esc"
+        # （停止錄製鍵是 ScrollLock，非 Esc，原版 STRING 證據）。
+        if event.get("type") == "key_down" and \
+                _safe_int(event.get("vk", event.get("key", 0)), 0) == 145:
+            try:
+                self.after(0, self._toggle_record)
+            except Exception:
+                pass
+            return
         self._events.append(event)
 
     def _events_to_code(self):

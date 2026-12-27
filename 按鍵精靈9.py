@@ -381,6 +381,10 @@ class MainWindow:
         # 熱鍵監聽執行緒 -> 主執行緒（tk 非執行緒安全，同 qm_runner 作法；
         # 原直接在監聽執行緒呼叫 root.after，Windows 上可能靜默不觸發）
         self._hotkey_queue = queue.Queue()
+        # 清單19：熱鍵註冊衝突（1409）提示佇列（監聽執行緒入列、
+        # 主執行緒顯示；舊版未接 on_error，衝突靜默沒反應，
+        # 使用者只覺得「熱鍵抓不到」）
+        self._hotkey_error_queue = queue.Queue()
         self._hotkey_poll_id = self.root.after(50, self._poll_hotkeys)
         # F10 是 Windows 選單啟動鍵：主視窗聚焦時攔截，避免只啟動選單
         # 卻無任何回饋（見 _on_f10_key）
@@ -1842,8 +1846,11 @@ class MainWindow:
         win.transient(self.root)
         win.resizable(False, False)
         vk, mod = self._prop_state[key]
+        # 清單19：提示 Esc 可直接設定（舊版擷取把 Esc 當取消）
+        ttk.Label(win, text="點按鈕後按熱鍵（Esc 可設定，✕ 清除）：",
+                  font=FONT_SMALL).pack(padx=14, pady=(12, 2))
         capture = HotkeyCapture(win, vk, mod, width=16)
-        capture.pack(padx=14, pady=(14, 8))
+        capture.pack(padx=14, pady=(2, 8))
 
         def ok():
             self._prop_state[key] = capture.get()
@@ -4624,9 +4631,12 @@ class MainWindow:
             except (TypeError, ValueError):
                 mode = 0
             if HotkeyModeListener is not None:
-                listener = HotkeyModeListener(self._on_hotkey, mode)
+                listener = HotkeyModeListener(
+                    self._on_hotkey, mode,
+                    on_error=self._on_hotkey_error)
             else:
-                listener = HotkeyListener(self._on_hotkey)
+                listener = HotkeyListener(
+                    self._on_hotkey, on_error=self._on_hotkey_error)
             next_id = 1
 
             def _add(action, path, vk, mod):
@@ -4708,10 +4718,26 @@ class MainWindow:
         # 在監聽執行緒被呼叫，只入列；實際處理在主執行緒 _poll_hotkeys
         self._hotkey_queue.put(hotkey_id)
 
+    def _on_hotkey_error(self, hotkey_id, vk, mod, err):
+        # 清單19：註冊衝突入列（可能在監聽執行緒），主執行緒提示
+        self._hotkey_error_queue.put((vk, mod, err))
+
     def _poll_hotkeys(self):
         try:
             while True:
                 self._handle_hotkey(self._hotkey_queue.get_nowait())
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        try:
+            while True:
+                vk, mod, err = self._hotkey_error_queue.get_nowait()
+                self._set_status(
+                    "提醒：熱鍵 %s 註冊失敗（錯誤碼 %s，可能已被其他"
+                    "腳本或程式佔用，該熱鍵不會觸發；請改用其他鍵或"
+                    "取消其他腳本的「有效」）。"
+                    % (hotkey_display(vk, mod), err))
         except queue.Empty:
             pass
         except Exception:

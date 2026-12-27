@@ -8293,3 +8293,54 @@ tag 與版本號不動、不新增 Release。
   清單18 標記 `[QM9Python]`/`[QM9PythonPicker]`、清單17
   「exe 建置時間」、提示音 `HotkeyBeep`，為清單18 後打包的最新版。
 - Windows 真機執行未由維護者驗證，不宣稱真機驗證。
+
+
+## ESC 終止鍵查證清單19（Step16，版號不動）
+
+網友回報三情境：終止鍵 ESC 設定抓不到、錄製抓不到 ESC、ESC 已設
+為終止鍵但執行中按 ESC 終止失敗。原版證據（靜態分析，未執行）：
+熱鍵欄為 `msctls_hotkey32` 控件（主 exe 資源 3 處），該控件對
+ESC/ENTER/TAB/SPACE/DEL/BACKSPACE 交 DefWindowProc、不設為熱鍵
+（Microsoft 文件），原版擷取欄推定同樣設不了純 Esc；但 .Q 格式
+StopHotkey 為一般虛擬鍵碼、原版鍵名表含 `0x1b Esc`，範例
+StopHotkey=123(F12)×70、32771×1，qmacro.ini EndHotkey=123；
+錄製停止鍵為 ScrollLock（STRING 61896/61897），非 Esc。
+
+### 改了什麼
+1. 設定端（bug）：`HotkeyCapture` 舊版把 Escape 當取消擷取，所有
+   熱鍵欄（主視窗屬性/編輯器屬性/設定全局熱鍵/全部中止）都設
+   不了 Esc，Ctrl+Esc 亦同；編輯器組合鍵擷取、設計器 Hotkey
+   控件同病。現 Esc 直接擷取為 vk=27（含修飾鍵），取消擷取改再
+   按擷取鈕或對話框「取消」，對話框提示「Esc 可設定」。此為刻意
+   追加、與 msctls_hotkey32 預設行為不同（與本版既有 Enter/
+   Space 可擷取一致），已揭露取捨。
+2. 錄製端（路徑正常）：hook 不過濾 Esc，轉碼只排除 ScrollLock，
+   Esc 錄成 `KeyPress "Esc", 1`，引擎送 vk27；錄製中按 Esc 是
+   錄入、不是停止（停止鍵 ScrollLock）。附帶修：ScrollLock 停止
+   舊版只綁錄製視窗，焦點在遊戲時停不了；現由 hook 事件停止
+   （350ms 去重），ScrollLock 本身不錄入。開始錄製仍需錄製
+   視窗焦點或按紅鈕，未改。
+3. 執行端（bug）：主視窗未接熱鍵註冊 on_error，腳本中止 Esc 與
+   全部中止/另一支有效腳本/其他程式同鍵衝突（1409）時靜默
+   沒反應；現狀態列明示衝突熱鍵與錯誤碼。編輯器調試執行中止
+   只有 F12 硬綁定，StopHotkey=27 在編輯器內按 Esc 無反應；
+   現調試中且中止熱鍵為 Esc 時編輯器內 Esc 中止（補全彈窗
+   開啟時先關補全）。
+4. 查證正常：註冊端 vk=27 不被過濾，普通輪詢/增強 RegisterHotKey/
+   軟體 hook 三模式皆可觸發，暫停中亦中止；長 Delay 引擎每
+   20ms 檢查點，中止即時生效。阻塞型呼叫（COM/插件/MessageBox）
+   期間中止延遲到呼叫返回。腳本自送 Esc 在普通/增強模式會誤觸
+   自身中止，軟體模式 hook 過濾注入鍵不誤觸。
+
+### 驗證（與實質修正分開計）
+- headless/mock 測試 PASS（evidence `esc_stop/test_esc_stop.py`
+  非 GUI 段）：.Q StopHotkey=27 存讀往返顯示 Esc、設計器 Esc/
+  Ctrl+Esc 擷取、註冊保留 vk27 與同鍵衝突 1409 回報、WM_HOTKEY
+  分派、長 Delay 60s 中止 0.30s 生效、暫停中中止、錄製轉碼
+  `KeyPress "Esc", 1` 且 ScrollLock 不錄入、執行送 vk27。
+- py_compile 全部修改檔通過。
+- GUI 截圖本輪維護環境 Xvfb 程序隔離無法產生，未附截圖，
+  不宣稱 GUI 已實測；Windows 真機 RegisterHotKey(27,0) 遊戲中
+  攔截、hook 錄製 Esc、編輯器 Esc 中止待真機實測。
+- exe 未重打包：Release `QM9.exe`/`QM9_exe.zip` 仍清單18 版，
+  需在 Windows 以新原始碼重打包後傳回換版。
