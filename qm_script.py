@@ -1198,8 +1198,9 @@ def _qmacro_value_is_default(value, default):
 def prune_qmacro_data(data):
     """移除與預設相同的已知鍵與空區段；未知鍵/區段原樣保留。
 
-    [ExternalProgramToolbar] 空區段是「使用者刪光全部工具」的明確
-    狀態，保留區段標記避免原版四工具復活。
+    清單25：[ExternalProgramToolbar] 空區段不保留——工具刪光即
+    移除區段紀錄，回到一開始空白、不紀錄狀態（使用者原版實測
+    指示；不再預填 STRING 62089 四工具，故無復活問題）。
     """
     defaults = {sec.lower(): {k.lower(): v for k, v in items.items()}
                 for sec, items in _QMACRO_PRUNE_DEFAULTS.items()}
@@ -1213,7 +1214,7 @@ def prune_qmacro_data(data):
                     _qmacro_value_is_default(value, default):
                 continue
             kept[key] = value
-        if kept or str(sec).lower() == "externalprogramtoolbar":
+        if kept:
             out[sec] = kept
     return out
 
@@ -1334,8 +1335,9 @@ def expand_qmacro_path(path, exe_dir="", windows_dir="", system_dir=""):
 
 def qmacro_external_tools(data, exe_dir="", windows_dir="", system_dir=""):
     """[ExternalProgramToolbar] Name{i}/Path{i} → [(名稱, 路徑)]，
-    依序號連續讀取（缺號即停，同主視窗自訂工具讀法）；無資料時
-    回原版四工具（記事本/計算器/畫圖/腳本對比）。"""
+    依序號連續讀取（缺號即停，同主視窗自訂工具讀法）；清單25：
+    無區段/無工具回空清單（一開始空白、不預填 STRING 62089
+    四工具、不寫 ini 紀錄；既有 ini 工具照讀）。"""
     tools, index = [], 0
     while True:
         name = qmacro_get(data, "ExternalProgramToolbar",
@@ -1347,9 +1349,6 @@ def qmacro_external_tools(data, exe_dir="", windows_dir="", system_dir=""):
                        "Path%d" % index, ""),
             exe_dir, windows_dir, system_dir)))
         index += 1
-    if not tools:
-        return qmacro_external_tools(qmacro_defaults(), exe_dir,
-                                     windows_dir, system_dir)
     return tools
 
 

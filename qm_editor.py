@@ -634,7 +634,7 @@ def _small_icon(name, master=None, zoom=1, sub=1):
 
 
 # 清單22 外部工具列（證據 evidence/editor_toolbar/EVIDENCE.md）：
-# STRING 62089 預設四工具、62090 添加工具/刪除工具、62136 腳本檔案
+# STRING 62090 添加工具/刪除工具、62136 腳本檔案
 # (*.Q) 篩選、EXE Files (*.exe)@0x433b2c、BITMAP 270 板手+/板手×、
 # qmacro.ini [ExternalProgramToolbar] Name%d/Path%d。
 EXT_TOOL_ADD_TIP = "添加工具"      # STRING 62090 第一行
@@ -644,8 +644,9 @@ EXT_TOOL_Q_FILTER = "腳本檔案(*.Q)"   # STRING 62136
 
 
 def ext_tools_from_data(data, exe_dir="", windows_dir="", system_dir=""):
-    """qmacro.ini dict → [(名稱, 展開路徑)]；有區段照其序（空區段=
-    刪光不復活），無區段回 STRING 62089 四工具＋舊自訂遷移段。"""
+    """qmacro.ini dict → [(名稱, 展開路徑)]；清單25：一開始空白，
+    有區段照其序、無區段回空（不預填 STRING 62089 四工具），
+    舊自訂遷移段有紀錄才接上。"""
     data = data or {}
     has_section = any(str(s).lower() == "externalprogramtoolbar"
                       for s in data)
@@ -664,13 +665,7 @@ def ext_tools_from_data(data, exe_dir="", windows_dir="", system_dir=""):
                           if expand_qmacro_path else raw))
             index += 1
         return tools
-    if qmacro_external_tools is not None:
-        tools = qmacro_external_tools(data, exe_dir=exe_dir,
-                                      windows_dir=windows_dir,
-                                      system_dir=system_dir)
-    else:
-        tools = [("記事本", "notepad.exe"), ("計算器", "calc.exe"),
-                 ("畫圖", "mspaint.exe"), ("腳本對比", "")]
+    tools = []   # 清單25：一開始空白，不預填、不紀錄
     legacy = {}
     for sec, sec_items in data.items():
         if str(sec).lower() == QMACRO_CUSTOM_TOOLS_SECTION.lower():
@@ -709,10 +704,17 @@ def resolve_ext_tool_launch(path, exists=None, which=None):
 
 
 def ext_tool_name_from_path(path):
-    """添加工具名稱（影片未完成添加、無證據，推定取檔名去副檔名）。"""
-    base = os.path.basename(str(path or "").replace("\\", "/"))
-    stem, _ext = os.path.splitext(base)
-    return stem or base
+    """添加工具名稱＝檔名含副檔名（清單25 影片實測：添加
+    mac.exe 後 tooltip 與刪除選單皆顯示「mac.exe」）。"""
+    return os.path.basename(str(path or "").replace("\\", "/"))
+
+
+def ext_tool_fallback_label(name):
+    """清單25：圖示擷取失敗的工具不得變成空白可點槽（使用者實測
+    原版空白區域按一下報錯、指示拿掉）。改顯示名稱文字標籤
+    （去副檔名取前 4 字），明確呈現、非隱形按鈕。"""
+    base = os.path.splitext(str(name or "").strip())[0] or "工具"
+    return base[:4]
 
 
 def _win_exe_icon(path, master=None, size=32):
@@ -6780,10 +6782,14 @@ class EditorWindow(tk.Toplevel):
         for sec in list(data):
             if str(sec).lower() == QMACRO_CUSTOM_TOOLS_SECTION.lower():
                 del data[sec]
-        data["ExternalProgramToolbar"] = {}
-        for index, (name, path) in enumerate(tools):
-            data["ExternalProgramToolbar"]["Name%d" % index] = name
-            data["ExternalProgramToolbar"]["Path%d" % index] = path
+        for sec in list(data):
+            if str(sec).lower() == "externalprogramtoolbar":
+                del data[sec]
+        if tools:   # 清單25：空白不紀錄，刪光即移除區段
+            data["ExternalProgramToolbar"] = {}
+            for index, (name, path) in enumerate(tools):
+                data["ExternalProgramToolbar"]["Name%d" % index] = name
+                data["ExternalProgramToolbar"]["Path%d" % index] = path
         save_qmacro_ini(CONFIG_PATH, data, include_defaults=False)
 
     def _rebuild_ext_tools(self):
@@ -6793,7 +6799,8 @@ class EditorWindow(tk.Toplevel):
         for child in strip.winfo_children():
             child.destroy()
         self._ext_tool_buttons = []
-        for name, path in self._ext_tools():
+        tools = self._ext_tools()
+        for name, path in tools:
             btn = tk.Button(
                 strip, relief="flat", bg="#f0f0f0",
                 activebackground="#cce8ff", borderwidth=0,
@@ -6803,12 +6810,16 @@ class EditorWindow(tk.Toplevel):
             if img is not None:
                 self._icon_refs.append(img)
                 btn.configure(image=img)
-            # 圖示擷取失敗留空槽（影片畫圖同），tooltip 仍顯示名稱
+            else:
+                # 清單25：不留空白可點槽，改文字標籤明確呈現
+                btn.configure(text=ext_tool_fallback_label(name),
+                              font=FONT_SMALL, fg="#333333")
             btn.pack(pady=2)
             _Tooltip(btn, name)
             self._ext_tool_buttons.append(btn)
-        tk.Frame(strip, bg="#c9c9c9", height=1).pack(
-            fill="x", padx=4, pady=6)
+        if tools:   # 清單25：空白時只有添加/刪除兩鈕，無分隔線
+            tk.Frame(strip, bg="#c9c9c9", height=1).pack(
+                fill="x", padx=4, pady=6)
         for icon, tip, func in (
                 ("ext_tool_add", EXT_TOOL_ADD_TIP, self._add_ext_tool),
                 ("ext_tool_remove", EXT_TOOL_REMOVE_TIP,
@@ -6852,9 +6863,10 @@ class EditorWindow(tk.Toplevel):
                              and os.path.isfile(current) else []) + [chosen]
             try:
                 subprocess.Popen(args)
-            except Exception as exc:
-                messagebox.showerror(name, "無法開啟：%s" % exc,
-                                     parent=self)
+            except Exception:
+                self.status.configure(
+                    text="無法開啟工具「%s」：路徑不存在或啟動失敗"
+                         "（%s）。" % (name, path))
             return
         if not path:
             self.status.configure(text="工具路徑是空的，無法開啟。")
@@ -6866,9 +6878,11 @@ class EditorWindow(tk.Toplevel):
         try:
             subprocess.Popen([resolve_ext_tool_launch(path)])
             self.status.configure(text="已開啟工具：%s" % name)
-        except Exception as exc:
-            messagebox.showerror(name, "無法開啟 %s：%s" % (path, exc),
-                                 parent=self)
+        except Exception:
+            # 清單25：不跳原始 WinError 錯誤對話框，狀態列提示即可
+            self.status.configure(
+                text="無法開啟工具「%s」：路徑不存在或系統別名解析失敗"
+                     "（%s），可刪除後重新添加。" % (name, path))
 
     def _add_ext_tool(self):
         # 影片：點板手+直接開 EXE Files (*.exe) 對話框
@@ -6881,7 +6895,7 @@ class EditorWindow(tk.Toplevel):
         if not path:
             return
         tools = self._ext_tools()
-        name = ext_tool_name_from_path(path)   # 推定，見 EVIDENCE.md
+        name = ext_tool_name_from_path(path)   # 含副檔名，影片實測
         if any(t[0] == name for t in tools):
             messagebox.showwarning(
                 EXT_TOOL_ADD_TIP, "已有同名工具「%s」。" % name,

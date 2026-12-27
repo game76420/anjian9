@@ -4987,8 +4987,8 @@ class MainWindow:
     # ------------------------------------------------------------ 自訂工具
     # 證據：STRING 62089 工具清單格式 Name/Path、62090 添加工具/刪除工具；
     # Step14K D20 改讀寫 qmacro.ini [ExternalProgramToolbar]
-    # （舊 qmacro_py.ini [Tools] 已遷移至 [QM9PythonTools]，
-    # 接在原版四工具後）
+    # （舊 qmacro_py.ini [Tools] 已遷移至 [QM9PythonTools]；
+    # 清單25：一開始空白、不預填四工具、不寫紀錄）
     def _legacy_custom_tools(self):
         tools = []
         try:
@@ -5009,25 +5009,19 @@ class MainWindow:
 
     def _load_custom_tools(self):
         """全部外部工具 [(名稱, 已展開路徑)]：qmacro.ini 有
-        [ExternalProgramToolbar] 照其序；無檔回原版四工具＋舊自訂。"""
+        [ExternalProgramToolbar] 照其序；清單25 無檔/無區段回空
+        （一開始空白）＋舊自訂遷移紀錄。"""
         windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot", "")
         system_dir = os.path.join(windir, "System32") if windir else ""
         data = {}
         if load_qmacro_ini is not None and os.path.isfile(_qmacro_path()):
             data = load_qmacro_ini(_qmacro_path())
-        if any(sec.lower() == "externalprogramtoolbar" for sec in data) \
-                and not any(k.lower() == "name0"
-                            for sec, items in data.items()
-                            if sec.lower() == "externalprogramtoolbar"
-                            for k in items):
-            tools = []  # 使用者已刪除全部工具，不復活預設
-        elif qmacro_external_tools is not None:
+        if qmacro_external_tools is not None:
             tools = qmacro_external_tools(
                 data, exe_dir=app_base_dir(), windows_dir=windir,
                 system_dir=system_dir)
         else:
-            tools = [("記事本", "notepad.exe"), ("計算器", "calc.exe"),
-                     ("畫圖", "mspaint.exe"), ("腳本對比", "")]
+            tools = []   # 清單25：一開始空白，不預填
         if not any(sec.lower() == "externalprogramtoolbar"
                    for sec in data):
             tools = tools + self._legacy_custom_tools()
@@ -5044,10 +5038,14 @@ class MainWindow:
         for _sec in list(data):
             if _sec.lower() == QMACRO_CUSTOM_TOOLS_SECTION.lower():
                 del data[_sec]   # 已併入 ExternalProgramToolbar
-        data["ExternalProgramToolbar"] = {}
-        for index, (name, path) in enumerate(tools):
-            data["ExternalProgramToolbar"]["Name%d" % index] = name
-            data["ExternalProgramToolbar"]["Path%d" % index] = path
+        for _sec in list(data):
+            if _sec.lower() == "externalprogramtoolbar":
+                del data[_sec]
+        if tools:   # 清單25：空白不紀錄，刪光即移除區段
+            data["ExternalProgramToolbar"] = {}
+            for index, (name, path) in enumerate(tools):
+                data["ExternalProgramToolbar"]["Name%d" % index] = name
+                data["ExternalProgramToolbar"]["Path%d" % index] = path
         try:
             save_qmacro_ini(_qmacro_path(), data, include_defaults=False)
             self._qmacro_data = data
@@ -5170,12 +5168,21 @@ class MainWindow:
                 "「%s」是 Windows 系統工具，Linux 上無法開啟。"
                 % os.path.basename(program.replace("\\", "/")))
             return
+        # 清單25：路徑不存在時走系統別名解析（mspaint/calc/
+        # notepad，Win11 System32 已無 mspaint.exe），失敗只提示
+        # 狀態列，不跳原始 WinError 錯誤對話框
+        if sys.platform == "win32" and not os.path.isfile(expanded):
+            _base = os.path.basename(expanded.replace("\\", "/"))
+            if _base.lower() in ("mspaint.exe", "calc.exe",
+                                 "notepad.exe"):
+                expanded = _base
         try:
             subprocess.Popen([expanded])
             self._set_status("已開啟工具：%s" % expanded)
-        except Exception as exc:
-            messagebox.showerror("工具", "無法開啟 %s：%s\n（此工具僅在 Windows 上可用）"
-                                 % (expanded, exc), parent=self.root)
+        except Exception:
+            self._set_status(
+                "無法開啟工具：路徑不存在或系統別名解析失敗（%s），"
+                "可刪除後重新添加。" % expanded)
 
     def _apply_autostart(self, enabled):
         """開機自啟：Windows 寫 HKCU Run 註冊表；非 Windows 回傳 False。"""
