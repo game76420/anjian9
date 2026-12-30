@@ -1,4 +1,12 @@
-// qm_elf_runner.cpp - native elf (xiao-jing-ling) runner, Step16 list47.
+// qm_elf_runner.cpp - native elf (xiao-jing-ling) runner, Step16 list54.
+// List54: customer report - packaging elf as exe produced zip because
+// exe route required PyInstaller. Now this runner is the elf template:
+// MacroInfo (original format) + engine payload trailer (QM9ELF1) are
+// embedded at packaging time; on startup with no elf_dir argument it
+// extracts ini/scripts/payload to %TEMP%\QM9Elf\<crc> and launches
+// QM9.exe --elf (frozen payload, no Python needed) or python
+// qm_runner.py (source payload), then exits. Extraction/launch
+// failure falls through to the native UI below with a plain error.
 // List46: user screenshot showed tab/button text clipped (script-name
 // tab 50DU too narrow for 7 CJK chars, save/restore 40DU, labels 8DU
 // high) at 125% DPI. Fix: per-monitor DPI awareness + DU scale by
@@ -44,6 +52,9 @@ static HWND g_main = nullptr, g_list = nullptr, g_status = nullptr;
 static HWND g_pages[4] = {};
 static int g_page = 0;
 static int g_end_vk = 123, g_end_mod = 0;
+static int g_begin_vk = 121, g_begin_mod = 0;  // List60 F10 begin
+static int g_pause_vk = 0, g_pause_mod = 0;
+static bool g_begin_poll = false, g_begin_was_down = false;
 static bool g_capture_hotkey = false;
 static int g_auto_secs = 0;
 static std::wstring g_title;
@@ -192,6 +203,21 @@ static void set_status(const std::wstring& s) {
 
 static bool launch_engine() {
     if (g_child_running) return true;
+    // List60: extracted frozen payload has QM9.exe --elf; native
+    // fallback UI must launch it too, not only qm_runner.py.
+    {
+        std::wstring qm9 = g_dir_w + L"\\QM9.exe";
+        if (GetFileAttributesW(qm9.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::wstring cmd = L"\"" + qm9 + L"\" --elf \"" + g_dir_w + L"\"";
+            STARTUPINFOW si = {}; si.cb = sizeof(si);
+            if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0,
+                               nullptr, g_dir_w.c_str(), &si, &g_child)) {
+                g_child_running = true; g_paused = false;
+                set_status(L"\u6b63\u5728\u904b\u884c\u2026");
+                return true;
+            }
+        }
+    }
     std::wstring runner = g_dir_w + L"\\qm_runner.py";
     if (GetFileAttributesW(runner.c_str()) == INVALID_FILE_ATTRIBUTES) {
         // Also accept parent dir (runner opened from native subdir).
@@ -477,6 +503,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 launch_engine();
             }
         }
+        if (wp == 4 && g_begin_poll && g_begin_vk) {
+            bool down = (GetAsyncKeyState(g_begin_vk) & 0x8000) != 0;
+            if (down && !g_begin_was_down) launch_engine();
+            g_begin_was_down = down;
+        }
         if (wp == 2 && g_child_running &&
             WaitForSingleObject(g_child.hProcess, 0) == WAIT_OBJECT_0) {
             CloseHandle(g_child.hThread);
@@ -515,7 +546,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_HOTKEY:
+        // List60: native fallback registers begin/pause too (was stop
+        // only, so F10 did nothing whenever extraction fell back here).
         if (wp == 1) stop_engine();
+        else if (wp == 2) launch_engine();
+        else if (wp == 3) {
+            if (pause_engine(!g_paused))
+                set_status(g_paused ? L"\u5df2\u66ab\u505c"
+                                    : L"\u6b63\u5728\u904b\u884c\u2026");
+        }
         return 0;
     case WM_KEYDOWN:
         if (g_capture_hotkey) {
@@ -588,6 +627,214 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+
+// ---- List54 embedded elf extraction (MacroInfo + QM9ELF1 payload) ----
+static bool write_file_w(const std::wstring& path, const char* data,
+                         size_t len) {
+    size_t slash = path.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) {
+        std::wstring dir = path.substr(0, slash);
+        for (size_t i = 3; i <= dir.size(); i++) {
+            if (i == dir.size() || dir[i] == L'\\' || dir[i] == L'/')
+                CreateDirectoryW(dir.substr(0, i).c_str(), nullptr);
+        }
+    }
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD put = 0;
+    bool ok = len == 0 || (WriteFile(f, data, (DWORD)len, &put, nullptr)
+                           && put == len);
+    CloseHandle(f);
+    return ok;
+}
+static bool safe_rel_path(const std::string& rel) {
+    if (rel.empty() || rel[0] == '/' || rel[0] == '\\') return false;
+    if (rel.size() > 1 && rel[1] == ':') return false;
+    return rel.find("..") == std::string::npos;
+}
+static uint32_t rd32(const std::string& b, size_t pos) {
+    return (uint32_t)(unsigned char)b[pos]
+        | ((uint32_t)(unsigned char)b[pos + 1] << 8)
+        | ((uint32_t)(unsigned char)b[pos + 2] << 16)
+        | ((uint32_t)(unsigned char)b[pos + 3] << 24);
+}
+static uint64_t rd64(const std::string& b, size_t pos) {
+    return (uint64_t)rd32(b, pos) | ((uint64_t)rd32(b, pos + 4) << 32);
+}
+// Returns: 1 = extracted+launched (exit), 0 = no embedded elf
+// (normal native UI), -1 = embedded but failed (g_dir_w set to
+// extract dir when available, fall through to native UI).
+static int extract_and_launch_embedded() {
+    wchar_t exe[MAX_PATH];
+    if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return 0;
+    HANDLE f = CreateFileW(exe, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    DWORD sz = GetFileSize(f, nullptr);
+    std::string blob(sz, 0);
+    DWORD got = 0;
+    ReadFile(f, &blob[0], sz, &got, nullptr);
+    CloseHandle(f);
+    blob.resize(got);
+    if (blob.size() < 0x3C || blob[0] != 'M' || blob[1] != 'Z') return 0;
+    uint32_t stream_off = rd32(blob, 0x38);
+    if (!stream_off || stream_off + 4 > blob.size()) return 0;
+    // MacroInfo stream: count + (1+count+2) items, len + XOR 0xCC.
+    size_t pos = stream_off;
+    uint32_t count = rd32(blob, pos); pos += 4;
+    if (count > 100) return -1;
+    std::vector<std::string> items;
+    for (uint32_t i = 0; i < 1 + count + 2; i++) {
+        if (pos + 4 > blob.size()) return -1;
+        uint32_t len = rd32(blob, pos); pos += 4;
+        if (pos + len > blob.size()) return -1;
+        std::string item = blob.substr(pos, len);
+        for (auto& c : item) c = (char)(c ^ 0xCC);
+        items.push_back(item);
+        pos += len;
+    }
+    // Payload trailer footer (32B) at EOF.
+    if (blob.size() < 32
+        || blob.compare(blob.size() - 32, 8, "QM9ELF1\0", 8) != 0)
+        return -1;
+    uint64_t pay_off = rd64(blob, blob.size() - 24);
+    uint64_t pay_len = rd64(blob, blob.size() - 16);
+    uint32_t pay_crc = rd32(blob, blob.size() - 8);
+    if (pay_off + pay_len != blob.size() - 32) return -1;
+    wchar_t tmp[MAX_PATH];
+    if (!GetTempPathW(MAX_PATH, tmp)) return -1;
+    // List60: dir keyed by payload+MacroInfo, not payload alone;
+    // different elves sharing QM9.exe payload overwrote/locked each
+    // other. If extracted QM9.exe is running (locked), use pid dir.
+    uint32_t mix = pay_crc ^ 2166136261u;
+    for (auto& it : items)
+        for (unsigned char c : it) { mix ^= c; mix *= 16777619u; }
+    wchar_t crcbuf[32];
+    std::swprintf(crcbuf, 32, L"%08x-%08x", pay_crc, mix);
+    std::wstring dir = std::wstring(tmp) + L"QM9Elf\\" + crcbuf;
+    CreateDirectoryW((std::wstring(tmp) + L"QM9Elf").c_str(), nullptr);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    {
+        std::wstring qm9 = dir + L"\\QM9.exe";
+        HANDLE lock = CreateFileW(qm9.c_str(), GENERIC_WRITE, 0, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                                  nullptr);
+        if (lock == INVALID_HANDLE_VALUE
+            && GetLastError() == ERROR_SHARING_VIOLATION) {
+            wchar_t pidbuf[24];
+            std::swprintf(pidbuf, 24, L"-%lu",
+                          (unsigned long)GetCurrentProcessId());
+            dir += pidbuf;
+            CreateDirectoryW(dir.c_str(), nullptr);
+        } else if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    }
+    g_dir_w = dir;
+    // ini + scripts (paths from ini scriptN_path, selected -> root).
+    std::string ini = items.empty() ? "" : items[0];
+    if (!write_file_w(dir + L"\\\u5c0f\u7cbe\u9748.ini",
+                      ini.data(), ini.size()))
+        return -1;
+    // List61: ini may be "key = value" (configparser default);
+    // searching "key=" missed script0_path and extracted scripts
+    // as scripts/01.Q while Python looked for scripts/01_name.Q.
+    auto ini_val = [&](const std::string& key) {
+        size_t pos = 0;
+        while (pos < ini.size()) {
+            size_t eol = ini.find('\n', pos);
+            if (eol == std::string::npos) eol = ini.size();
+            std::string line = ini.substr(pos, eol - pos);
+            pos = eol + 1;
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq);
+            size_t a = k.find_first_not_of(" \t\r");
+            size_t b = k.find_last_not_of(" \t\r");
+            if (a == std::string::npos) continue;
+            if (k.substr(a, b - a + 1) != key) continue;
+            std::string v = line.substr(eq + 1);
+            size_t va = v.find_first_not_of(" \t\r");
+            if (va == std::string::npos) return std::string();
+            size_t vb = v.find_last_not_of(" \t\r");
+            return v.substr(va, vb - va + 1);
+        }
+        return std::string();
+    };
+    int selected = std::atoi(ini_val("selected_index").c_str());
+    for (uint32_t i = 0; i < count && i + 1 < items.size(); i++) {
+        char key[32];
+        std::snprintf(key, sizeof(key), "script%u_path", i);
+        std::string rel = ini_val(key);
+        if (!safe_rel_path(rel)) {
+            char fallback[32];
+            std::snprintf(fallback, sizeof(fallback), "scripts/%02u.Q", i + 1);
+            rel = fallback;
+        }
+        std::wstring wrel = widen(rel);
+        for (auto& c : wrel) if (c == L'/') c = L'\\';
+        if (!write_file_w(dir + L"\\" + wrel, items[i + 1].data(),
+                          items[i + 1].size()))
+            return -1;
+        if ((int)i == selected)
+            write_file_w(dir + L"\\\u811a\u672c.Q", items[i + 1].data(),
+                         items[i + 1].size());
+    }
+    // Payload files.
+    size_t p = (size_t)pay_off, pend = (size_t)(pay_off + pay_len);
+    if (p + 4 > pend) return -1;
+    uint32_t nfiles = rd32(blob, p); p += 4;
+    bool has_qm9 = false, has_runner = false;
+    for (uint32_t i = 0; i < nfiles; i++) {
+        if (p + 2 > pend) return -1;
+        uint32_t plen = (unsigned char)blob[p]
+            | ((uint32_t)(unsigned char)blob[p + 1] << 8);
+        p += 2;
+        if (p + plen + 8 > pend) return -1;
+        std::string rel = blob.substr(p, plen); p += plen;
+        uint64_t flen = rd64(blob, p); p += 8;
+        if (!safe_rel_path(rel) || p + flen > pend) return -1;
+        std::wstring wrel = widen(rel);
+        for (auto& c : wrel) if (c == L'/') c = L'\\';
+        if (!write_file_w(dir + L"\\" + wrel, blob.data() + p,
+                          (size_t)flen))
+            return -1;
+        if (rel == "QM9.exe") has_qm9 = true;
+        if (rel == "qm_runner.py") has_runner = true;
+        p += (size_t)flen;
+    }
+    STARTUPINFOW si = {}; si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (has_qm9) {
+        std::wstring cmd = L"\"" + dir + L"\\QM9.exe\" --elf \""
+            + dir + L"\"";
+        if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0,
+                           nullptr, dir.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            return 1;
+        }
+        return -1;
+    }
+    if (has_runner) {
+        const wchar_t* pys[] = {L"pythonw.exe", L"python.exe",
+                                L"py.exe", nullptr};
+        for (int i = 0; pys[i]; i++) {
+            std::wstring cmd = std::wstring(L"\"") + pys[i] + L"\" \""
+                + dir + L"\\qm_runner.py\" \"" + dir
+                + L"\\\u811a\u672c.Q\"";
+            if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr,
+                               FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+                return 1;
+            }
+        }
+        MessageBoxW(nullptr,
+                    L"\u627e\u4e0d\u5230 Python\uff0c\u7121\u6cd5\u555f\u52d5\u5c0f\u7cbe\u9748\u3002\u8acb\u5b89\u88dd Python 3 \u5f8c\u518d\u958b\u555f\uff0c\u6216\u6539\u7528\u5b8c\u6574\u7248 QM9 \u6253\u5305\u7684\u5c0f\u7cbe\u9748\u3002",
+                    L"\u6309\u9375\u5c0f\u7cbe\u9748", MB_ICONERROR);
+        return -1;
+    }
+    return -1;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     // List46: DPI awareness so 125%/150% displays scale layout+font
     // together instead of bitmap-stretching (which clipped text).
@@ -608,11 +855,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     }
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!(argv && argc > 1 && argv[1][0])) {
+        // List54: packaged elf exe (embedded MacroInfo+payload)
+        // extracts and launches the engine, then this stub exits.
+        if (extract_and_launch_embedded() == 1) {
+            if (argv) LocalFree(argv);
+            return 0;
+        }
+    }
     if (argv && argc > 1 && argv[1][0]) {
         g_dir_w = argv[1];
         while (!g_dir_w.empty() && g_dir_w.back() == L' ')
             g_dir_w.pop_back();
-    } else {
+    } else if (g_dir_w.empty()) {
         wchar_t buf[MAX_PATH];
         GetModuleFileNameW(nullptr, buf, MAX_PATH);
         wchar_t* slash = std::wcsrchr(buf, L'\\');
@@ -632,6 +887,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     if (!g_end_vk) g_end_vk = ini_int("BuildInfo", "EndHotkey", 123);
     g_end_mod = ini_int("Elf", "stop_hotkey_mod", -1);
     if (g_end_mod < 0) g_end_mod = ini_int("BuildInfo", "EndHotkeyMod", 0);
+    g_begin_vk = ini_int("Elf", "begin_hotkey", 121);
+    g_begin_mod = ini_int("Elf", "begin_hotkey_mod", 0);
+    g_pause_vk = ini_int("Elf", "pause_hotkey", 0);
+    g_pause_mod = ini_int("Elf", "pause_hotkey_mod", 0);
     std::string title = ini_get("Elf", "elf_title", "");
     if (title.empty()) title = ini_get("BuildInfo", "MainWndTitle", "");
     // DIALOG 102 default title when no custom MainWndTitle.
@@ -661,12 +920,24 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left,
         rc.bottom - rc.top, nullptr, nullptr, inst, nullptr);
-    UINT mods = MOD_NOREPEAT;
-    if (g_end_mod & 1) mods |= MOD_ALT;
-    if (g_end_mod & 2) mods |= MOD_CONTROL;
-    if (g_end_mod & 4) mods |= MOD_SHIFT;
-    if (g_end_mod & 8) mods |= MOD_WIN;
-    if (g_end_vk) RegisterHotKey(hwnd, 1, mods, (UINT)g_end_vk);
+    auto reg_hotkey = [&](int id, int vk, int mod) {
+        if (!vk) return true;
+        UINT mods = MOD_NOREPEAT;
+        if (mod & 1) mods |= MOD_ALT;
+        if (mod & 2) mods |= MOD_CONTROL;
+        if (mod & 4) mods |= MOD_SHIFT;
+        if (mod & 8) mods |= MOD_WIN;
+        return RegisterHotKey(hwnd, id, mods, (UINT)vk) != FALSE;
+    };
+    reg_hotkey(1, g_end_vk, g_end_mod);
+    // List60: begin F10; if main program/another elf already owns it
+    // (1409), poll GetAsyncKeyState instead of silently doing nothing.
+    if (!reg_hotkey(2, g_begin_vk, g_begin_mod)) {
+        g_begin_poll = true;
+        SetTimer(hwnd, 4, 30, nullptr);
+    }
+    if (g_pause_vk && g_pause_vk != g_begin_vk && g_pause_vk != g_end_vk)
+        reg_hotkey(3, g_pause_vk, g_pause_mod);
     // List28 shield: original template embeds ShieldModule and
     // asks at runtime (STRING 62003). ini shield_ask/shield_default
     // are remake additions (maker option, user spec).
@@ -685,43 +956,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
         }
         if (want) {
             g_shield = true;
-            // User-mode degradation disclosed: helper watchdog/DACL.
-            // List38: helper may sit beside exe (native folder opened
-            // directly) or in native subdir; missing helper or DACL
-            // failure downgrades with a plain message, not an
-            // admin-account error scare.
-            const wchar_t* cands[2] = {L"\\qm_helper.exe",
-                                       L"\\native\\qm_helper.exe"};
-            std::wstring helper;
-            for (int i = 0; i < 2; i++) {
-                std::wstring c = g_dir_w + cands[i];
-                if (GetFileAttributesW(c.c_str()) !=
-                    INVALID_FILE_ATTRIBUTES) { helper = c; break; }
-            }
-            if (helper.empty()) {
-                set_status(L"\u795e\u76fe helper \u672a\u627e\u5230\uff0c\u5df2\u4ee5\u4e00\u822c\u6a21\u5f0f\u904b\u884c\uff08\u7528\u6236\u614b\u964d\u7d1a\uff09");
-            } else {
-                wchar_t cmd[8192];
-                std::swprintf(cmd, 8192, L"\"%s\" dacl %lu",
-                              helper.c_str(),
-                              (unsigned long)GetCurrentProcessId());
-                STARTUPINFOW si = {}; si.cb = sizeof(si);
-                PROCESS_INFORMATION pi = {};
-                if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE,
-                                   CREATE_NO_WINDOW, nullptr,
-                                   g_dir_w.c_str(), &si, &pi)) {
-                    DWORD code = 1;
-                    if (WaitForSingleObject(pi.hProcess, 3000) ==
-                        WAIT_OBJECT_0)
-                        GetExitCodeProcess(pi.hProcess, &code);
-                    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-                    set_status(code == 0
-                        ? L"\u795e\u76fe\u5df2\u555f\u52d5\uff08\u7528\u6236\u614b\u964d\u7d1a\uff09"
-                        : L"\u795e\u76fe\u555f\u52d5\u5931\u6557\uff0c\u5df2\u4ee5\u4e00\u822c\u6a21\u5f0f\u904b\u884c\uff08\u53ef\u80fd\u9700\u7ba1\u7406\u54e1\u6b0a\u9650\uff09");
-                } else {
-                    set_status(L"\u795e\u76fe\u555f\u52d5\u5931\u6557\uff0c\u5df2\u4ee5\u4e00\u822c\u6a21\u5f0f\u904b\u884c");
-                }
-            }
+            // List59 shield downgrade: helper watchdog/DACL removed
+            // to reduce antivirus false positives. User-mode note only.
+            set_status(L"\u795e\u76fe\u5df2\u555f\u52d5\uff08\u7528\u6236\u614b\u964d\u7d1a\uff1a\u7121\u7a0b\u5e8f\u9632\u8b77\uff09");
         }
     }
     ShowWindow(hwnd, show);
@@ -732,5 +969,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
         DispatchMessageW(&msg);
     }
     if (g_end_vk) UnregisterHotKey(hwnd, 1);
+    if (g_begin_vk && !g_begin_poll) UnregisterHotKey(hwnd, 2);
+    if (g_pause_vk) UnregisterHotKey(hwnd, 3);
     return 0;
 }

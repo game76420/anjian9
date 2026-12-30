@@ -823,6 +823,8 @@ def load_elf_config(script_path=None, base_dir=None):
     config = {"name": "", "elf_title": "", "description": "",
               "include_ui": 1, "auto_run_enabled": 0, "auto_run_seconds": 0,
               "stop_hotkey": 0, "stop_hotkey_mod": 0,
+              "begin_hotkey": 121, "begin_hotkey_mod": 0,
+              "pause_hotkey": 0, "pause_hotkey_mod": 0,
               "selected_index": 0, "scripts": [],
               "history_version": "1", "history_versions": ["1"],
               "icon_file": "", "tray_icon_file": "", "elf_type": "",
@@ -831,7 +833,8 @@ def load_elf_config(script_path=None, base_dir=None):
               "hide_setting_page": 0, "hide_script_page": 0,
               "trial_time": 0, "show_message_page": 0,
               "support_trial": 0, "trial_invalid": False,
-              "user_banner": "", "elf_number": "", "ini_dir": ""}
+              "user_banner": "", "elf_number": "", "ini_dir": "",
+              "hotkey_mode": 0}
     folders = []
     if base_dir:
         folders.append(os.path.abspath(base_dir))
@@ -977,6 +980,11 @@ def load_elf_config(script_path=None, base_dir=None):
     if _get("elf_number").strip():
         config["elf_number"] = _get("elf_number").strip()
     config["build_mode"] = _get("build_mode", "zip") or "zip"
+    config["hotkey_mode"] = _int("hotkey_mode", 0)  # 清單60 native 設置頁寫入
+    config["begin_hotkey"], config["begin_hotkey_mod"] = normalize_hotkey(
+        _int("begin_hotkey", 121), _int("begin_hotkey_mod", 0))
+    config["pause_hotkey"], config["pause_hotkey_mod"] = normalize_hotkey(
+        _int("pause_hotkey", 0), _int("pause_hotkey_mod", 0))
     try:
         _extra = json.loads(_get("extra_json", "{}") or "{}")
         config["extra"] = _extra if isinstance(_extra, dict) else {}
@@ -1011,6 +1019,24 @@ def load_elf_config(script_path=None, base_dir=None):
         if not rel:
             continue
         full = rel if os.path.isabs(rel) else os.path.join(ini_dir, rel)
+        if not os.path.isfile(full):
+            # 清單61：舊版 native 提取檔名不一致（scripts/01.Q）
+            # 或 ini 路徑失效時，退回提取實際檔案：根目錄
+            # 腳本.Q（選中腳本）、scripts/序號.Q、同尾名 .Q。
+            _cands = [os.path.join(ini_dir, "scripts",
+                                   "%02d.Q" % (i + 1)),
+                      os.path.join(ini_dir, "腳本.Q")]
+            _sdir = os.path.join(ini_dir, "scripts")
+            if os.path.isdir(_sdir):
+                _base = os.path.basename(rel)
+                _cands += [os.path.join(_sdir, _f)
+                           for _f in sorted(os.listdir(_sdir))
+                           if _f == _base or _f.endswith("_" + _base)
+                           or _base.endswith("_" + _f)]
+            for _cand in _cands:
+                if os.path.isfile(_cand):
+                    full = _cand
+                    break
         scripts.append({"name": _get("script%d_name" % i) or
                         os.path.splitext(os.path.basename(rel))[0],
                         "path": full})
@@ -1450,24 +1476,9 @@ def shield_decision(config):
     return "on" if config.get("shield_default", 0) else "off"
 
 def apply_elf_shield():
-    """綁神盾（用戶態降級揭露）：DACL＋原生 helper watchdog。
-    回傳 (ok, 說明)。非 Windows 回 (False, 原因) 不假裝。"""
-    if not sys.platform.startswith("win"):
-        return False, "非 Windows，神盾保護未啟用（用戶態降級）"
-    try:
-        import qm_shield
-        # 清單35 修正：apply_process_dacl 回 (ok, 說明) tuple，
-        # 原 bool(tuple) 恆 True 會假裝成功；取第一元素
-        ok, _detail = qm_shield.apply_process_dacl()
-        state = os.path.join(resource_base(), "elf_shield_state.json")
-        try:
-            qm_shield.spawn_watchdog(
-                state, [sys.executable, os.path.abspath(__file__)])
-        except Exception:
-            pass
-        return ok, "神盾已啟動" if ok else "神盾啟動錯誤（需管理員帳號）"
-    except Exception as exc:
-        return False, "神盾啟動錯誤：%s" % exc
+    """綁神盾（清單59 降級）：已移除 DACL/watchdog/helper，
+    僅回報用戶態降級，不做程序防護。回 (True, 說明)。"""
+    return True, "神盾已啟動（用戶態降級：無程序防護）"
 
 class RunnerWindow:
     """小精靈執行器：多腳本選單、自動執行倒數（可取消）、默認中止熱鍵、
@@ -1484,6 +1495,9 @@ class RunnerWindow:
         self._stop_flag = threading.Event()
         self._paused = False
         self.hotkeys = None
+        self._hotkey_fallback = None  # 清單60 RegisterHotKey 衝突時普通輪詢降級
+        self._hotkey_specs = {}
+        self._script_page_index = None
         self._closed = False
         self._auto_run_after_id = None
         self._auto_remaining = 0
@@ -1506,8 +1520,8 @@ class RunnerWindow:
         self._icons = {}
         if qm_icons is not None:
             qm_icons.set_window_icon(root, "elf")
-        root.geometry("680x620")  # 清單28 加高揭露；清單46 再加寬，避免分頁/按鈕文字截斷
-        root.minsize(660, 560)  # 清單46：原 minsize 高 443 會擠壓文字
+        root.geometry("720x700")  # 清單60 加高，輸出區不再被擠成零高度疊字
+        root.minsize(680, 640)
         root.protocol("WM_DELETE_WINDOW", self._close)
 
         banner = tk.Frame(root, bg=COLOR_GREEN)
@@ -1549,6 +1563,7 @@ class RunnerWindow:
                   if self.scripts else "腳本")
         if not self.elf_config.get("hide_script_page"):
             self.notebook.add(script_page, text=_sname)
+            self._script_page_index = len(self.notebook.tabs()) - 1
         settings_page = ttk.Frame(self.notebook)
         if not self.elf_config.get("hide_setting_page"):
             self.notebook.add(settings_page, text="設置")
@@ -1596,7 +1611,7 @@ class RunnerWindow:
                        command=self._add_local_message).pack(
                            side="left", padx=(6, 0))
         # 設置頁（DIALOG 135）：熱鍵模式四型/優先順序/聲音/開機
-        self._set_mode = tk.IntVar(value=0)
+        self._set_mode = tk.IntVar(value=int(self.elf_config.get("hotkey_mode", 0) or 0))
         _mg = ttk.LabelFrame(settings_page, text="熱鍵模式")
         _mg.pack(anchor="nw", padx=8, pady=6)
         for _i, _t in enumerate(("普通模式", "增強模式",
@@ -1668,7 +1683,7 @@ class RunnerWindow:
         # FULLROWSELECT|GRIDLINES；空清單 62002「沒有自定義的內容」
         self.var_list = ttk.Treeview(
             script_page, columns=("name", "value"), show="headings",
-            height=3)
+            height=2)
         self.var_list.heading("name", text="可以自定義的內容")
         self.var_list.heading("value", text="設置(按一下修改)")
         self.var_list.column("name", width=380, anchor="center")
@@ -1684,15 +1699,16 @@ class RunnerWindow:
         # 使用說明（DIALOG 352 製作時填寫，執行端顯示）
         desc_frame = ttk.LabelFrame(script_page, text="使用說明")
         desc_frame.pack(fill="x", padx=10, pady=(4, 2))
-        self.desc_text = tk.Text(desc_frame, height=3, font=FONT_SMALL,  # 清單46 加高
+        self.desc_text = tk.Text(desc_frame, height=2, font=FONT_SMALL,  # 清單46 加高
                                  bg="white", relief="sunken", borderwidth=1,
                                  wrap="word", state="disabled")
         self.desc_text.pack(fill="both", expand=True, padx=4, pady=4)
 
         frame = ttk.LabelFrame(script_page, text="設置")
         frame.pack(fill="x", padx=10, pady=(10, 4))
-        self.panel_holder = ttk.Frame(frame)
-        self.panel_holder.pack(fill="both", expand=True, padx=4, pady=4)
+        self.panel_holder = ttk.Frame(frame, height=56)
+        self.panel_holder.pack(fill="x", padx=4, pady=4)
+        self.panel_holder.pack_propagate(False)
         self.panel = None
 
         bar = ttk.Frame(script_page)
@@ -1717,11 +1733,22 @@ class RunnerWindow:
         self.status.pack(fill="x", side="bottom")
         out_frame = ttk.LabelFrame(script_page, text="運行輸出")
         out_frame.pack(fill="both", expand=True, padx=10, pady=(4, 6))
-        self.output = tk.Text(out_frame, font=CODE_FONT, bg="white",
-                              relief="sunken", borderwidth=1, state="disabled")
-        self.output.pack(fill="both", expand=True, padx=4, pady=4)
+        out_frame.configure(height=150)  # 清單60 輸出區最低高度
+        # 清單60：輸出含中文路徑/廣告訊息，Consolas 無中文字形時
+        # Windows fallback 行高不一致會疊字；改微軟正黑體＋行距。
+        self.output = tk.Text(out_frame, font=FONT_SMALL, bg="white",
+                              relief="sunken", borderwidth=1,
+                              wrap="word", spacing1=0, spacing2=0,
+                              spacing3=2, state="disabled")
+        _out_scroll = ttk.Scrollbar(out_frame, orient="vertical",
+                                    command=self.output.yview)
+        self.output.configure(yscrollcommand=_out_scroll.set)
+        _out_scroll.pack(side="right", fill="y", pady=4)
+        self.output.pack(side="left", fill="both", expand=True,
+                         padx=(4, 0), pady=4)
 
         self._load(schedule_auto=True)
+        self._show_script_page()  # 清單60 開啟即見啟動鈕/輸出，不藏說明頁
         if self._ad_note:
             self._append_output(self._ad_note)
         self._start_trial()
@@ -1735,6 +1762,10 @@ class RunnerWindow:
             self.root.after(200, self._enable_shield)
 
     def _save_settings(self):
+        # 清單60：熱鍵模式改了立即重註冊，不必重開小精靈才生效。
+        if getattr(self, "_general", None):
+            self.elf_config["hotkey_mode"] = self._set_mode.get()
+            self._register_hotkeys(self._general)
         self._append_output("保存設置成功！")
 
     def _default_settings(self):
@@ -1878,6 +1909,26 @@ class RunnerWindow:
         first = (text or "").strip().splitlines()
         self.desc_label.configure(text=first[0][:60] if first else "")
 
+    def _load_failed(self, message):
+        """清單60：載入失敗不鎖死介面。啟動鈕保持可按（重試載入）、
+        依 ini 啟動/中止熱鍵仍註冊，F10 會切腳本頁並顯示原因，
+        不再按鈕全灰＋熱鍵沒反應無從得知。"""
+        self.qscript = None
+        self._append_output(message)
+        self.status.configure(text=message.split("：")[0] + "，按啟動可重試。")
+        self.run_btn.configure(state="normal")
+        self.pause_btn.configure(state="disabled")
+        self.stop_btn.configure(state="disabled")
+        general = {
+            "BeginHotkey": self.elf_config.get("begin_hotkey", 121),
+            "BeginHotkeyMod": self.elf_config.get("begin_hotkey_mod", 0),
+            "PauseHotkey": self.elf_config.get("pause_hotkey", 0),
+            "PauseHotkeyMod": self.elf_config.get("pause_hotkey_mod", 0),
+            "StopHotkey": self.elf_config.get("stop_hotkey", 123),
+            "StopHotkeyMod": self.elf_config.get("stop_hotkey_mod", 0)}
+        self._general = general
+        self._register_hotkeys(general)
+
     def _load(self, schedule_auto=False):
         if IMPORT_ERRORS:
             self._append_output("【模組載入警告】" + "；".join(IMPORT_ERRORS))
@@ -1886,20 +1937,20 @@ class RunnerWindow:
         if self.scripts:
             self.script_combo.current(self.selected_index)
         if load_q is None:
+            self._load_failed("腳本解析模組載入失敗：%s"
+                              % "；".join(IMPORT_ERRORS))
             return
         if not os.path.isfile(self.script_path):
-            self._append_output("找不到腳本檔案：%s" % self.script_path)
-            self.status.configure(text="找不到腳本檔案。")
-            self.run_btn.configure(state="disabled")
+            self._load_failed("找不到腳本檔案：%s" % self.script_path)
             return
         try:
             self.qscript = load_q(self.script_path)
         except Exception as exc:
-            self._append_output("載入腳本失敗：%s" % exc)
-            self.status.configure(text="載入腳本失敗。")
-            self.run_btn.configure(state="disabled")
+            self._load_failed("載入腳本失敗：%s" % exc)
             return
         self.run_btn.configure(state="normal")
+        self.pause_btn.configure(state="disabled")
+        self.stop_btn.configure(state="disabled")
         desc = self.elf_config.get("elf_title") or \
             self.elf_config.get("name") or \
             getattr(self.qscript, "description", "") or \
@@ -1907,6 +1958,7 @@ class RunnerWindow:
         self.root.title(desc)  # STRING62205：標題即小精靈名
         self.title_label.configure(text=desc)
         general = dict(getattr(self.qscript, "general", {}) or {})
+        self._general = general
         # 默認中止熱鍵（製作設定，預設 F12）覆蓋每個腳本自身設定
         stop_vk, stop_mod = stop_hotkey_for(self.elf_config, general)
         general["StopHotkey"], general["StopHotkeyMod"] = stop_vk, stop_mod
@@ -1945,9 +1997,9 @@ class RunnerWindow:
         # 明說提示；小精靈為明確選中腳本仍可手動運行，不改 Enable 值
         if str(general.get("Enable", "1")).strip() in ("0", "False", "否"):
             self._append_output(
-                "提示：此腳本 Enable=0（未啟用）。主視窗中按啟動熱鍵"
-                "可能沒反應，請先在主視窗勾選「有效」；小精靈仍可按"
-                "「運行」或啟動熱鍵執行。")
+                "提示：此腳本 Enable=0（舊版打包未轉啟用）。小精靈"
+                "已明確選中，仍可按「啟動」或啟動熱鍵執行；新版打包"
+                "會自動把小精靈內副本設為 Enable=1。")
         self._register_hotkeys(general)
         self._append_output("已載入腳本 %d/%d：%s" % (
             self.selected_index + 1, max(len(self.scripts), 1),
@@ -2060,14 +2112,52 @@ class RunnerWindow:
         self.stop_btn.configure(state="disabled")
 
 
-    def _register_hotkeys(self, general):
-        if self.hotkeys is not None:
+    def _show_script_page(self):
+        # 清單60：熱鍵觸發/註冊失敗時切到腳本頁，運行輸出與狀態
+        # 不再藏在軟體說明頁後面看起來像沒反應。
+        if self._script_page_index is not None:
             try:
-                self.hotkeys.unregister_all()
-                self.hotkeys.stop()
+                self.notebook.select(self._script_page_index)
             except Exception:
                 pass
-            self.hotkeys = None
+
+    def _stop_hotkey_listeners(self):
+        for attr in ("hotkeys", "_hotkey_fallback"):
+            listener = getattr(self, attr, None)
+            if listener is not None:
+                try:
+                    listener.unregister_all()
+                except Exception:
+                    pass
+                try:
+                    listener.stop()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _start_hotkey_fallback(self, hid, vk, mod):
+        """RegisterHotKey 被主程式/另一小精靈佔用時改普通輪詢。
+
+        清單60：增強模式衝突（1409）原本只寫日誌，F10 永遠不觸發；
+        普通模式 GetAsyncKeyState 不佔用熱鍵，與主程式同時開也能收到。
+        """
+        if HotkeyModeListener is None or not vk:
+            return False
+        try:
+            if self._hotkey_fallback is None:
+                self._hotkey_fallback = HotkeyModeListener(
+                    self._on_hotkey, 0)
+                self._hotkey_fallback.register(hid, vk, mod)
+                self._hotkey_fallback.start()
+            else:
+                self._hotkey_fallback.register(hid, vk, mod)
+            return True
+        except Exception:
+            return False
+
+    def _register_hotkeys(self, general):
+        self._stop_hotkey_listeners()
+        self._hotkey_specs = {}
         if HotkeyListener is None and HotkeyModeListener is None:
             return
         try:
@@ -2078,12 +2168,27 @@ class RunnerWindow:
                 # RegisterHotKey 衝突（多支同 F10/被佔用）回報日誌，
                 # 不再靜默「按 F10 沒反應」（錯誤碼 1409=已被註冊）
                 self._hotkey_queue.put(("error", hid, vk, mod, err))
+            # 清單60：預設普通模式（0，輪詢不佔用），與設置頁
+            # _set_mode 預設及主程式一致。舊版寫死增強模式
+            # RegisterHotKey，主程式/另一小精靈先佔 F10 時小精靈
+            # 註冊失敗、按 F10 完全沒反應。ini extra hotkey_mode
+            # 明確指定才用其他模式；增強模式衝突另有輪詢降級。
+            _extra = self.elf_config.get("extra") or {}
+            try:
+                _mode = int(_extra.get(
+                    "hotkey_mode",
+                    self.elf_config.get("hotkey_mode",
+                                        self._set_mode.get())))
+            except Exception:
+                _mode = 0
+            _mode = _mode if 0 <= _mode <= 4 else 0
+            self._hotkey_mode = _mode
             if HotkeyModeListener is not None:
                 try:
                     self.hotkeys = HotkeyModeListener(
-                        self._on_hotkey, 1, on_error=_hotkey_error)
+                        self._on_hotkey, _mode, on_error=_hotkey_error)
                 except TypeError:
-                    self.hotkeys = HotkeyModeListener(self._on_hotkey, 1)
+                    self.hotkeys = HotkeyModeListener(self._on_hotkey, _mode)
             else:
                 try:
                     self.hotkeys = HotkeyListener(
@@ -2106,16 +2211,20 @@ class RunnerWindow:
                 self._append_output(
                     "熱鍵重複設定，%s 熱鍵未註冊（中止優先）。"
                     % {1: "啟動", 2: "暫停/繼續", 3: "中止"}.get(hid, hid))
+            self._hotkey_specs = {hid: (vk, mod) for hid, vk, mod in specs}
             for hid, vk, mod in specs:
                 self.hotkeys.register(hid, vk, mod)
             self.hotkeys.start()
             self._append_output(
-                "全域熱鍵已註冊：%s（若按啟動熱鍵沒反應，請看此處"
-                "是否有註冊失敗訊息）" % "、".join(
+                "全域熱鍵已註冊（%s）：%s（若按啟動熱鍵沒反應，請看此處"
+                "是否有註冊失敗訊息）" % (
+                    {0: "普通模式輪詢", 1: "增強模式", 3: "軟體模式"}.get(
+                        getattr(self, "_hotkey_mode", 0), "增強模式降級"),
+                    "、".join(
                     "%s=%s" % ({1: "啟動", 2: "暫停/繼續",
                                 3: "中止"}.get(hid, hid),
                                hotkey_display(vk, mod))
-                    for hid, vk, mod in specs) if specs else
+                    for hid, vk, mod in specs)) if specs else
                 "未註冊全域熱鍵（啟動/中止熱鍵未設定）。")
         except Exception as exc:
             self._append_output("全域熱鍵註冊失敗（仍可用視窗按鈕）：%s" % exc)
@@ -2139,9 +2248,18 @@ class RunnerWindow:
                         % ({1: "啟動", 2: "暫停/繼續",
                             3: "中止"}.get(hid, hid),
                            hotkey_display(vk, mod), err))
-                    self.status.configure(
-                        text="熱鍵 %s 註冊失敗，請看運行輸出。"
-                        % hotkey_display(vk, mod))
+                    self._show_script_page()
+                    if self._start_hotkey_fallback(hid, vk, mod):
+                        self._append_output(
+                            "已自動改用普通模式輪詢 %s，主程式同時開啟"
+                            "也能觸發。" % hotkey_display(vk, mod))
+                        self.status.configure(
+                            text="熱鍵 %s 已改普通模式輪詢。"
+                            % hotkey_display(vk, mod))
+                    else:
+                        self.status.configure(
+                            text="熱鍵 %s 註冊失敗，請看運行輸出。"
+                            % hotkey_display(vk, mod))
                 else:
                     self._handle_hotkey(item)
         except queue.Empty:
@@ -2157,6 +2275,7 @@ class RunnerWindow:
             self._append_output("收到未知熱鍵 id=%r，已忽略。" % (hotkey_id,))
             return
         # F10回報：收到熱鍵先留日誌，證明註冊/監聽有觸發
+        self._show_script_page()
         self._append_output("收到%s熱鍵。" % {
             "run": "啟動", "pause": "暫停/繼續", "stop": "中止"}[action])
         if action == "run":
@@ -2175,7 +2294,8 @@ class RunnerWindow:
             lines = int(self.output.index("end-1c").split(".")[0])
             if lines > 2000:
                 self.output.delete("1.0", "%d.0" % (lines - 2000))
-            self.output.see("end")
+            self.output.see("end-1c")
+            self.output.yview_moveto(1.0)
             self.output.configure(state="disabled")
         except Exception:
             pass
@@ -2198,9 +2318,15 @@ class RunnerWindow:
                     "停止後再啟動。")
                 self.status.configure(text="正在運行…（禁止重複啟動）")
             return
+        if self.qscript is None:
+            self._load(schedule_auto=False)  # 清單60 按啟動/F10 重試載入
         if self.qscript is None or QMEngine is None or self.backend is None:
-            messagebox.showerror("小精靈", "腳本或引擎未載入，無法運行。\n"
-                                 + "\n".join(IMPORT_ERRORS), parent=self.root)
+            self._show_script_page()
+            self._append_output(
+                "腳本或引擎未載入，無法運行。%s"
+                % ("；".join(IMPORT_ERRORS) if IMPORT_ERRORS else
+                   "請看上方載入錯誤訊息。"))
+            self.status.configure(text="腳本或引擎未載入，無法運行。")
             return
         values = self.panel.get_values() if self.panel else {}
         code_override = None
@@ -2383,17 +2509,9 @@ class RunnerWindow:
                 pass
             self._trial_after_id = None
         self._cancel_auto(quiet=True)
-        hotkey_threads = listener_threads(self.hotkeys)
-        if self.hotkeys is not None:
-            try:
-                self.hotkeys.unregister_all()
-            except Exception:
-                pass
-            try:
-                self.hotkeys.stop()
-            except Exception:
-                pass
-            self.hotkeys = None
+        hotkey_threads = (listener_threads(self.hotkeys)
+                          + listener_threads(self._hotkey_fallback))
+        self._stop_hotkey_listeners()
         self.stop(_beep=False)
         shutdown_engine_threads(
             [(self.engine, self._thread, self._stop_flag)],
@@ -2512,19 +2630,46 @@ def show_work_manager(parent, runner=None):
 
 
 # ---------------------------------------------------------------- 製作小精靈
+def _script_search_dirs():
+    """腳本搜尋目錄（清單57）：程式目錄（frozen 時 exe 旁，非
+    _MEIPASS 暫存）、模組目錄、工作目錄，及各目錄下 QMScript。"""
+    bases = []
+    if getattr(sys, "frozen", False):
+        bases.append(os.path.dirname(os.path.abspath(sys.executable)))
+    bases.append(os.path.dirname(os.path.abspath(__file__)))
+    bases.append(os.getcwd())
+    dirs = []
+    for base in bases:
+        for folder in (base, os.path.join(base, "QMScript")):
+            if folder not in dirs:
+                dirs.append(folder)
+    return dirs
+
+
 def _resolve_script_name(name):
-    """製作清單條目解析：完整路徑直接用；只有檔名時在專案/QMScript 下找。"""
+    """製作清單條目解析：完整路徑直接用；只有檔名時在程式目錄/
+    QMScript/工作目錄下找（清單57，含 frozen exe 旁 QMScript 遞迴）。"""
     if not name or os.path.isfile(name):
         return name
-    base = os.path.dirname(os.path.abspath(__file__))
-    for folder in (base, os.path.join(base, "QMScript"), os.getcwd()):
+    name = os.path.basename(name)
+    for folder in _script_search_dirs():
         cand = os.path.join(folder, name)
         if os.path.isfile(cand):
             return cand
-    for root, _dirs, files in os.walk(os.path.join(base, "QMScript")):
-        if name in files:
-            return os.path.join(root, name)
+    for folder in _script_search_dirs():
+        if os.path.basename(folder) != "QMScript":
+            continue
+        for root, _dirs, files in os.walk(folder):
+            if name in files:
+                return os.path.join(root, name)
     return name
+
+
+def _script_missing_message(missing):
+    return ("找不到腳本檔案：\n%s\n\n已搜尋位置：\n%s\n\n"
+            "請確認腳本已儲存，或按「增加腳本」重新選擇腳本檔案。"
+            % ("\n".join(missing),
+               "\n".join(_script_search_dirs())))
 
 
 def show_elf_maker(parent, script_names=None, config=None):
@@ -2554,7 +2699,11 @@ def show_elf_maker(parent, script_names=None, config=None):
     win = tk.Toplevel(parent if _ok else None)
     win.title("製作按鍵小精靈")
     win.configure(bg=COLOR_BG)
-    win.geometry("680x680")
+    # 清單57：原 680x680 底部模板/生成列被裁；加高並依螢幕夾限
+    _sw, _sh = win.winfo_screenwidth(), win.winfo_screenheight()
+    win.geometry("%dx%d" % (min(800, max(680, _sw - 40)),
+                             min(820, max(640, _sh - 80))))
+    win.minsize(640, 620)
     if _ok:
         win.transient(parent)
     result = {}
@@ -2563,14 +2712,30 @@ def show_elf_maker(parent, script_names=None, config=None):
     tk.Label(banner, text="按鍵小精靈　分享腳本的快樂", font=FONT_TITLE,
              bg=COLOR_GREEN, fg="white").pack(anchor="w", padx=12, pady=12)
     notebook = ttk.Notebook(win)
-    notebook.pack(fill="both", expand=True, padx=8, pady=8)
+    # 清單57：notebook 最後 pack，底部模板/按鈕列先保留高度不被裁
     page = ttk.Frame(notebook)
     notebook.add(page, text="基本資訊")
-    more = ttk.Frame(notebook)
-    notebook.add(more, text="更多設置")                 # DIALOG 353
+    # 清單57：更多設置欄位多，改捲動頁，下半欄位不被擠掉
+    _more_outer = ttk.Frame(notebook)
+    notebook.add(_more_outer, text="更多設置")          # DIALOG 353
+    _more_canvas = tk.Canvas(_more_outer, highlightthickness=0,
+                             yscrollincrement=24)
+    _more_scroll = ttk.Scrollbar(_more_outer, orient="vertical",
+                                 command=_more_canvas.yview)
+    _more_canvas.configure(yscrollcommand=_more_scroll.set)
+    _more_scroll.pack(side="right", fill="y")
+    _more_canvas.pack(side="left", fill="both", expand=True)
+    more = ttk.Frame(_more_canvas)
+    _more_win = _more_canvas.create_window((0, 0), window=more,
+                                           anchor="nw")
+    more.bind("<Configure>", lambda _e: _more_canvas.configure(
+        scrollregion=(0, 0, max(_more_canvas.winfo_width(), 1),
+                      max(more.winfo_reqheight(), 1))))
+    _more_canvas.bind("<Configure>", lambda e: _more_canvas.itemconfigure(
+        _more_win, width=e.width))
     name_var = tk.StringVar(value=config.get("name", ""))
     icon_var = tk.StringVar(value=config.get("icon_file", ""))
-    build_var = tk.StringVar(value=config.get("build_mode", "zip"))
+    build_var = tk.StringVar(value=config.get("build_mode", "exe"))
     include_ui = tk.IntVar(value=1 if _cfg_int("include_ui", 1) else 0)
     for row, (label, widget) in enumerate((
             ("小精靈名稱：", ttk.Entry(more, textvariable=name_var,
@@ -2588,9 +2753,8 @@ def show_elf_maker(parent, script_names=None, config=None):
             parent=win, title="設置軟體圖示",
             filetypes=[("圖示檔", "*.ico"), ("所有檔", "*.*")])
         or icon_var.get())).grid(row=1, column=2, padx=6)
-    ttk.Label(more, text="exe＝PyInstaller 單檔（需 Windows＋PyInstaller，"
-                         "體積較原版原生小精靈大）；zip 附 build_elf.bat，"
-                         "Windows 一行指令產 exe。",
+    ttk.Label(more, text="exe＝單一執行檔（免安裝 Python、免 PyInstaller）；"
+                         "zip＝原始碼包（附 build_elf.bat）。",
               font=FONT_SMALL, foreground="#555555", wraplength=420,
               justify="left").grid(row=3, column=1, sticky="w")
     ttk.Label(more, text="（不設置標題，將以小精靈EXE名作為標題）",
@@ -2738,7 +2902,7 @@ def show_elf_maker(parent, script_names=None, config=None):
 
     desc_group = ttk.LabelFrame(page, text="請在這裡為您的小精靈加入使用說明")
     desc_group.pack(fill="both", expand=True, padx=6, pady=6)
-    desc = tk.Text(desc_group, height=4, font=FONT, wrap="word")
+    desc = tk.Text(desc_group, height=4, width=36, font=FONT, wrap="word")
     desc.insert("1.0", config.get("description", ""))
     desc.pack(side="left", fill="both", expand=True, padx=6, pady=6)
     hist = ttk.Frame(desc_group)
@@ -2764,11 +2928,10 @@ def show_elf_maker(parent, script_names=None, config=None):
         history_combo.configure(values=tuple(values))
         history_var.set(current)
 
-    ttk.Button(hist, text="添加", width=12, command=_hist_add).pack(pady=2)
-    ttk.Button(hist, text="刪除", width=12, command=_hist_del).pack(pady=2)
+    ttk.Button(hist, text="添加", width=8, command=_hist_add).pack(pady=2)
+    ttk.Button(hist, text="刪除", width=8, command=_hist_del).pack(pady=2)
 
     tpl = ttk.LabelFrame(win, text="請在這裡選擇按鍵小精靈模版")
-    tpl.pack(fill="x", padx=8, pady=(0, 4))
     tpl_var = tk.IntVar(value=min(2, max(0, _cfg_int("template", 0))))
     for i, text in enumerate((
             "免費型（免費使用；帶兄弟軟體廣告條）",
@@ -2777,12 +2940,17 @@ def show_elf_maker(parent, script_names=None, config=None):
         ttk.Radiobutton(tpl, text=text, variable=tpl_var,
                         value=i).pack(anchor="w", padx=10, pady=1)
     bar = ttk.Frame(win)
-    bar.pack(fill="x", padx=8, pady=(2, 8))
+    bar.pack(side="bottom", fill="x", padx=8, pady=(2, 10))
+    tpl.pack(side="bottom", fill="x", padx=8, pady=(4, 2))
+    notebook.pack(fill="both", expand=True, padx=8, pady=8)
     ttk.Label(bar, text="申請商業小精靈，月入3000攻略！",
               font=FONT_SMALL, foreground="#0645ad").pack(side="left")
 
     def _generate():
-        scripts = _entries()
+        scripts = [_resolve_script_name(p) for p in _entries()]
+        if scripts != _entries():
+            _apply(scripts, lst.curselection()[0]
+                   if lst.curselection() else 0)
         if not scripts:
             # STRING 62030「#1001：沒有選擇腳本檔案！」
             messagebox.showwarning("製作按鍵小精靈",
@@ -2800,8 +2968,8 @@ def show_elf_maker(parent, script_names=None, config=None):
         missing = [p for p in scripts if not os.path.isfile(p)]
         if missing:
             messagebox.showwarning(
-                "製作按鍵小精靈",
-                "找不到腳本檔案：\n%s" % "\n".join(missing), parent=win)
+                "製作按鍵小精靈", _script_missing_message(missing),
+                parent=win)
             return
         if icon_var.get().strip() and \
                 not os.path.isfile(icon_var.get().strip()):

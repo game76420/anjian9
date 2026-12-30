@@ -65,9 +65,9 @@ from qm_tools import (FONT, FONT_SMALL, FONT_BOLD, CODE_FONT, COLOR_BG,
                       hotkey_display)
 
 try:
-    from qm_tools import make_package, export_qmn
+    from qm_tools import make_package, build_elf_package, export_qmn
 except Exception:
-    make_package = None
+    make_package = build_elf_package = None
     export_qmn = None
 try:
     import qm_shield   # Step13 神盾（用戶態降級，見 qm_shield.py）
@@ -8484,25 +8484,27 @@ class EditorWindow(tk.Toplevel):
             self._switch_left("script")
 
     def publish_action(self):
-        """發佈＝製作小精靈 zip。"""
-        if make_package is None:
-            messagebox.showerror("發佈", "qm_tools.make_package 未載入。",
+        """發佈＝製作小精靈 exe（清單54：免 PyInstaller 單檔）。"""
+        if build_elf_package is None:
+            messagebox.showerror("發佈", "qm_tools.build_elf_package 未載入。",
                                  parent=self)
             return
         if not self.save():
             return
         out = filedialog.asksaveasfilename(
-            title="發佈小精靈", defaultextension=".zip",
-            filetypes=[("ZIP 壓縮檔", "*.zip")], parent=self)
+            title="發佈小精靈", defaultextension=".exe",
+            filetypes=[("執行檔", "*.exe")], parent=self)
         if not out:
             return
         try:
-            make_package(self.qscript, out)
+            result = build_elf_package(self.qscript, out, build_mode="exe")
         except Exception as exc:
             messagebox.showerror("發佈", "打包失敗：%s" % exc, parent=self)
             return
-        self._append_output("已發佈小精靈：%s" % out)
-        messagebox.showinfo("發佈", "小精靈已打包：\n%s" % out, parent=self)
+        self._append_output("已發佈小精靈：%s" % result["path"])
+        messagebox.showinfo("發佈", "小精靈已打包：\n%s\n%s"
+                            % (result["path"], result.get("message", "")),
+                            parent=self)
 
     # 學習中心教學清單：(標題, icon, 說明)。Step15：演示腳本不寫死
     # 路徑/內容，改由使用者從外部 QMScript 資料夾選 .Q 開啟。

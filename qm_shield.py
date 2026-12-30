@@ -24,8 +24,9 @@
 ↔ SDModID/flags 對應在伺服器端，未解。MENU 264 六型文字存在
 但未保護區無載入/handler（疑舊版殘留或 VMProtect 路徑，推定）。
 免費開源定位：本版不連原版伺服器、不下載原版模組，為用戶態
-降級：視窗標題隨機化、程序 DACL、看門狗子程序、引擎異常
-自動重啟；無法對抗內核反外掛，六型層級為自訂推定明標。
+降級（清單59 神盾降級）：僅視窗標題隨機化＋引擎異常
+自動重啟；已移除 watchdog/DACL/偵錯器偵測/隨機副本與原生
+helper，降低防毒誤判。無法對抗內核反外掛。
 
 清單34 深挖（evidence34_shield_qmn.md）：SD001/SD002 Loader
 未保護 .text 有完整 IRP 分派，唯一 IOCTL 0x80022004 接收
@@ -198,8 +199,8 @@ EXTERNAL_SHIELD_FILES = ("SD000.dat", "SD001.dat", "SD002.dat",
 EXTERNAL_SHIELD_NOTE = ("完整神盾功能需要使用者自備按鍵精靈原版 "
                         "ShieldModule.dat（放程式目錄、shield\\ 或 "
                         "qmacro\\shield\\），本專案不隨包提供原版檔案；"
-                        "不放檔案時神盾為用戶態降級保護（watchdog/DACL/"
-                        "隨機標題/偵錯器偵測）；放了目前僅偵測驗證結構、"
+                        "不放檔案時神盾為用戶態降級（僅隨機標題/引擎異常重啟，"
+                        "清單59 已移除 watchdog/DACL/偵錯器偵測）；放了目前僅偵測驗證結構、"
                         "不載入原版驅動，完整運行不保證。")
 
 
@@ -535,14 +536,14 @@ HONEST_NOTE = ("【復刻版降級說明】原版神盾為內嵌模組包＋網�
                "本版為用戶態保護：六型實際差異無靜態證據（原版僅"
                "標註穩定性好/功能強大，名稱↔flags/SDModID 對應在"
                "伺服器端未解），故六型共用同一套降級組合，不自創"
-               "每型分級（非自訂推定）——標題/類名隨機化＋程序 DACL 拒絕終止/"
-               "寫入記憶體（管理員與內核仍可終止）＋看門狗互守"
-               "自動重啟恢復腳本＋隨機檔名副本執行＋引擎異常自動"
-               "重啟＋偵錯器偵測提示。完整神盾功能需要使用者自備"
+               "每型分級（非自訂推定）——清單59 神盾降級後僅標題"
+               "隨機化＋引擎異常自動重啟；已移除看門狗/DACL/偵錯器"
+               "偵測/隨機副本與原生 helper，降低防毒誤判，不再提供"
+               "程序防護。完整神盾功能需要使用者自備"
                "按鍵精靈原版 ShieldModule.dat（放程式目錄、shield\\ "
                "或 qmacro\\shield\\），本專案不隨包提供原版檔案；"
-               "不放檔案時神盾為用戶態降級保護（watchdog/DACL/"
-               "隨機標題/偵錯器偵測）；放了目前僅偵測驗證結構、"
+               "不放檔案時神盾為用戶態降級（僅隨機標題/引擎異常重啟）；"
+               "放了目前僅偵測驗證結構、"
                "不載入原版驅動，完整運行不保證。")
 
 # 六型金屬分組僅供狀態檔相容/標籤分組，非行為分級：六型差異
@@ -554,8 +555,8 @@ SHIELD_TIERS = {
     "白銀級A型神盾": 2, "白銀級B型神盾": 2,
     "黃金級A型神盾": 3, "黃金級B型神盾（功能強大）": 3,
 }
-UNIFIED_FEATURES = ("title", "engine_guard", "debugger_check",
-                    "dacl", "watchdog", "random_copy")
+# 清單59 神盾降級：移除 debugger_check/dacl/watchdog/random_copy
+UNIFIED_FEATURES = ("title", "engine_guard")
 TIER_FEATURES = {1: UNIFIED_FEATURES, 2: UNIFIED_FEATURES,
                  3: UNIFIED_FEATURES}
 
@@ -651,74 +652,18 @@ def _win_libs(win):
 
 
 def apply_process_dacl(win=None):
-    """對本程序設 DACL 拒絕終止/寫入記憶體。回 (ok, 說明)。
-
-    win 可注入假 advapi32/kernel32 供 Mock 測試；非 Windows 回
-    (False, 原因) 不假裝成功。"""
-    if win is None and not sys.platform.startswith("win"):
-        return False, "非 Windows 平台，無程序 DACL（未套用）"
-    import ctypes
-    plan = dacl_plan()
-    try:
-        advapi32, kernel32 = _win_libs(win)
-        psid = ctypes.c_void_p()
-        if not advapi32.ConvertStringSidToSidW(
-                plan["trustee_sid"], ctypes.byref(psid)):
-            return False, "ConvertStringSidToSidW 失敗"
-        sid_len = advapi32.GetLengthSid(psid)
-        acl_size = 8 + 8 + sid_len   # ACL 頭 + ACE 頭 + SID
-        acl = ctypes.create_string_buffer(acl_size)
-        if not advapi32.InitializeAcl(acl, acl_size, ACL_REVISION):
-            return False, "InitializeAcl 失敗"
-        if not advapi32.AddAccessDeniedAceEx(
-                acl, ACL_REVISION, 0, plan["deny_mask"], psid):
-            return False, "AddAccessDeniedAceEx 失敗"
-        handle = kernel32.GetCurrentProcess()
-        err = advapi32.SetSecurityInfo(
-            handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION,
-            None, None, acl, None)
-        if err:
-            return False, "SetSecurityInfo 錯誤碼 %s" % err
-        return True, ("已套用 DACL：拒絕 PROCESS_TERMINATE|"
-                      "PROCESS_VM_WRITE（管理員/內核仍可終止）")
-    except Exception as exc:
-        return False, "DACL 套用失敗：%s" % exc
+    """清單59 神盾降級：DACL 已移除，不做程序防護。"""
+    return False, "神盾降級：DACL 已移除（無程序防護）"
 
 
 def remove_process_dacl(win=None):
-    """移除 DACL 保護（設 NULL DACL＝回復預設允許，非原 DACL 精確還原）。"""
-    if win is None and not sys.platform.startswith("win"):
-        return False, "非 Windows 平台（未套用）"
-    try:
-        advapi32, kernel32 = _win_libs(win)
-        err = advapi32.SetSecurityInfo(
-            kernel32.GetCurrentProcess(), SE_KERNEL_OBJECT,
-            DACL_SECURITY_INFORMATION, None, None, None, None)
-        return (not err), ("已移除 DACL 保護" if not err
-                           else "SetSecurityInfo 錯誤碼 %s" % err)
-    except Exception as exc:
-        return False, "DACL 移除失敗：%s" % exc
+    """清單59 神盾降級：DACL 已移除。"""
+    return True, "神盾降級：無 DACL 需移除"
 
 
 def check_debugger(win=None):
-    """IsDebuggerPresent 反偵錯偵測。回 True/False；無法偵測回 None。
-
-    僅提示、不阻擋執行（用戶態偵測可被繞過，明說）。Linux 以
-    /proc/self/status TracerPid 判斷。"""
-    if win is not None or sys.platform.startswith("win"):
-        try:
-            _adv, kernel32 = _win_libs(win)
-            return bool(kernel32.IsDebuggerPresent())
-        except Exception:
-            return None
-    try:
-        with open("/proc/self/status", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("TracerPid:"):
-                    return int(line.split()[1]) != 0
-    except Exception:
-        pass
-    return None
+    """清單59 神盾降級：偵錯器偵測已移除。"""
+    return False
 
 
 DEBUGGER_WARNING = ("【提示】偵測到偵錯器（IsDebuggerPresent）："
@@ -1041,39 +986,13 @@ def build_relaunch_cmd(script_path=None):
 
 
 def native_helper_path():
-    """清單26 原生 helper（native/qm_helper.exe，C 語言交叉編譯）。
-    存在且 Windows 時看門狗優先用它（免 Python 直譯器常駐）；
-    不存在退回 Python 看門狗，行為一致。"""
-    cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "native", "qm_helper.exe")
-    return cand if os.path.isfile(cand) else None
+    """清單59 神盾降級：原生 helper 已移除。"""
+    return None
 
 
 def spawn_watchdog(state_path, relaunch_cmd, spawn=None):
-    """由主程序起看門狗子程序（優先原生 helper，否則本模組
-    --watchdog 模式）。"""
-    helper = native_helper_path() if sys.platform.startswith("win") \
-        else None
-    if helper:
-        cmd = [helper, "watchdog", str(os.getpid()), state_path,
-               "--"] + list(relaunch_cmd)
-        if spawn is not None:
-            return spawn(cmd)
-        return subprocess.Popen(
-            cmd, close_fds=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    cmd = [sys.executable, os.path.abspath(__file__), "--watchdog",
-           "--state", state_path, "--parent-pid", str(os.getpid()),
-           "--"] + list(relaunch_cmd)
-    if spawn is not None:
-        return spawn(cmd)
-    kwargs = {"close_fds": True}
-    if sys.platform.startswith("win"):
-        kwargs["creationflags"] = getattr(
-            subprocess, "CREATE_NO_WINDOW", 0)
-    else:
-        kwargs["start_new_session"] = True
-    return subprocess.Popen(cmd, **kwargs)
+    """清單59 神盾降級：watchdog 已移除，不起子程序。"""
+    return None
 
 
 # ---------------------------------------------------------- 引擎異常重啟
@@ -1594,4 +1513,4 @@ def _watchdog_main(argv):
 if __name__ == "__main__":
     if "--watchdog" in sys.argv:
         raise SystemExit(_watchdog_main(sys.argv[1:]))
-    print("qm_shield：神盾用戶態降級模組（六型選單/看門狗/標題隨機化）")
+    print("qm_shield：神盾用戶態降級模組（六型選單/標題隨機化，清單59 已移除 watchdog/DACL/helper）")

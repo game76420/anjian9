@@ -5192,7 +5192,7 @@ class MainWindow:
         if show_elf_maker is not None:
             # Step11 E 接線：製作小精靈對話框（DIALOG 351/352/353）
             elf = show_elf_maker(
-                self.root, script_names=[os.path.basename(path)],
+                self.root, script_names=[path],  # 清單57：存完整路徑，勿只傳檔名
                 config={"name": stem})
             if elf is None:
                 return
@@ -5205,11 +5205,15 @@ class MainWindow:
                     elf.get("stop_hotkey_text", "F12"))
             if not stop_vk:
                 stop_vk, stop_mod = 123, 0
+            _exe = elf.get("build_mode", "exe") != "zip"
+            _ext = ".exe" if _exe else ".zip"
             out_zip = filedialog.asksaveasfilename(
                 parent=self.root, title="請選擇您要生成的小精靈的路徑",
-                initialdir=app_base_dir(), initialfile=stem + "_小精靈.zip",
-                defaultextension=".zip",
-                filetypes=[("zip 壓縮檔", "*.zip"), ("所有檔案", "*.*")])
+                initialdir=app_base_dir(),
+                initialfile=stem + "_小精靈" + _ext,
+                defaultextension=_ext,
+                filetypes=[("執行檔", "*.exe")] if _exe
+                else [("zip 壓縮檔", "*.zip")])
             if not out_zip:
                 return
             choice = {"out_zip": out_zip,
@@ -5222,7 +5226,7 @@ class MainWindow:
         else:
             choice = ask_package(
                 self.root, default_name=stem,
-                default_out=os.path.join(app_base_dir(), stem + "_小精靈.zip"))
+                default_out=os.path.join(app_base_dir(), stem + "_小精靈.exe"))
         if choice is None:
             return
         try:
@@ -5230,7 +5234,7 @@ class MainWindow:
             result = build_elf_package(
                 elf.get("scripts") or [path], choice["out_zip"],
                 name=choice["name"],
-                build_mode=elf.get("build_mode", "auto"),
+                build_mode=elf.get("build_mode", "exe"),
                 description_text=choice["description"],
                 include_ui=choice["include_ui"],
                 auto_run_seconds=elf.get("auto_run_seconds_raw",
@@ -5261,8 +5265,9 @@ class MainWindow:
             _out = result.get("path") or choice["out_zip"]
             if messagebox.askyesno(
                     "製作按鍵小精靈",
-                    "恭喜您，小精靈製作成功！\n%s\n"
-                    "是否打開生成小精靈所在的資料夾？" % _out,
+                    "恭喜您，小精靈製作成功！\n%s\n%s\n"
+                    "是否打開生成小精靈所在的資料夾？"
+                    % (_out, result.get("message", "")),
                     parent=self.root):
                 folder = os.path.dirname(os.path.abspath(_out))
                 try:
@@ -6842,13 +6847,21 @@ class MainWindow:
         self.root.destroy()
 
 
-def main():
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
     root = tk.Tk()
     try:
         ttk.Style(root).theme_use("clam")
     except tk.TclError:
         pass
-    MainWindow(root)
+    # 清單54 小精靈 exe 模式：native 模板提取酬載後以
+    # QM9.exe --elf <提取目錄> 啟動，直接開小精靈視窗不開主視窗。
+    if argv[:1] == ["--elf"] and len(argv) > 1:
+        from qm_runner import RunnerWindow
+        elf_dir = os.path.abspath(argv[1])
+        RunnerWindow(root, os.path.join(elf_dir, "腳本.Q"))
+    else:
+        MainWindow(root)
     center_window(root)
     root.mainloop()
     if force_exit_if_residual is not None:

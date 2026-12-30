@@ -8,12 +8,12 @@
 
 ## 下載
 
-- 完整專案：[Release v16-step16](https://github.com/game76420/anjian9/releases/tag/v16-step16) 的 `anjian9_step16.zip`
-- exe：Release 的 `QM9_exe.zip` 或 `QM9.exe`
+- 原始碼包：[Release v16-step16](https://github.com/game76420/anjian9/releases/tag/v16-step16) 的 `anjian9_step16.zip`。此包**不含任何編譯好的 exe/dll**，只有 Python 與 C/C++ 原始碼、建置腳本、`image/`、`lib/`、`QMScript/` 與 GUI 截圖，降低下載時被防毒啟發式誤判的機會。
+- 客戶執行包：Release 的 `QM9_exe.zip`，內含 `QM9.exe`、已編譯的 `native/` C/C++ 元件、`image/`、`lib/` 與 `QMScript/` 61 支範例，解壓後直接執行。
 
-> Release 的 `QM9.exe` / `QM9_exe.zip` 已更新為清單53 最後版本（2026-12-28 重新打包）。建議下載 `QM9_exe.zip`，內含 `QM9.exe`、`native/` C/C++ 元件、`image/`、`lib/` 與 `QMScript/` 61 支範例，解壓後直接執行。
+原始碼包不含 native 編譯檔。清單58 起 `build.bat` 發現 `native/` 缺編譯檔時會自動取得：先找放在 `build.bat` 旁邊的 `QM9_native.zip`，沒有就從 GitHub Release 下載 `QM9_exe.zip` 取出 `native/` 元件，失敗才明確報錯並列手動取得方式。注意自動下載的是已發布 Release 的 native 版本；用未發布原始碼打包時，優先放同版 `QM9_native.zip` 在 `build.bat` 旁邊。也可以自行編譯：在 Windows 安裝 Visual Studio C++ 工具、MinGW-w64 或 zig 後執行 `native\build_native.bat`。
 
-exe 本體不含範例腳本與 native 元件。只下載單一 `QM9.exe` 時，請把完整專案內的 `QMScript/`、`native/`、`image/`、`lib/` 放在 `QM9.exe` 旁邊。
+清單57 起 `build.bat` 會把 `native/` 元件（含小精靈模板 `qm_elf_runner.exe`）以 `--add-data` 內嵌進 `QM9.exe`，重打包後客戶只需單一 `QM9.exe` 即可打包小精靈，不依賴外部 `native/` 資料夾（外部存在時仍可使用）；範例腳本 `QMScript/` 仍建議放在 `QM9.exe` 旁邊。舊版 `QM9.exe` 未內嵌模板，需重新打包才有效。自行打包需 `native/qm_elf_runner.exe` 等編譯檔，清單58 起缺檔時 `build.bat` 會自動取得（見上），取得失敗才報錯。
 
 ## 使用
 
@@ -44,12 +44,12 @@ app.ico               程式圖示
 image/                127 張介面圖示
 lib/                  11 支 .qml 命令庫
 QMScript/             61 支範例腳本
-native/               C/C++ 原始碼與編譯好的輔助元件
+native/               C/C++ 原始碼與建置腳本（原始碼包不含編譯好的 exe/dll）
 截圖/                 12 張系統 GUI 截圖
 README.md             本說明（專案只保留這一份說明文件）
 ```
 
-`native/` 包含小精靈執行器、神盾用戶態輔助、32 位元 COM 橋接、找圖找色加速的原始碼及編譯檔。
+`native/` 包含小精靈執行器、神盾用戶態輔助、32 位元 COM 橋接、找圖找色加速的原始碼。原始碼包不附編譯檔；執行 `native\build_native.bat` 自行編譯，或改下載含編譯檔的 `QM9_exe.zip`。
 
 ## 主要功能
 
@@ -58,22 +58,40 @@ README.md             本說明（專案只保留這一份說明文件）
 - 抓抓：取色、放大鏡、截圖、找圖找色
 - 鍵盤滑鼠錄製並自動生成腳本
 - 界面設計器、多界面與七種配色
-- 附件管理、小精靈打包與自動執行
+- 附件管理、小精靈打包成單一 exe（免安裝 Python、免 PyInstaller）與自動執行
 - 插件命令、命令庫、Excel xlsx、SQLite 與資料庫插件介面
 - 神盾選單與用戶態保護
+
+## 小精靈打包
+
+製作小精靈預設輸出單一 `.exe`：以 `qm_elf_runner.exe` 為模板嵌入腳本與引擎，客戶端免安裝 Python、免 PyInstaller，雙擊即可運行。清單57 起模板與 native 輔助元件內嵌於 `QM9.exe`（打包時優先從內嵌位置提取），客戶只需 `QM9.exe`，不依賴外部 `native/` 資料夾；外部 `native/` 存在時仍可補齊輔助元件。原始碼包不含編譯二進位，直接以原始碼打包小精靈前須先編譯 native（`native\build_native.bat`）或改用 `QM9_exe.zip`；模板缺失時程式會明確報錯並列已搜尋路徑，不會改產 zip。輸出格式選 zip 則產原始碼包。
+
+清單61：修正小精靈找不到腳本檔案——ini 改 key=value 無空格寫入、native 提取解析容忍空格、載入缺檔退回根目錄腳本.Q，範例腳本打包後可直接 F10 運行。舊小精靈 exe 需以新版重新打包才有效。
+
+清單60：小精靈熱鍵預設普通模式輪詢（不佔用 F10），與主程式同時開啟也能按 F10 啟動、F12 中止；增強模式被佔用時自動降級輪詢。打包進小精靈的腳本副本自動設為 Enable=1（來源檔不變）。腳本載入失敗時啟動鈕保持可按重試、熱鍵仍註冊並顯示原因，不再按鈕全灰無反應。
+
+### 防毒誤判（Defender）說明
+
+清單59 神盾降級：已移除原生 helper（watchdog/DACL/偵錯器偵測），神盾僅保留隨機標題與引擎異常重啟的用戶態降級，不再提供程序防護，以降低 Windows Defender 誤判。未經商業數位簽章的自動化工具仍可能被誤判，本專案不做免殺或繞過防毒。
+
+被隔離時打包不會再整包失敗：缺少的輔助元件會跳過並在完成訊息明說降級項目（例如神盾改用戶態降級），小精靈仍可運行。想補回完整功能：開「Windows 安全性 → 病毒與威脅防護 → 保護歷程記錄」，確認來源為本程式資料夾後還原檔案，或到「管理設定 → 排除項目」把程式資料夾加入排除，再重新打包。模板 `qm_elf_runner.exe` 等必要檔案被隔離時，程式會明確報錯並提示上述步驟。
+
+原始碼包 `anjian9_step16.zip` 已移除全部編譯二進位（exe/dll），下載誤判機會較低；但內含自動化原始碼與 `.bat` 建置腳本，仍不保證所有防毒都不攔截。客戶包 `QM9_exe.zip` 必須包含 `QM9.exe` 與 native exe/dll 才能直接執行，未簽章原生程式被 Defender 誤判無法完全避免，本專案不做免殺、混淆或繞過防毒。
+
+若確認檔案來自本專案 Release，可向 Microsoft 提交誤判回報：到 <https://www.microsoft.com/en-us/wdsi/filesubmission>，選擇提交檔案、標示為誤判（false positive / not malware），上傳被攔截的 zip 或 exe，填寫偵測名稱與說明「open-source Traditional Chinese automation tool, unsigned open-source automation tool」，送出後保留追蹤編號。Microsoft 更新定義後，重新下載或還原檔案再掃描一次。
 
 ## 神盾說明
 
 完整神盾功能需要使用者自備按鍵精靈原版 `ShieldModule.dat`，放在程式目錄、`shield\` 或 `qmacro\shield\`。本專案不提供、不打包原版神盾檔案。
 
-- 未放檔案：使用用戶態降級保護（watchdog、DACL、隨機標題、偵錯器偵測）
+- 未放檔案：使用用戶態降級（僅隨機標題、引擎異常重啟；清單59 已移除 watchdog/DACL/偵錯器偵測/helper）
 - 已放檔案：目前只偵測並驗證結構，不載入原版驅動，完整運行不保證
 
 ## 打包 exe
 
 在 Windows 先關閉正在執行的舊 QM9，再雙擊 `build.bat`。看到 `SUCCESS` 後，執行專案根目錄新產生的 `QM9.exe`。
 
-`build.bat` 會清除舊打包產物，使用 PyInstaller 打包主程式，並把 `image/`、`lib/` 放入 exe；`QMScript/` 不進 exe，需另放在 exe 旁邊。
+`build.bat` 會清除舊打包產物，使用 PyInstaller 打包主程式，並把 `image/`、`lib/`、`native/` 放入 exe；`QMScript/` 不進 exe，需另放在 exe 旁邊。`native/` 缺編譯檔時自動從旁邊的 `QM9_native.zip` 或 GitHub Release `QM9_exe.zip` 取得。
 
 ## 已知限制
 

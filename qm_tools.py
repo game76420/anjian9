@@ -6186,6 +6186,64 @@ def _read_script_entry(entry):
         os.unlink(tmp)
 
 
+def _elf_script_general(data):
+    """解析 .Q [General]（打包用）：回傳 (dict, text, encoding)。"""
+    text, enc = None, "utf-8"
+    for cand in ("utf-8-sig", "cp950", "gb18030"):
+        try:
+            text, enc = data.decode(cand), cand
+            break
+        except Exception:
+            continue
+    if text is None:
+        text, enc = data.decode("utf-8", "replace"), "utf-8"
+    general, section = {}, None
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        m = re.match(r"^\s*\[([^\]]+)\]\s*$", line)
+        if m:
+            section = m.group(1).strip().lower()
+            continue
+        if section == "general" and "=" in line:
+            k, v = line.split("=", 1)
+            general[k.strip()] = v.strip()
+    return general, text, enc
+
+
+def _elf_enable_script(data):
+    """清單60：小精靈內腳本副本強制 Enable=1（不改來源檔）。
+
+    範例/我的腳本1 出廠 Enable=0 防主視窗誤啟動；打包進小精靈是
+    作者明確選中，副本仍 Enable=0 會讓部分路徑按 F10 沒反應。
+    無 [General] 時補上預設啟動 F10/中止 F12。"""
+    _general, text, enc = _elf_script_general(data)
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    section, gen_at, enable_at, begin_at = None, None, None, None
+    for i, line in enumerate(lines):
+        m = re.match(r"^\s*\[([^\]]+)\]\s*$", line)
+        if m:
+            section = m.group(1).strip().lower()
+            if section == "general":
+                gen_at = i
+            continue
+        if section == "general" and "=" in line:
+            key = line.split("=", 1)[0].strip().lower()
+            if key == "enable":
+                enable_at = i
+            elif key == "beginhotkey":
+                begin_at = i
+    if gen_at is None:
+        lines = ["[General]", "BeginHotkey=121", "BeginHotkeyMod=0",
+                 "StopHotkey=123", "StopHotkeyMod=0", "Enable=1", ""] + lines
+    else:
+        if enable_at is None:
+            lines.insert(gen_at + 1, "Enable=1")
+        else:
+            lines[enable_at] = "Enable=1"
+        if begin_at is None:
+            lines.insert(gen_at + 1, "BeginHotkey=121")
+    return "\n".join(lines).encode(enc if enc != "utf-8-sig" else "utf-8")
+
+
 def make_package(qscript, out_zip, name=None, description_text=None,
                  include_ui=True, auto_run_seconds=0,
                  stop_hotkey=123, stop_hotkey_mod=0,
@@ -6262,7 +6320,9 @@ def make_package(qscript, out_zip, name=None, description_text=None,
                    "UserBanner": _user_banner,
                    "elf_number": _elf_number})
 
-    read = [_read_script_entry(e) for e in entries]
+    read = [(disp, _elf_enable_script(data))
+            for disp, data in (_read_script_entry(e) for e in entries)]
+    _sel_general = _elf_script_general(read[selected][1])[0]
     description = name or read[selected][0] or "小精靈"
     elf_name = _elf_safe_name(description)
     script_arcs = []
@@ -6345,6 +6405,21 @@ def make_package(qscript, out_zip, name=None, description_text=None,
                     stop_hotkey, stop_hotkey_mod)[0]),
                 "stop_hotkey_mod": str(_norm_hotkey(
                     stop_hotkey, stop_hotkey_mod)[1]),
+                # 清單60：選中腳本啟動/暫停熱鍵寫入 ini，native
+                # fallback 介面也能註冊 F10（舊版只註冊中止 F12）
+                "begin_hotkey": str(_norm_hotkey(
+                    _sel_general.get("BeginHotkey", 121),
+                    _sel_general.get("BeginHotkeyMod", 0))[0]),
+                "begin_hotkey_mod": str(_norm_hotkey(
+                    _sel_general.get("BeginHotkey", 121),
+                    _sel_general.get("BeginHotkeyMod", 0))[1]),
+                "pause_hotkey": str(_norm_hotkey(
+                    _sel_general.get("PauseHotkey", 0),
+                    _sel_general.get("PauseHotkeyMod", 0))[0]),
+                "pause_hotkey_mod": str(_norm_hotkey(
+                    _sel_general.get("PauseHotkey", 0),
+                    _sel_general.get("PauseHotkeyMod", 0))[1]),
+                "hotkey_mode": str(_extra.get("hotkey_mode", 0)),
                 "selected_index": str(selected),
                 "scripts_count": str(len(script_arcs)),
                 "history_version": str(history_version or "1"),
@@ -6399,7 +6474,10 @@ def make_package(qscript, out_zip, name=None, description_text=None,
             "FileName": elf_name + ".exe",
         }
         _buf = _io.StringIO()
-        _parser.write(_buf)
+        # 清單61：ini 不加空格（key=value）。舊版寫 key = value，
+        # native runner 以 key= 搜尋 script0_path 找不到，提取成
+        # scripts/01.Q，Python 卻找 scripts/01_名稱.Q 而報找不到。
+        _parser.write(_buf, space_around_delimiters=False)
         _ini_bytes = _buf.getvalue().encode("utf-8")
         zf.writestr("小精靈.ini", _ini_bytes)
         # 清單28 MacroInfo.dat：原版串流格式（DWORD count+
@@ -6470,8 +6548,9 @@ def make_package(qscript, out_zip, name=None, description_text=None,
             "運行前%s顯示界面表單/UserVar 設置。"
             % ("會" if include_ui else "不會"),
             "",
-            "產單一 exe（真小精靈）：在 Windows 上雙擊 build_elf.bat，"
-            "或一行指令：",
+            "本 zip 為原始碼包。要產單一 exe，請回主程式製作小精靈"
+            "選輸出格式 exe（免 PyInstaller）；或在 Windows 上雙擊"
+            " build_elf.bat，一行指令：",
             "    " + build_elf_bat_text(elf_name).splitlines()[4],
             "需先安裝 PyInstaller（python -m pip install pyinstaller）。"
             "註：原版為原生小 exe；PyInstaller 單檔體積大（數十 MB），"
@@ -6487,81 +6566,279 @@ def make_package(qscript, out_zip, name=None, description_text=None,
     return out_zip
 
 
+
+# 清單54（客戶回報：打包 exe 卻出 zip）：舊流程 exe 需客戶另裝
+# PyInstaller，QM9_exe.zip 解壓環境沒有就默默退回 zip，且成功訊息
+# 不提。新流程以 native/qm_elf_runner.exe 為模板嵌入 MacroInfo
+# （原版格式，清單28證實）＋引擎酬載尾段（復刻追加，格式見下），
+# 免 PyInstaller、免客戶裝 Python（frozen 版酬載含 QM9.exe 本體；
+# 原始碼版酬載含 qm_*.py/image/lib/native，啟動需 Python）。
+# 酬載尾段：payload + footer(32B: magic QM9ELF1\0, offset u64,
+# len u64, crc32 u32, reserved u32)；payload=u32 檔數，每檔
+# u16 路徑長+UTF-8 路徑（/ 分隔）+u64 長度+內容（不壓縮）。
+ELF_PAYLOAD_MAGIC = b"QM9ELF1\x00"
+
+
+def _elf_template_candidates(explicit=None):
+    """模板搜尋路徑（依序）：指定路徑→_MEIPASS/native（清單57：
+    build.bat --add-data 內嵌 QM9.exe，優先提取，不依賴外部
+    native 資料夾）→exe 同目錄/native→專案 native/根目錄→工作目錄。"""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable or ""))
+    if explicit:
+        # 明確指定模板時只認該路徑，缺檔/損壞直接報錯不偷換其他模板
+        return [os.path.normpath(str(explicit))]
+    roots = []
+    for root in (getattr(sys, "_MEIPASS", "") or "",
+                 exe_dir, base_dir, os.getcwd()):
+        if root:
+            roots.append(os.path.join(root, "native", "qm_elf_runner.exe"))
+            roots.append(os.path.join(root, "qm_elf_runner.exe"))
+    seen, out = set(), []
+    for cand in roots:
+        cand = os.path.normpath(cand)
+        if cand not in seen:
+            seen.add(cand)
+            out.append(cand)
+    return out
+
+
+def find_elf_template(explicit=None):
+    """找小精靈模板 qm_elf_runner.exe；回傳 (路徑或 None, 已搜尋清單)。
+    只認 MZ 檔頭的真 exe，損壞/假檔跳過。"""
+    searched = _elf_template_candidates(explicit)
+    for cand in searched:
+        try:
+            with open(cand, "rb") as fh:
+                if fh.read(2) == b"MZ":
+                    return cand, searched
+        except OSError:
+            continue
+    return None, searched
+
+
+def _elf_payload_files():
+    """引擎酬載 [(arcname, 來源路徑)]：frozen 版含 QM9.exe 本體
+    （小精靈 exe 啟動時提取後以 --elf 模式運行，免裝 Python）；
+    原始碼版含 qm_*.py＋image/lib。兩者皆附 native 輔助元件。"""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable or ""))
+    files = []
+    frozen = bool(getattr(sys, "frozen", False)
+                  or getattr(sys, "_MEIPASS", None))
+    if frozen and sys.executable and os.path.isfile(sys.executable):
+        files.append(("QM9.exe", os.path.abspath(sys.executable)))
+    else:
+        for fname in sorted(os.listdir(base_dir)):
+            if fname.startswith("qm_") and fname.endswith(".py"):
+                files.append((fname, os.path.join(base_dir, fname)))
+        for sub in ("image", "lib"):
+            folder = os.path.join(base_dir, sub)
+            if os.path.isdir(folder):
+                for fname in sorted(os.listdir(folder)):
+                    fpath = os.path.join(folder, fname)
+                    if os.path.isfile(fpath):
+                        files.append(("%s/%s" % (sub, fname), fpath))
+    # 清單57：native 輔助元件外部優先、_MEIPASS 內嵌補齊，
+    # 客戶只需 QM9.exe 也能打包完整小精靈
+    for root in (exe_dir, base_dir,
+                 getattr(sys, "_MEIPASS", "") or ""):
+        if not root:
+            continue
+        folder = os.path.join(root, "native")
+        if os.path.isdir(folder):
+            for fname in sorted(os.listdir(folder)):
+                if fname in ("qm_elf_runner.exe", "qm_helper.exe"):  # 清單59 helper 已移除
+                    continue
+                if fname.lower().endswith((".exe", ".dll", ".ico")):
+                    arc = "native/" + fname
+                    if arc not in [a for a, _ in files]:
+                        files.append((arc, os.path.join(folder, fname)))
+    return files
+
+
+# 清單55（客戶回報：打包失敗 Errno 22 + Defender 誤判）：native 輔助
+# 元件為可選酬載，被 Defender 隔離/鎖定讀不到時跳過降級、不讓整個
+# 打包失敗；必要檔（QM9.exe 本體/引擎）讀不到才明確報錯。
+_ELF_OPTIONAL_PAYLOAD = {
+    "native/qm_com_bridge32.exe": "32 位元 COM 橋接",
+    "native/qm_native.dll": "原生找圖找色加速（缺失時改 Python 版）",
+    "native/elf.ico": "小精靈圖示",
+}
+
+_DEFENDER_HINT = (
+    "若是 Windows Defender 誤判隔離：開啟「Windows 安全性 → 病毒與"
+    "威脅防護 → 保護歷程記錄」，把被隔離的檔案還原；或在「病毒與"
+    "威脅防護設定 → 排除項目」加入程式資料夾後再打包。")
+
+
+def _elf_payload_pack(files):
+    """回傳 (payload, crc, skipped)。skipped=[(arcname, 說明)]。"""
+    import struct
+    import zlib
+    packed, skipped = [], []
+    for arc, src in files:
+        try:
+            with open(src, "rb") as fh:
+                data = fh.read()
+        except OSError as exc:
+            if arc in _ELF_OPTIONAL_PAYLOAD:
+                skipped.append((arc, _ELF_OPTIONAL_PAYLOAD[arc]))
+                continue
+            raise RuntimeError(
+                "打包失敗：讀不到必要檔案 %s（%s）。\n%s"
+                % (src, exc, _DEFENDER_HINT)) from exc
+        raw = arc.encode("utf-8")
+        packed.append(struct.pack("<H", len(raw)) + raw
+                      + struct.pack("<Q", len(data)) + data)
+    payload = struct.pack("<I", len(packed)) + b"".join(packed)
+    return payload, zlib.crc32(payload) & 0xFFFFFFFF, skipped
+
+
+def elf_payload_parse(data):
+    """解析酬載尾段（驗證用）：回傳 [(arcname, bytes)]，無/損壞回 []。"""
+    import struct
+    import zlib
+    if len(data) < 32 or data[-32:-24] != ELF_PAYLOAD_MAGIC:
+        return []
+    offset, length, crc = struct.unpack_from("<QQI", data, len(data) - 24)
+    if offset + length != len(data) - 32 or offset < 0:
+        return []
+    payload = data[offset:offset + length]
+    if zlib.crc32(payload) & 0xFFFFFFFF != crc:
+        return []
+    try:
+        count = struct.unpack_from("<I", payload, 0)[0]
+        pos, files = 4, []
+        for _ in range(count):
+            plen = struct.unpack_from("<H", payload, pos)[0]
+            pos += 2
+            arc = payload[pos:pos + plen].decode("utf-8")
+            pos += plen
+            flen = struct.unpack_from("<Q", payload, pos)[0]
+            pos += 8
+            files.append((arc, payload[pos:pos + flen]))
+            pos += flen
+        return files if pos == len(payload) else []
+    except Exception:
+        return []
+
+
 def build_elf_package(qscript, out_path, name=None, build_mode="auto",
                       runner=None, pyinstaller_check=None, force_exe=False,
-                      **package_kwargs):
-    """產出真小精靈：優先 PyInstaller 單一 exe，否則 zip＋build_elf.bat。
+                      template_path=None, **package_kwargs):
+    """產出小精靈：exe＝native 模板嵌入 MacroInfo＋引擎酬載（免
+    PyInstaller）；zip＝原始碼包（含 build_elf.bat）。
 
-    build_mode="auto"|"exe"|"zip"。exe 需 PyInstaller 且（除非
-    force_exe 供測試 Mock）必須在 Windows，否則誠實退回 zip 並在
-    message 明說。runner(cmd, cwd=...) 可注入 Mock（回傳 rc 或物件）。
-    回傳 dict(mode, path, message, command)。
+    build_mode="auto"|"exe"|"zip"。exe 找不到模板時 raise
+    FileNotFoundError 明確報錯、不產 zip（清單54 客戶回報修正）；
+    auto 找不到模板才退回 zip 並在 message 明說。runner/
+    pyinstaller_check/force_exe 為舊簽名相容保留，不再使用。
+    回傳 dict(mode, path, message, command, template)。
     """
-    import shutil
-    import subprocess
+    import io as _io
+    import struct
     import tempfile
     if not out_path or os.path.isdir(str(out_path)):
         raise ValueError("小精靈輸出路徑不合法：%s" % out_path)
-    check = pyinstaller_check or pyinstaller_available
-    want_exe = build_mode in ("auto", "exe")
-    can_exe = bool(want_exe and check()
-                   and (sys.platform == "win32" or force_exe))
-    if not can_exe:
+    if build_mode == "zip":
         out_zip = out_path if str(out_path).lower().endswith(".zip") \
             else os.path.splitext(str(out_path))[0] + ".zip"
         make_package(qscript, out_zip, name=name, build_mode="zip",
                      **package_kwargs)
-        if build_mode == "zip":
-            msg = "已產出小精靈 zip（含 build_elf.bat）。"
-        elif not check():
-            msg = ("環境無 PyInstaller（未擅自安裝），已產出 zip＋"
-                   "build_elf.bat；在 Windows 上裝好 PyInstaller 後雙擊 "
-                   "build_elf.bat 即可產單一 exe。")
-        else:
-            msg = ("PyInstaller 必須在 Windows 上打包才產得出 Windows exe，"
-                   "已產出 zip＋build_elf.bat，請在 Windows 上執行。")
-        return {"mode": "zip", "path": out_zip, "message": msg,
+        return {"mode": "zip", "path": out_zip, "template": None,
+                "message": "已產出小精靈 zip（原始碼包，含 build_elf.bat）。",
                 "command": build_elf_bat_text(name or "小精靈")
                 .splitlines()[4]}
-    # exe：先做完整 zip 包、解到暫存 staging，再 PyInstaller 單檔打包
+    template, searched = find_elf_template(template_path)
+    if not template:
+        detail = ("找不到小精靈模板 qm_elf_runner.exe，無法產出 exe"
+                  "（不會改產 zip）。請確認程式資料夾完整，native"
+                  " 資料夾內應有 qm_elf_runner.exe；重新下載完整版"
+                  " QM9_exe.zip 解壓後再打包。\n已搜尋：\n"
+                  + "\n".join(searched))
+        if build_mode == "exe":
+            raise FileNotFoundError(detail)
+        out_zip = out_path if str(out_path).lower().endswith(".zip") \
+            else os.path.splitext(str(out_path))[0] + ".zip"
+        make_package(qscript, out_zip, name=name, build_mode="zip",
+                     **package_kwargs)
+        return {"mode": "zip", "path": out_zip, "template": None,
+                "message": detail + "\n已改產出 zip 原始碼包。",
+                "command": ""}
     elf_name = _elf_safe_name(name or "小精靈")
     out_exe = out_path if str(out_path).lower().endswith(".exe") \
         else os.path.splitext(str(out_path))[0] + ".exe"
-    run = runner or (lambda cmd, cwd=None: subprocess.run(cmd, cwd=cwd))
     with tempfile.TemporaryDirectory() as staging:
         tmp_zip = os.path.join(staging, "elf.zip")
         make_package(qscript, tmp_zip, name=name, build_mode="exe",
                      **package_kwargs)
         with zipfile.ZipFile(tmp_zip) as zf:
-            zf.extractall(staging)
-        os.unlink(tmp_zip)
-        dist = os.path.join(staging, "dist")
-        cmd = elf_pyinstaller_command(
-            elf_name, python=sys.executable, distpath=dist,
-            workpath=os.path.join(staging, "build"))
+            ini_bytes = zf.read("小精靈.ini")
+            parser = configparser.RawConfigParser()
+            parser.read_string(ini_bytes.decode("utf-8"))
+            count = parser.getint("Elf", "scripts_count", fallback=0)
+            script_datas = [zf.read(parser.get(
+                "Elf", "script%d_path" % i)) for i in range(count)]
+    import qm_runner as _qr
+
+    def _empty_zip():
+        buf = _io.BytesIO()
+        with zipfile.ZipFile(buf, "w"):
+            pass
+        return buf.getvalue()
+    items = [ini_bytes] + script_datas + [_empty_zip(), _empty_zip()]
+    with open(template, "rb") as fh:
+        template_bytes = fh.read()
+    embedded = _qr.macroinfo_append_exe(template_bytes, items)
+    if embedded is None:
+        raise ValueError(
+            "小精靈模板不合法（非 MZ 或已嵌入 MacroInfo）：%s\n"
+            "請重新下載完整版 QM9_exe.zip，勿用已打包的小精靈 exe"
+            " 當模板。" % template)
+    payload, crc, skipped = _elf_payload_pack(_elf_payload_files())
+    footer = ELF_PAYLOAD_MAGIC + struct.pack(
+        "<QQII", len(embedded), len(payload), crc, 0)
+    blob = embedded + payload + footer
+    # 寫出前驗證：MZ、MacroInfo 腳本數、酬載 CRC 全過才落檔
+    got_count, _got = _qr.macroinfo_extract_exe(blob)
+    if blob[:2] != b"MZ" or got_count != len(script_datas) \
+            or not elf_payload_parse(blob):
+        raise RuntimeError("小精靈 exe 封裝驗證失敗，未產出檔案。")
+    parent = os.path.dirname(os.path.abspath(out_exe))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_out = tempfile.mkstemp(dir=parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(blob)
+        os.replace(tmp_out, out_exe)
+    except OSError as exc:
         try:
-            result = run(cmd, cwd=staging)
-            rc = getattr(result, "returncode", result)
-        except Exception as exc:
-            rc = "例外：%s" % exc
-        built = os.path.join(dist, elf_name + ".exe")
-        if rc not in (0, None) or not os.path.isfile(built):
-            if not os.path.isfile(built):
-                built = os.path.join(dist, elf_name)
-            if not os.path.isfile(built):
-                out_zip = os.path.splitext(str(out_path))[0] + ".zip"
-                make_package(qscript, out_zip, name=name, build_mode="zip",
-                             **package_kwargs)
-                return {"mode": "zip", "path": out_zip,
-                        "message": "PyInstaller 打包失敗（%s），已退回產出 "
-                                   "zip＋build_elf.bat。" % rc,
-                        "command": " ".join(cmd)}
-        os.makedirs(os.path.dirname(os.path.abspath(out_exe)), exist_ok=True)
-        shutil.copyfile(built, out_exe)
-    return {"mode": "exe", "path": out_exe,
-            "message": "已產出單一 exe 小精靈（PyInstaller，體積較原版"
-                       "原生小精靈大）。",
-            "command": " ".join(cmd)}
+            os.unlink(tmp_out)
+        except OSError:
+            pass
+        raise RuntimeError(
+            "打包失敗：寫入小精靈 exe 失敗 %s（%s）。\n%s"
+            % (out_exe, exc, _DEFENDER_HINT)) from exc
+    except BaseException:
+        try:
+            os.unlink(tmp_out)
+        except OSError:
+            pass
+        raise
+    frozen = bool(getattr(sys, "frozen", False)
+                  or getattr(sys, "_MEIPASS", None))
+    msg = ("已產出單一 exe 小精靈：%s（內含引擎，免安裝 Python、"
+           "免 PyInstaller）。" % out_exe) if frozen else (
+           "已產出單一 exe 小精靈：%s（原始碼版打包，運行需 "
+           "Python 3；完整版 QM9 打包則免安裝）。" % out_exe)
+    if skipped:
+        msg += ("\n注意：以下輔助檔讀不到（可能被 Defender 隔離），"
+                "已跳過打包："
+                + "、".join("%s（%s）" % s for s in skipped)
+                + "。\n" + _DEFENDER_HINT)
+    return {"mode": "exe", "path": out_exe, "message": msg,
+            "command": "", "template": template, "skipped": skipped}
 
 
 # ---------------------------------------------------------------- 新建腳本對話框
@@ -6835,8 +7112,11 @@ class PackageDialog(tk.Toplevel):
             self.transient(parent)
         self.result = None
         # Step15B 原 resizable(False) 800x730 在1057x762含標題溢出;改可縮放+最小
-        self.geometry("800x730")  # Step14I 原圖可見寬807(右裁切),原664過窄
-        self.minsize(720, 620)
+        # 清單57：加高並依螢幕夾限，底部按鈕列完整顯示
+        _sw, _sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry("%dx%d" % (min(800, max(720, _sw - 40)),
+                                  min(800, max(660, _sh - 80))))
+        self.minsize(720, 640)
         # 藍色橫幅照原圖（bmp458）：按鍵小精靈 / 分享腳本的快樂＋人物
         banner = tk.Frame(self, bg="#0a4d99", height=66)  # Step14I 量測橫幅66px
         banner.pack(fill="x")
@@ -7012,7 +7292,7 @@ class PackageDialog(tk.Toplevel):
         # 更多設置頁首：小精靈名稱/輸出 zip 路徑（原基本資訊頁無此二欄，
         # 為保留製作功能移至此頁）
         for _label, _var in (("小精靈名稱：", self.name_var),
-                             ("輸出 zip 路徑：", self.out_var)):
+                             ("輸出路徑：", self.out_var)):
             row = ttk.Frame(more)
             row.pack(fill="x", padx=8, pady=(8, 2))
             ttk.Label(row, text=_label, font=FONT, width=16).pack(side="left")
@@ -7021,17 +7301,16 @@ class PackageDialog(tk.Toplevel):
             if _var is self.out_var:
                 ttk.Button(row, text="瀏覽…", command=self._browse).pack(
                     side="left", padx=6)
-        # 輸出格式（Step13J）：優先 PyInstaller 單一 exe，無環境時 zip
+        # 輸出格式（清單54）：預設 exe 單檔，免 PyInstaller
         row = ttk.Frame(more)
         row.pack(fill="x", padx=8, pady=(8, 2))
         ttk.Label(row, text="輸出格式：", font=FONT, width=16).pack(side="left")
         self.build_mode_var = tk.StringVar(
-            value="zip（附 build_elf.bat，Windows 一行指令產 exe）")
+            value="exe（單一執行檔，免安裝 Python）")
         ttk.Combobox(row, textvariable=self.build_mode_var, state="readonly",
                      width=46, font=FONT,
-                     values=("zip（附 build_elf.bat，Windows 一行指令產 exe）",
-                             "exe（PyInstaller 單檔，需 Windows＋PyInstaller，"
-                             "體積大）")).pack(side="left")
+                     values=("exe（單一執行檔，免安裝 Python）",
+                             "zip（原始碼包，附 build_elf.bat）")).pack(side="left")
         # 更多設置頁：DIALOG 351 請在這裡選擇按鍵小精靈模版(16,292)；
         # STRING 62018 免費型/會員型/商業型
         ttk.Label(more, text="請在這裡選擇按鍵小精靈模版",
@@ -7223,7 +7502,10 @@ class PackageDialog(tk.Toplevel):
                   font=FONT_SMALL, foreground="#666666").pack(
                       anchor="w", padx=8)
         bottom = ttk.Frame(self)
-        bottom.pack(fill="x", padx=16, pady=(0, 14))
+        bottom.pack(side="bottom", fill="x", padx=16, pady=(4, 14))
+        # 清單57：底部列先保留高度，notebook 重新 pack 填剩餘空間
+        notebook.pack_forget()
+        notebook.pack(fill="both", expand=True, padx=8, pady=(8, 6))
         # DIALOG 351 id=1193 申請商業小精靈，月入3000攻略！
         ttk.Label(bottom, text="申請商業小精靈，月入3000攻略！",
                   font=FONT_SMALL, foreground="#0645ad").pack(side="left")
@@ -7402,10 +7684,15 @@ class PackageDialog(tk.Toplevel):
             var.set(path)
 
     def _browse(self):
+        _exe = self.build_mode_var.get().startswith("exe")
+        _ext = ".exe" if _exe else ".zip"
         path = filedialog.asksaveasfilename(
-            title="製作按鍵小精靈", defaultextension=".zip",
-            filetypes=[("壓縮檔", "*.zip")],
-            initialfile=os.path.basename(self.out_var.get()) or "小精靈.zip",
+            title="製作按鍵小精靈", defaultextension=_ext,
+            filetypes=[("執行檔", "*.exe")] if _exe
+            else [("壓縮檔", "*.zip")],
+            initialfile=os.path.splitext(
+                os.path.basename(self.out_var.get()))[0] + _ext
+            if self.out_var.get() else "小精靈" + _ext,
             parent=self)
         if path:
             self.out_var.set(path)
@@ -7423,8 +7710,10 @@ class PackageDialog(tk.Toplevel):
                                    "請選擇您要生成的小精靈的路徑",
                                    parent=self)
             return
-        if not out.lower().endswith(".zip"):
-            out += ".zip"
+        _ext = ".exe" if self.build_mode_var.get().startswith("exe") \
+            else ".zip"
+        if not out.lower().endswith(_ext):
+            out = os.path.splitext(out)[0] + _ext
         _scripts = self._package_scripts()
         if not _scripts:
             # STRING 62030 原文
