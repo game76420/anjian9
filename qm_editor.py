@@ -8484,20 +8484,56 @@ class EditorWindow(tk.Toplevel):
             self._switch_left("script")
 
     def publish_action(self):
-        """發佈＝製作小精靈 exe（清單54：免 PyInstaller 單檔）。"""
+        """發佈＝製作小精靈（清單63：與主程式共用綠橫幅製作視窗）。"""
         if build_elf_package is None:
             messagebox.showerror("發佈", "qm_tools.build_elf_package 未載入。",
                                  parent=self)
             return
         if not self.save():
             return
+        path = getattr(self.qscript, "path", "") or ""
+        stem = os.path.splitext(os.path.basename(path))[0] if path else "小精靈"
+        try:
+            from qm_runner import show_elf_maker
+        except Exception:
+            show_elf_maker = None
+        elf = {}
+        if show_elf_maker is not None and path:
+            elf = show_elf_maker(self, script_names=[path],
+                                 config={"name": stem})
+            if elf is None:
+                return
+        _exe = elf.get("build_mode", "exe") != "zip"
+        _ext = ".exe" if _exe else ".zip"
         out = filedialog.asksaveasfilename(
-            title="發佈小精靈", defaultextension=".exe",
-            filetypes=[("執行檔", "*.exe")], parent=self)
+            title="請選擇您要生成的小精靈的路徑", defaultextension=_ext,
+            initialfile=stem + "_小精靈" + _ext,
+            filetypes=[("執行檔", "*.exe")] if _exe else [("zip 壓縮檔", "*.zip")],
+            parent=self)
         if not out:
             return
         try:
-            result = build_elf_package(self.qscript, out, build_mode="exe")
+            result = build_elf_package(
+                elf.get("scripts") or [self.qscript], out,
+                name=elf.get("name") or stem,
+                build_mode=elf.get("build_mode", "exe"),
+                description_text=elf.get("description", ""),
+                include_ui=elf.get("include_ui", 1),
+                auto_run_seconds=elf.get("auto_run_seconds_raw",
+                                         elf.get("auto_run_seconds", 0)),
+                auto_run_enabled=elf.get("auto_run_enabled", True),
+                selected_index=elf.get("selected_index", 0),
+                history_version=elf.get("history_version"),
+                history_versions=elf.get("history_versions"),
+                icon_file=elf.get("icon_file"),
+                tray_icon_file=elf.get("tray_icon_file"),
+                background_image=elf.get("background_image"),
+                elf_type=elf.get("elf_type"),
+                extra_settings=dict(elf.get("extra_settings") or {},
+                                    shield_ask=elf.get("shield_ask", 1),
+                                    shield_default=elf.get("shield_default", 0)),
+                stop_hotkey=elf.get("stop_hotkey", 123),
+                stop_hotkey_mod=elf.get("stop_hotkey_mod", 0))
         except Exception as exc:
             messagebox.showerror("發佈", "打包失敗：%s" % exc, parent=self)
             return

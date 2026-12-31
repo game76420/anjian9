@@ -161,7 +161,10 @@ def center_window(win, parent=None):
     else:
         x = (win.winfo_screenwidth() - w) // 2
         y = (win.winfo_screenheight() - h) // 2
-    win.geometry("+%d+%d" % (max(0, x), max(0, y)))
+    # 清單62：夾限在螢幕可用範圍內，底部按鈕不被裁出螢幕外
+    x = min(max(0, x), max(0, win.winfo_screenwidth() - w - 8))
+    y = min(max(0, y), max(0, win.winfo_screenheight() - h - 48))
+    win.geometry("+%d+%d" % (x, y))
 
 
 def bind_wheel_scroll(widget, canvas, recursive=True):
@@ -7113,23 +7116,19 @@ class PackageDialog(tk.Toplevel):
         self.result = None
         # Step15B 原 resizable(False) 800x730 在1057x762含標題溢出;改可縮放+最小
         # 清單57：加高並依螢幕夾限，底部按鈕列完整顯示
+        # 清單62：小螢幕/高DPI 不寫死最小高，夾限螢幕可用範圍
         _sw, _sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry("%dx%d" % (min(800, max(720, _sw - 40)),
-                                  min(800, max(660, _sh - 80))))
-        self.minsize(720, 640)
-        # 藍色橫幅照原圖（bmp458）：按鍵小精靈 / 分享腳本的快樂＋人物
-        banner = tk.Frame(self, bg="#0a4d99", height=66)  # Step14I 量測橫幅66px
+        self.geometry("%dx%d" % (min(800, max(560, _sw - 24)),
+                                  min(800, max(480, _sh - 70))))
+        self.minsize(min(640, max(480, _sw - 24)),
+                     min(500, max(420, _sh - 70)))
+        # 清單63：與主程式/編輯器共用綠橫幅原版外觀（同 qm_runner.show_elf_maker）
+        banner = tk.Frame(self, bg=COLOR_GREEN, height=54)
         banner.pack(fill="x")
         banner.pack_propagate(False)
-        _banner_img = _elf_banner_image(self)
-        if _banner_img is not None:
-            tk.Label(banner, image=_banner_img, bg="#0a4d99",
-                     borderwidth=0).pack(anchor="center")
-        else:   # 缺圖退回藍底白字，不崩潰
-            tk.Label(banner, text="按鍵小精靈", font=("微軟正黑體", 20, "bold"),
-                     bg="#0a4d99", fg="white").pack(side="left", padx=36, pady=8)
-            tk.Label(banner, text="分享腳本的快樂", font=("微軟正黑體", 14),
-                     bg="#0a4d99", fg="white").pack(side="right", padx=90, pady=14)
+        tk.Label(banner, text="按鍵小精靈　分享腳本的快樂",
+                 font=("微軟正黑體", 16, "bold"),
+                 bg=COLOR_GREEN, fg="white").pack(anchor="w", padx=12, pady=12)
         # DIALOG 351/352/353：基本資訊 / 更多設置 兩頁籤
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True, padx=8, pady=(8, 6))
@@ -7170,7 +7169,7 @@ class PackageDialog(tk.Toplevel):
         _tree_style.configure("Elf.Treeview.Heading", font=FONT)
         self.scripts_list = ttk.Treeview(
             _scripts_inner, columns=("seq", "path"), show="headings",
-            height=8, selectmode="extended", style="Elf.Treeview")
+            height=3, selectmode="extended", style="Elf.Treeview")  # 清單62 縮小
         self.scripts_list.heading("seq", text="序號")
         self.scripts_list.heading("path", text="腳本檔案路徑", anchor="w")
         self.scripts_list.column("seq", width=55, minwidth=55,
@@ -7214,7 +7213,7 @@ class PackageDialog(tk.Toplevel):
                 height=26 if _img is not None else 1,
                 relief="flat", borderwidth=0, highlightthickness=0,
                 cursor="hand2", command=_cmd)
-            _btn.pack(pady=5)
+            _btn.pack(pady=1)  # 清單62
             self._package_tooltip(_btn, _tip)
         ttk.Label(_sbtns, textvariable=self.script_count_var,
                   font=FONT_SMALL, wraplength=64,  # Step15B 原42使「腳本數:1」直排
@@ -7249,7 +7248,7 @@ class PackageDialog(tk.Toplevel):
         _desc_inner = ttk.Frame(_desc_frame)
         _desc_inner.pack(fill="both", expand=True, padx=6, pady=6)
         _desc_scroll = ttk.Scrollbar(_desc_inner, orient="vertical")
-        self.desc_text = tk.Text(_desc_inner, width=62, height=7, font=FONT,
+        self.desc_text = tk.Text(_desc_inner, width=62, height=3, font=FONT,  # 清單62 使用說明框縮小
                                  bg="white", relief="sunken", borderwidth=1,
                                  yscrollcommand=_desc_scroll.set)
         _desc_scroll.configure(command=self.desc_text.yview)
@@ -7287,7 +7286,7 @@ class PackageDialog(tk.Toplevel):
                 height=26 if _img is not None else 1,
                 relief="flat", borderwidth=0, highlightthickness=0,
                 cursor="hand2", command=_cmd)
-            _btn.pack(pady=5)
+            _btn.pack(pady=1)  # 清單62
             self._package_tooltip(_btn, _tip)
         # 更多設置頁首：小精靈名稱/輸出 zip 路徑（原基本資訊頁無此二欄，
         # 為保留製作功能移至此頁）

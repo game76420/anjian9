@@ -495,7 +495,12 @@ def _parse_font(value, fallback=None):
         size = max(6, min(48, int(float(match.group(2)))))
     except ValueError:
         return fallback or FONT
-    return (match.group(1), size)
+    family = match.group(1)
+    # 清單64：原版預設 MS Sans Serif(8) 無中文，tk 退回字型與
+    # 設計器畫布（微軟正黑體9）不一致，runtime 文字偏小/截斷。
+    if family.lower().replace(" ", "") in ("mssansserif", "microsoftsansserif"):
+        return ("微軟正黑體", max(9, size))
+    return (family, size)
 
 
 def _filter_types(raw):
@@ -996,6 +1001,37 @@ def _uipackage_blob(entry):
     return base64.b64encode(buf.getvalue()).decode()
 
 
+def _ctrl_text_for_store(c):
+    """清單64：UIPackage 只存 Text。輸入框預設內容在本復刻
+    value 欄（設計器屬性），text 為空時以 value 寫入，否則
+    存檔/打包小精靈後預設值消失、界面與設計畫面不一致。"""
+    text = str(c.get("text") or "")
+    if c.get("type") == "input" and not text:
+        return str(c.get("value") or "")
+    return text
+
+
+def _ctrl_checked_for_store(c, props):
+    if props.get("checked") == "是" or int(props.get("_checked", 0) or 0) == 1:
+        return 1
+    # 舊 JSON/範例以 value=1 表示勾選（props.checked 未同步）
+    return 1 if str(c.get("value", "")).strip() in ("1", "True", "true", "是") else 0
+
+
+def _ctrl_selected_for_store(c, props):
+    raw = props.get("_selected", props.get("initial", props.get("page_index")))
+    try:
+        sel = int(float(raw))
+    except (TypeError, ValueError):
+        sel = -1
+    if sel < 0 and c.get("type") in ("combo", "list", "tab"):
+        opts = [str(o) for o in (c.get("options") or [])]
+        val = str(c.get("value") or "")
+        if val in opts:
+            return opts.index(val)
+    return sel
+
+
 def _build_uipackage_v2_single(design):
     """清單33：寫回 v2（原版 ≤2 舊路徑可讀；原版現行寫 v3，
     本函式供相容/測試）。欄位序照 _parse_uipackage_v2 證據。
@@ -1044,15 +1080,14 @@ def _build_uipackage_v2_single(design):
     for c in controls:
         props = c.get("props", {}) or {}
         tname = _QUI_TYPE_REV.get(c.get("type"), "Label")
-        out += base(tname, c.get("name", ""), c.get("text", ""),
+        out += base(tname, c.get("name", ""), _ctrl_text_for_store(c),
                     int(c.get("x", 0)), int(c.get("y", 0)),
                     int(c.get("w", _QUI_CTOR_SIZE.get(
                         c.get("type"), (120, 26))[0])),
                     int(c.get("h", _QUI_CTOR_SIZE.get(
                         c.get("type"), (120, 26))[1])), props, c)
         if c.get("type") == "check":
-            out += bytes([1 if props.get("checked") == "是"
-                          else int(props.get("_checked", 0)) & 0xFF])
+            out += bytes([_ctrl_checked_for_store(c, props) & 0xFF])
         elif c.get("type") == "input":
             out += bytes([1 if props.get("password") == "是"
                           else int(props.get("_password", 0)) & 0xFF])
@@ -1063,9 +1098,7 @@ def _build_uipackage_v2_single(design):
             out += struct.pack("<i", len(opts))
             for o in opts:
                 out += _mfc_cstring_bytes(o)
-            selected = props.get("_selected", props.get(
-                "initial", props.get("page_index", 0)))
-            out += struct.pack("<i", int(selected or 0))
+            out += struct.pack("<i", _ctrl_selected_for_store(c, props))
             if c.get("type") == "tab":
                 out += _mfc_contained_bytes(props.get("_contained") or {})
         elif c.get("type") == "container":
@@ -1113,6 +1146,40 @@ def _picture_raw_bytes(control):
         except OSError:
             pass
     return b""
+
+
+def _photo_from_control(master, control):
+    """清單65：圖像控件顯示用 PhotoImage。存檔/打包後 value 路徑
+    不在 UIPackage 內，圖像本體在 Pixels（props._pixels_b64）；
+    舊版 runtime/設計器只讀路徑，轉小精靈後圖像變（圖像）佔位、
+    設計畫面空白。優先嵌入 bytes，次之路徑檔；BMP 轉 PPM。"""
+    raw = _picture_raw_bytes(control)
+    if not raw:
+        return None
+    img = None
+    try:
+        img = tk.PhotoImage(master=master, data=raw)
+    except Exception:
+        try:
+            from qm_tools import _parse_bmp_simple
+            _w, _h, _data = _parse_bmp_simple(raw)
+            _rgb = bytearray(len(_data))
+            _rgb[0::3] = _data[2::3]
+            _rgb[1::3] = _data[1::3]
+            _rgb[2::3] = _data[0::3]
+            img = tk.PhotoImage(master=master,
+                                data=b"P6\n%d %d\n255\n" % (_w, _h)
+                                + bytes(_rgb))
+        except Exception:
+            return None
+    try:
+        _sx = max(1, img.width() // max(1, int(control.get("w") or 1)))
+        _sy = max(1, img.height() // max(1, int(control.get("h") or 1)))
+        if max(_sx, _sy) > 1:
+            img = img.subsample(max(_sx, _sy), max(_sx, _sy))
+    except Exception:
+        pass
+    return img
 
 
 # 清單32：v3 UIPackage OLE/CFB 解析＋寫回（證據 evidence31_designer.md §1/§5.2/§8）
@@ -1895,9 +1962,9 @@ def _build_uipackage_v3_single(design):
                     "Password": yes("password", "_password"),
                     "MultiLine": yes("multiline", "_multiline")}
         if t in ("radio", "check"):
-            return {"Checked": yes("checked", "_checked")}
+            return {"Checked": _ctrl_checked_for_store(c, props)}
         if t in ("combo", "list"):
-            return {"Selected": num("initial", "_selected", -1)}
+            return {"Selected": _ctrl_selected_for_store(c, props)}
         if t == "tab":
             return {"Selected": num("page_index", "_selected", 0)}
         if t == "container":
@@ -1918,7 +1985,11 @@ def _build_uipackage_v3_single(design):
                 orient = 1
             return {"Max": num("max", "_max", 10),
                     "Min": num("min", "_min", 0),
-                    "Value": num("pos", "_value", 0),
+                    "Value": num("pos", "_value",
+                                 int(float(c.get("value") or 0))
+                                 if str(c.get("value") or "").replace(
+                                     ".", "", 1).lstrip("-").isdigit()
+                                 else 0),
                     "TickFrequency": num("freq", "_tickfrequency", 1),
                     "Orientation": orient}
         if t == "progress":
@@ -1952,7 +2023,7 @@ def _build_uipackage_v3_single(design):
         ctl = "CTL%d" % i
         props = c.get("props", {}) or {}
         base(ctl, _QUI_TYPE_REV.get(c.get("type"), "Label"),
-             c.get("name", ""), c.get("text", ""),
+             c.get("name", ""), _ctrl_text_for_store(c),
              int(c.get("x", 0)), int(c.get("y", 0)),
              int(c.get("w", _QUI_CTOR_SIZE.get(c.get("type"),
                                                (120, 26))[0])),
@@ -2211,8 +2282,9 @@ def _design_from_json(data):
             design[key] = str(data[key])
     for key in ("width", "height"):
         try:
-            # DIALOG 266 最佳尺寸 605X246 為上限（VB 9075x3690 twips）
-            design[key] = max(16, min(DEFAULT_DESIGN[key],
+            # 清單64：605x246 是預設尺寸不是上限；舊版夾限使
+            # 高度300的界面存檔/打包後變246，底部控件被裁。
+            design[key] = max(16, min(2000,
                                       int(data.get(key) or design[key])))
         except (TypeError, ValueError):
             pass
@@ -2742,7 +2814,7 @@ class _SetupForm(tk.Toplevel):
             widget = tk.Label(body, text=ctrl["text"], font=_font, fg=_fg,
                               bg=self._form_bg if str(props.get(
                                   "bgstyle", "")).startswith("0") else _cbg,
-                              anchor=_anchor,
+                              anchor=_anchor, wraplength=max(10, w - 4),
                               justify={"1": "center", "2": "right",
                                        "4": "center", "5": "right",
                                        "7": "center", "8": "right"}.get(
@@ -2796,16 +2868,18 @@ class _SetupForm(tk.Toplevel):
             widget.bind("<Return>",
                         lambda _e, n=name: self._note_event(n, "Change"))
         elif ctype == "button":
-            widget = ttk.Button(body, text=ctrl["text"] or name,
-                                command=lambda n=name: self._button(n))
+            widget = tk.Button(body, text=ctrl["text"] or name, font=_font,
+                               fg=_fg, bg=_cbg,
+                               command=lambda n=name: self._button(n))
         elif ctype == "check":
             # 已傳入值優先於 checked 預設（舊版 or 使傳入 0 仍被勾選）
             var = tk.BooleanVar(value=(
                 str(default) not in ("", "0", "False", "false", "否", "No")
                 if name in values else str(props.get("checked")) == "是"))
             self._vars[name] = var
-            widget = ttk.Checkbutton(
-                body, text=ctrl["text"], variable=var,
+            widget = tk.Checkbutton(
+                body, text=ctrl["text"], variable=var, font=_font,
+                fg=_fg, bg=self._form_bg, activebackground=self._form_bg, anchor="w",
                 command=lambda n=name: self._note_event(n, "Click"))
         elif ctype == "radio":
             # 同一 value 群組互斥；每個單選框以自身 name 回傳 1/0
@@ -2818,8 +2892,10 @@ class _SetupForm(tk.Toplevel):
                 var.set(name)
             self._radio_vars = getattr(self, "_radio_vars", {})
             self._radio_vars[name] = var
-            widget = ttk.Radiobutton(
+            widget = tk.Radiobutton(
                 body, text=ctrl["text"], variable=var, value=name,
+                font=_font, fg=_fg, bg=self._form_bg, anchor="w",
+                activebackground=self._form_bg,
                 command=lambda n=name: self._note_event(n, "Click"))
         elif ctype == "combo":
             if name not in values:
@@ -2832,45 +2908,17 @@ class _SetupForm(tk.Toplevel):
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
             widget = ttk.Combobox(body, textvariable=var, state="readonly",
-                                  values=ctrl["options"], font=FONT)
+                                  values=ctrl["options"], font=_font)
             widget.bind("<<ComboboxSelected>>",
                         lambda _e, n=name: self._note_event(
                             n, "SelectChange"))
         elif ctype == "group":
             widget = ttk.LabelFrame(body, text=ctrl["text"])
         elif ctype == "picture":
-            # PictureBox 圖像：預設值為圖片路徑時顯示原圖（PNG/GIF）
-            img = None
-            pic_path = str(default or "")
-            if pic_path and os.path.isfile(pic_path):
-                try:
-                    img = tk.PhotoImage(master=self, file=pic_path)
-                except Exception:
-                    img = None
-                    try:  # BMP（附件圖主格式）tk 不直接吃：轉 PPM
-                        from qm_tools import _parse_bmp_simple
-                        with open(pic_path, "rb") as _fh:
-                            _w, _h, _data = _parse_bmp_simple(_fh.read())
-                        # 清單15C：原逐像素 Python 迴圈，大 BMP 預覽
-                        # 假死數秒至數十秒；切片賦值為 C 速度轉換。
-                        _rgb = bytearray(len(_data))
-                        _rgb[0::3] = _data[2::3]
-                        _rgb[1::3] = _data[1::3]
-                        _rgb[2::3] = _data[0::3]
-                        img = tk.PhotoImage(
-                            master=self,
-                            data=b"P6\n%d %d\n255\n" % (_w, _h)
-                            + bytes(_rgb))
-                    except Exception:
-                        img = None
-                if img is not None:
-                    # 大圖縮至控件尺寸附近，避免原圖撐爆表單/記憶體
-                    _sx = max(1, img.width() // max(1, ctrl["w"]))
-                    _sy = max(1, img.height() // max(1, ctrl["h"]))
-                    if max(_sx, _sy) > 1:
-                        img = img.subsample(max(_sx, _sy), max(_sx, _sy))
-                    self._icon_refs.append(img)
+            # 清單65：嵌入 Pixels 優先（打包後路徑不存在）
+            img = _photo_from_control(self, ctrl)
             if img is not None:
+                self._icon_refs.append(img)
                 widget = tk.Label(body, image=img, bg="white",
                                   relief="sunken", borderwidth=1)
             else:
@@ -2883,10 +2931,10 @@ class _SetupForm(tk.Toplevel):
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
             widget = ttk.Notebook(body)
-            for opt in ctrl["options"] or ["選項1"]:
+            for opt in ctrl["options"] or ["選項頁1"]:
                 page = ttk.Frame(widget)
                 widget.add(page, text=opt)
-            _pages = ctrl["options"] or ["選項1"]
+            _pages = ctrl["options"] or ["選項頁1"]
             if str(default) in _pages:
                 widget.select(_pages.index(str(default)))
                 var.set(str(default))
@@ -2911,7 +2959,8 @@ class _SetupForm(tk.Toplevel):
             widget.after(50, lambda seen=_tab_seen:
                          seen.__setitem__(0, True))
         elif ctype == "container":
-            widget = ttk.Frame(body, relief="groove", borderwidth=1)
+            # 清單65：設計畫面有容器標題，runtime Frame 無標題不一致
+            widget = ttk.LabelFrame(body, text=ctrl["text"])
             # 清單37 容器 .Picture 圖像路徑（推定鋪底顯示）
             _cpic = str(props.get("picture") or "")
             if _cpic and os.path.isfile(_cpic):
@@ -2954,9 +3003,18 @@ class _SetupForm(tk.Toplevel):
             self._vars[name] = tk.StringVar(value=str(
                 int(_pos) if float(_pos).is_integer() else _pos))
         elif ctype == "list":
+            if name not in values and str(default) not in (ctrl["options"] or []):
+                # 清單65：Selected 存 props.initial（同下拉框），
+                # 舊版只看 value，轉小精靈後預設選取消失
+                try:
+                    _init = int(props.get("initial", -1))
+                except (TypeError, ValueError):
+                    _init = -1
+                if 0 <= _init < len(ctrl["options"] or []):
+                    default = ctrl["options"][_init]
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
-            widget = tk.Listbox(body, font=FONT, exportselection=False)
+            widget = tk.Listbox(body, font=_font, exportselection=False)
             for opt in ctrl["options"] or []:
                 widget.insert("end", opt)
             if str(default) in (ctrl["options"] or []):
@@ -2971,7 +3029,7 @@ class _SetupForm(tk.Toplevel):
         elif ctype == "hotkey":
             var = tk.StringVar(value=str(default))
             self._vars[name] = var
-            widget = ttk.Entry(body, textvariable=var, font=FONT)
+            widget = tk.Entry(body, textvariable=var, font=_font, fg=_fg, bg=_cbg)
             # Hotkey 熱鍵控件：點入後按鍵直接擷取鍵名（同 DIALOG 148 HotKey）
             widget.bind("<KeyPress>",
                         lambda e, v=var, n=name: self._capture_hotkey(
@@ -2993,7 +3051,7 @@ class _SetupForm(tk.Toplevel):
             ttk.Button(widget, text="瀏覽...", width=8,
                        command=_browse).pack(
                 side="right")
-            ttk.Entry(widget, textvariable=var, font=FONT).pack(
+            tk.Entry(widget, textvariable=var, font=_font, fg=_fg, bg=_cbg).pack(
                 side="left", fill="x", expand=True)
         if widget is not None:
             widget.place(x=x, y=y, width=w, height=h)
@@ -5204,7 +5262,11 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         elif ctype == "picture":
             cv.create_rectangle(x, y, x + w, y + h, fill="white",
                                 outline="#a0a0a0")
-            if c.get("value"):
+            _img = _photo_from_control(self, c)
+            if _img is not None:
+                self._icon_refs.append(_img)
+                cv.create_image(x + w // 2, y + h // 2, image=_img)
+            elif c.get("value"):
                 cv.create_text(x + 4, y + 3, text=str(c["value"]),
                                anchor="nw", font=font, fill="#666666",
                                width=max(10, w - 8))
@@ -5285,9 +5347,19 @@ class DesignerPanel(tk.Frame):  # Step13 tk.Frame 以照原圖底色/扁平按�
         elif ctype == "list":
             cv.create_rectangle(x, y, x + w, y + h, fill=cbg,
                                 outline="#a0a0a0")
+            try:
+                _sel = int(props.get("initial", -1))
+            except (TypeError, ValueError):
+                _sel = -1
+            if _sel < 0 and str(c.get("value") or "") in (c.get("options") or []):
+                _sel = (c.get("options") or []).index(str(c["value"]))
             for i, opt in enumerate(c.get("options") or []):
                 if y + 4 + i * 16 > y + h - 12:
                     break
+                if i == _sel:
+                    cv.create_rectangle(x + 1, y + 3 + i * 16,
+                                        x + w - 1, y + 19 + i * 16,
+                                        fill="#cce8ff", outline="")
                 cv.create_text(x + 4, y + 4 + i * 16, text=opt, anchor="nw",
                                font=font, fill=fg)
         elif ctype == "hotkey":

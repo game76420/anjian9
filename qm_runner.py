@@ -2699,11 +2699,13 @@ def show_elf_maker(parent, script_names=None, config=None):
     win = tk.Toplevel(parent if _ok else None)
     win.title("製作按鍵小精靈")
     win.configure(bg=COLOR_BG)
-    # 清單57：原 680x680 底部模板/生成列被裁；加高並依螢幕夾限
+    # 清單62：小螢幕/高DPI 邏輯高度不足時不再寫死最小高，
+    # 視窗夾限在螢幕可用範圍內，底部模板/生成列永遠可見
     _sw, _sh = win.winfo_screenwidth(), win.winfo_screenheight()
-    win.geometry("%dx%d" % (min(800, max(680, _sw - 40)),
-                             min(820, max(640, _sh - 80))))
-    win.minsize(640, 620)
+    win.geometry("%dx%d" % (min(800, max(560, _sw - 24)),
+                             min(820, max(480, _sh - 70))))
+    win.minsize(min(640, max(480, _sw - 24)),
+                min(500, max(420, _sh - 70)))
     if _ok:
         win.transient(parent)
     result = {}
@@ -2827,7 +2829,7 @@ def show_elf_maker(parent, script_names=None, config=None):
     group.pack(fill="x", padx=6, pady=6)
     body = ttk.Frame(group)
     body.pack(fill="x", padx=6, pady=6)
-    lst = tk.Listbox(body, height=7, font=FONT)
+    lst = tk.Listbox(body, height=3, font=FONT)  # 清單62 縮小讓底部按鈕露出
     lst.pack(side="left", fill="both", expand=True)
     for name in (script_names or config.get("scripts") or []):
         lst.insert("end", _resolve_script_name(str(name)))
@@ -2877,7 +2879,7 @@ def show_elf_maker(parent, script_names=None, config=None):
                        ("移除所有", lambda: _move(9)),
                        ("上移", lambda: _move(-1)),
                        ("下移", lambda: _move(1))):
-        ttk.Button(side, text=text, width=12, command=func).pack(pady=2)
+        ttk.Button(side, text=text, width=12, command=func).pack(pady=1)  # 清單62
     ttk.Label(side, textvariable=count_var, font=FONT_SMALL).pack(pady=4)
     _count()
 
@@ -2902,7 +2904,7 @@ def show_elf_maker(parent, script_names=None, config=None):
 
     desc_group = ttk.LabelFrame(page, text="請在這裡為您的小精靈加入使用說明")
     desc_group.pack(fill="both", expand=True, padx=6, pady=6)
-    desc = tk.Text(desc_group, height=4, width=36, font=FONT, wrap="word")
+    desc = tk.Text(desc_group, height=2, width=36, font=FONT, wrap="word")  # 清單62 使用說明框縮小
     desc.insert("1.0", config.get("description", ""))
     desc.pack(side="left", fill="both", expand=True, padx=6, pady=6)
     hist = ttk.Frame(desc_group)
